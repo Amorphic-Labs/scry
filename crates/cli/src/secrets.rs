@@ -207,8 +207,8 @@ impl Secrets {
     }
 
     /// Appends a new password for each key `path` lacks, as `just services-up` does, so a file
-    /// written before a key existed gains it. `up` sets the reader and feature passwords at
-    /// each start, so an added one takes effect.
+    /// written before a key existed gains it before [`Self::read`] asks for every key. `up` sets
+    /// the reader and feature passwords at each start, so an added one takes effect.
     pub(crate) fn add_missing(path: &Path) -> anyhow::Result<()> {
         let text =
             fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -224,11 +224,17 @@ impl Secrets {
         if lines.is_empty() {
             return Ok(());
         }
+        // A file edited by hand can end inside its last line, which the first added one would join.
+        let separator = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
         OpenOptions::new()
             .append(true)
             .open(path)
             .and_then(|mut file| {
-                file.write_all(lines.as_bytes())?;
+                file.write_all(format!("{separator}{lines}").as_bytes())?;
                 file.sync_all()
             })
             .with_context(|| format!("cannot add the missing passwords to {}", path.display()))
@@ -320,7 +326,8 @@ mod tests {
         let path = dir.path().join("secrets.env");
         fs::write(
             &path,
-            format!("{CLICKHOUSE}=synthetic-a\n{POSTGRES}=synthetic-b\n"),
+            // Edited by hand, so without the newline at its end.
+            format!("{CLICKHOUSE}=synthetic-a\n{POSTGRES}=synthetic-b"),
         )
         .expect("writes");
         Secrets::add_missing(&path).expect("adds");

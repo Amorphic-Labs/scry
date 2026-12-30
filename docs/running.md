@@ -145,8 +145,9 @@ At startup, scry creates a sign-in key if you don't have one. Run `scry open` to
 
 1. Run `scry down`.
 2. Repeat the [download and install block](../README.md#install) with `url=https://github.com/Amorphic-Labs/scry/releases/download/release_tag`. Replace `release_tag` with the full tag, including the leading `v`.
-3. Run `scry restore backup_name` with the name of a backup from before the upgrade.
-4. Start scry again. The same [restore limits](#back-up-and-restore) apply.
+3. If you go back to `v0.1.0-alpha.2` or earlier, delete **only the `SCRY_SIGN_IN_KEY` line** from `~/.local/state/scry/secrets.env`. Those releases refuse a file with a key they don't know.
+4. Run `scry restore backup_name` with the name of a backup from before the upgrade.
+5. Start scry again. The same [restore limits](#back-up-and-restore) apply.
 
 ## Remove scry
 

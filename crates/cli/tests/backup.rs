@@ -339,3 +339,25 @@ fn a_restore_refuses_store_volumes_made_under_other_passwords() {
         secrets("theirs")
     );
 }
+
+#[test]
+fn an_upgraded_install_backs_up_and_restores_before_its_first_start() {
+    // The file of a release that had no sign-in key.
+    let older = secrets("synthetic").replace("SCRY_SIGN_IN_KEY=synthetic\n", "");
+    for args in [&["backup"][..], &["restore", BACKUP]] {
+        let install = Install::stopped("synthetic");
+        install.put_backup("synthetic");
+        let secrets_path = install.state_dir().join("secrets.env");
+        fs::write(&secrets_path, &older).expect("writes secrets.env");
+
+        install.run(args, true);
+        let logged = install.logged();
+        assert!(
+            logged.contains("up --detach --wait postgres"),
+            "{args:?}: {logged}"
+        );
+        let kept = fs::read_to_string(&secrets_path).expect("reads");
+        let added = kept.strip_prefix(&older).expect("every password stays");
+        assert!(added.starts_with("SCRY_SIGN_IN_KEY="), "{args:?}");
+    }
+}

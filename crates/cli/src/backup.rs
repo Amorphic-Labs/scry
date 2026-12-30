@@ -194,6 +194,8 @@ pub(crate) async fn backup(site: &Site) -> anyhow::Result<PathBuf> {
         site.secrets_path().exists(),
         "scry never started here, so its stores hold nothing to back up"
     );
+    // An upgraded binary can back up before its first start, which would add the new keys.
+    Secrets::add_missing(&site.secrets_path())?;
     let secrets = Secrets::read(&site.secrets_path())?;
     files::write(site)?;
     docker::ensure_network().await?;
@@ -805,12 +807,12 @@ async fn extract_clickhouse(site: &Site, path: &Path) -> anyhow::Result<()> {
 }
 
 /// Puts the backup's `secrets.env` in place of the install's, unless the install's holds the
-/// same store passwords. Refuses when the store volumes exist under other passwords: the stores
+/// same store passwords, and adds the keys newer than the file it keeps. Refuses when the store volumes exist under other passwords: the stores
 /// keep the passwords they were created with.
 async fn put_secrets(site: &Site, backup: &Path) -> anyhow::Result<()> {
     let (theirs, ours) = (backup.join(SECRETS), site.secrets_path());
     if ours.exists() && Secrets::have_same_store_passwords(&ours, &theirs)? {
-        return Ok(());
+        return Secrets::add_missing(&ours);
     }
     for volume in Volume::STORES {
         let volume = site.stores().volume(volume);
