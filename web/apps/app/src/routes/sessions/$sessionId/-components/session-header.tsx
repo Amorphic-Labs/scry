@@ -173,16 +173,18 @@ function HeaderBody({
           <CellGrid>
             {Array.from({ length: FIGURE_SKELETONS }, (_, index) => (
               <Cell key={`figure-${String(index)}`} label={<Skeleton className="h-3 w-14" />}>
-                <span className="flex h-6 items-center">
+                <dd className="flex h-6 items-center">
                   <Skeleton className="h-4 w-12" />
-                </span>
+                </dd>
                 {/* Tokens always draws its note and its waffle under its value. */}
                 {index === 3 && (
                   <>
-                    <span className="mt-1.5 flex h-5 items-center">
+                    <dd className="mt-1.5 flex h-5 items-center">
                       <Skeleton className="h-3 w-20" />
-                    </span>
-                    <Skeleton className="h-1.5 w-full" />
+                    </dd>
+                    <dd>
+                      <Skeleton className="h-1.5 w-full" />
+                    </dd>
                   </>
                 )}
               </Cell>
@@ -707,9 +709,9 @@ function Figures({
       // The waffle's largest kind, readable at rest; its card reads every kind.
       ...(largestNote === null ? {} : { note: largestNote }),
       chart: (
-        <div className="w-0 min-w-full">
+        <dd className="w-0 min-w-full">
           <TokenMix tokens={kindTokens} fill />
-        </div>
+        </dd>
       ),
     },
     {
@@ -757,9 +759,9 @@ function Figures({
               // Zero wide to the grid's sizing, so the spark takes its column's width and never sets it.
               // Flush to the tile's bottom border and edge to edge across it, under its 16px
               // sides and 12px foot (web/DESIGN.md "Charts").
-              <div className="-mx-4 mt-auto -mb-3 w-0 min-w-tile-bleed pt-1.5">
+              <dd className="-mx-4 mt-auto -mb-3 w-0 min-w-tile-bleed pt-1.5">
                 <TurnSpendPopover turnCosts={turnCosts} onShowCost={onShowCost} />
-              </div>
+              </dd>
             ),
           }),
       // Unpriced lines and billing with no evidence, as a caveat on the figure.

@@ -570,7 +570,6 @@ fn fixture_totals(
                     .or_else(|| message["model"].as_str())
                     .expect("a fixture model");
                 let cache = &entry["cache_creation"];
-                // The fixture's unsplit iteration writes report no one-hour lifetime.
                 let five_minutes = cache["ephemeral_5m_input_tokens"]
                     .as_u64()
                     .or_else(|| count("cache_creation_input_tokens"));
@@ -723,13 +722,8 @@ fn fixture_totals_follow_serialized_iterations_rather_than_call_metadata() {
     for (kind, count) in [
         ("input_uncached", native.input_uncached),
         ("cache_read", native.cache_read),
-        (
-            "cache_write_5m",
-            native
-                .cache_write_5m
-                .zip(native.cache_write_1h)
-                .map(|(five, hour)| five + hour),
-        ),
+        ("cache_write_5m", native.cache_write_5m),
+        ("cache_write_1h", native.cache_write_1h),
         ("output", native.output),
     ] {
         let key = TokenSeries {
@@ -740,11 +734,6 @@ fn fixture_totals_follow_serialized_iterations_rather_than_call_metadata() {
         };
         assert_eq!(totals.get(&key).copied(), count, "{kind}");
     }
-    assert!(
-        !totals
-            .keys()
-            .any(|key| key.harness == "claude-code" && key.kind == "cache_write_1h")
-    );
 }
 
 #[test]

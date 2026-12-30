@@ -190,7 +190,7 @@ x-logging: &bounded-logging { driver: local }
 
 services:
   clickhouse:
-    image: &clickhouse-image clickhouse/clickhouse-server:26.3.62.3
+    image: &clickhouse-image clickhouse/clickhouse-server:26.3.62.3@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a
     environment:
       CLICKHOUSE_USER: scry
       CLICKHOUSE_PASSWORD: ${SCRY_CLICKHOUSE_PASSWORD:?set in secrets.env}
@@ -245,7 +245,7 @@ services:
     network_mode: none
 
   postgres:
-    image: postgres:18.7
+    image: postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     # max_connections holds the server's fixed pool, its lock session and the feature pool with
     # room, which a unit test in scry-cli checks. mem_limit below is sized for this count, so change
     # them together.
@@ -289,7 +289,7 @@ services:
   # Runs as root: the image's user (10001) can't write a fresh named volume, and the image
   # has no shell to chown one.
   collector:
-    image: otel/opentelemetry-collector-contrib:0.164.0
+    image: otel/opentelemetry-collector-contrib:0.164.0@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
     profiles: [collector]
     user: "0:0"
     network_mode: host

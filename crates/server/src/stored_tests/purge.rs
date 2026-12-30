@@ -1720,6 +1720,43 @@ async fn a_session_purge_rewrites_the_partitions_of_rows_an_earlier_replay_delet
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_session_purge_runs_while_clickhouse_lacks_the_disk_headroom_a_replay_waits_for() {
+    let r = Replaying::new("purge-low-disk").await;
+    let v1 = events_harness(1);
+    r.insert(&["a:1:x", "b:1:z"]).await;
+    r.normalize(&v1).await;
+    let v2 = events_harness(2);
+    r.start(&v2).await;
+    let api = app(&r, &[&v2]);
+    let body = serde_json::json!({ "session_id": EventsHarness::session("a") }).to_string();
+    let (status, _, started) = send(&api, "POST", "/api/v0/purges/sessions", Some(&body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+
+    // No disk has this much free, so the replay waits and the purge alone runs.
+    let short = Runner::new(
+        &[Arc::clone(&v2)],
+        &[],
+        &ServerConfig {
+            replay_disk_headroom_mib: u64::MAX,
+            ..replay_config()
+        },
+    );
+    assert_eq!(
+        short.pass(&r.stores).await.expect("purges"),
+        Progress::Advanced
+    );
+    assert_eq!(short.pass(&r.stores).await.expect("passes"), Progress::Idle);
+
+    let id = purge_id(&started);
+    let (_, _, purge) = send(&api, "GET", &format!("/api/v0/purges/{id}"), None).await;
+    assert!(purge["ended_at"].is_string(), "{purge}");
+    assert_eq!(purge["stall"], serde_json::Value::Null, "{purge}");
+    assert_eq!(r.titles("a").await, Vec::<String>::new());
+    assert_eq!(r.titles("b").await, ["v1:z"], "the replay waits");
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_session_purge_waits_for_the_saved_plan_of_a_live_pass_to_finish() {
     let r = Replaying::new("purge-plan").await;
     let v1 = events_harness(1);

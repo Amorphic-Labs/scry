@@ -322,7 +322,7 @@ mod tests {
         let (_, image) = COMPOSE
             .split_once("image: otel/opentelemetry-collector-contrib:")
             .expect("compose.yaml runs the contrib collector");
-        let version = image.lines().next().expect("the tag ends its line").trim();
+        let (version, _) = image.split_once('@').expect("a digest follows the tag");
         let go_mod = include_str!("../../../deploy/collector-queue/go.mod");
         assert!(
             go_mod.contains(&format!(

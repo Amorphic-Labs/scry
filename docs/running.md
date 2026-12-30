@@ -168,6 +168,8 @@ docker network rm scry
 Delete the archive and `SHA256SUMS` from the [install step](../README.md#install) if you still have them. If no other project uses these images, you can remove them too.
 
 ```bash
-docker image rm clickhouse/clickhouse-server:26.3.62.3 postgres:18.7 \
-  otel/opentelemetry-collector-contrib:0.164.0
+docker image rm \
+  clickhouse/clickhouse-server@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a \
+  postgres@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc \
+  otel/opentelemetry-collector-contrib@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
 ```

@@ -532,6 +532,11 @@ export function isCommit(step: TimelineStepOutput): boolean {
   );
 }
 
+/** Whether a step holds a failed model request, which the session's request errors count. */
+export function isRequestError({ detail, status }: TimelineStepOutput): boolean {
+  return detail.kind === "llm_call" && (status === "error" || detail.failed_attempt_count > 0);
+}
+
 /** A cost of nothing in every billing kind, to add costs onto. */
 export const NO_COST: CostByBillingKindOutput = {
   included: 0,

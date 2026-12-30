@@ -165,7 +165,10 @@ function AppearanceSection() {
       {/* The settings beside the preview they change (web/DESIGN.md "Page layout"). */}
       <div data-width="half" className="flex min-w-0 flex-col">
         <Panel title="Appearance" body="flush" state={{ status: "success" }}>
-          <SettingRow title="Theme" description="Follows your system unless you pick one.">
+          <SettingRow
+            title="Theme"
+            description="Dark unless you pick another. System follows your device."
+          >
             <Segmented
               label="Theme"
               options={THEME_OPTIONS}

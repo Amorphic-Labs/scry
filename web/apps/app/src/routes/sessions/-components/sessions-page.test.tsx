@@ -1783,18 +1783,24 @@ test(
     await screen.findByText("Write the plan");
     const box = screen.getByRole("searchbox", { name: "Search titles, ids, projects" });
 
-    // Keys 50 ms apart, as a reader types: each key's render commits before the next.
+    // Keys 50 ms apart on the test's own clock, so a slow machine can't turn a key into a pause:
+    // each key's render commits before the next.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     for (const typed of ["r", "re", "ret", "retr", "retry"]) {
       fireEvent.change(box, { target: { value: typed } });
       // oxlint-disable-next-line eslint/no-await-in-loop -- the keys must land in turn, 50 ms apart
-      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      await act(() => vi.advanceTimersByTimeAsync(50));
     }
+    await act(() => vi.advanceTimersByTimeAsync(3 * SEARCH_PAUSE_MS));
+    vi.useRealTimers();
 
     await waitFor(() => {
-      expect(searched).toContain("retry");
+      expect(searched).toEqual(expect.arrayContaining(["retry", "strip:retry"]));
     });
-    // Nothing reads a half-typed word, before or after.
-    await new Promise((resolve) => setTimeout(resolve, 3 * SEARCH_PAUSE_MS));
+    // Nothing reads a half-typed word.
     expect(searched.filter((text) => !text.startsWith("strip:"))).toEqual(["retry"]);
     expect(searched.filter((text) => text.startsWith("strip:"))).toEqual(["strip:retry"]);
   },

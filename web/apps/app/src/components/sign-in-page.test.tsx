@@ -57,6 +57,12 @@ test("an expired link leaves the address bar and says how to get a new one", asy
   expect(reload).not.toHaveBeenCalled();
 });
 
+test("a link opened in a tab that already shows the page loads it again", async () => {
+  await open("/");
+  location.hash = "#sign-in=1.code";
+  await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+});
+
 test("a wrong key is refused beside its field, and the right one loads the page again", async () => {
   await open("/");
   const field = screen.getByLabelText<HTMLInputElement>("Or enter the sign-in key");

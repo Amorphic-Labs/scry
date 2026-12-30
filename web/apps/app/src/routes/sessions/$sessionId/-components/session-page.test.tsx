@@ -6966,10 +6966,10 @@ const FILTER_STEPS = [
 ];
 const SESSION_ROW = `session:${SESSION_ID}`;
 
-test(
-  "e with no step selected finds the first failed step, not the last",
+test.each(["tree", "page"])(
+  "e with the focus on the %s and no step selected finds the first failed step, not the last",
   RENDER_TIMEOUT,
-  async () => {
+  async (focused) => {
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(576);
     server.use(
       getTimelineMockHandler({
@@ -6990,8 +6990,8 @@ test(
     );
     renderPage(`/sessions/${SESSION_ID}?tab=timeline`);
     const tree = await screen.findByRole("tree", { name: "Steps" });
-    tree.focus();
-    fireEvent.keyDown(tree, { key: "e" });
+    if (focused === "tree") tree.focus();
+    fireEvent.keyDown(focused === "tree" ? tree : document.body, { key: "e" });
     await waitFor(() => expect(tree.getAttribute("aria-activedescendant")).toMatch(/-failed$/u));
   },
 );

@@ -223,6 +223,10 @@ fn usage(tokens: &TokenBuckets) -> Value {
         cache_write_1h,
         output,
     } = *tokens;
+    let cache_creation = json!({
+        "ephemeral_1h_input_tokens": cache_write_1h,
+        "ephemeral_5m_input_tokens": cache_write_5m,
+    });
     json!({
         "output_tokens_details": { "thinking_tokens": 0 },
         "input_tokens": input_uncached,
@@ -231,10 +235,7 @@ fn usage(tokens: &TokenBuckets) -> Value {
         "output_tokens": output,
         "server_tool_use": { "web_search_requests": 0, "web_fetch_requests": 0 },
         "service_tier": "standard",
-        "cache_creation": {
-            "ephemeral_1h_input_tokens": cache_write_1h,
-            "ephemeral_5m_input_tokens": cache_write_5m,
-        },
+        "cache_creation": cache_creation,
         "inference_geo": "global",
         "iterations": [{
             "type": "message",
@@ -242,6 +243,7 @@ fn usage(tokens: &TokenBuckets) -> Value {
             "output_tokens": output,
             "cache_read_input_tokens": cache_read,
             "cache_creation_input_tokens": cache_write(tokens),
+            "cache_creation": cache_creation,
         }],
         "speed": "standard",
         "fallback_credit": null,

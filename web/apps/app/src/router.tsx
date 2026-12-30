@@ -1,3 +1,5 @@
+// oxlint-disable-next-line import/no-unassigned-import -- it configures zod before the imports below build schemas
+import "#/lib/zod-config";
 import {
   MutationCache,
   QueryCache,

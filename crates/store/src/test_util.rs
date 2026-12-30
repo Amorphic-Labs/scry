@@ -41,7 +41,7 @@ use crate::naming::{TEST_SUFFIX, WORKTREE_PREFIX};
 use crate::postgres::{LockKey, XACT_LOCK_SQL};
 use crate::server::monitors::{FenceGeneration, MatchColumn, MatchRow, MatchRun};
 use crate::server::replay::{
-    QueuedBatch, QueuedStep, RunningNormalizer, SessionBatch, stream_columns,
+    BatchScope, QueuedBatch, QueuedStep, RunningNormalizer, SessionBatch, stream_columns,
 };
 use crate::server::secrets::SecretsRow;
 use crate::{
@@ -905,7 +905,7 @@ pub async fn assert_killed(clickhouse: &ClickHouse, query_id: Uuid) {
 /// is left.
 pub async fn begin_steps(postgres: &Postgres, sessions_max: NonZeroU32) -> Vec<QueuedStep> {
     postgres
-        .begin_next_batch(sessions_max)
+        .begin_next_batch(sessions_max, BatchScope::Any)
         .await
         .expect("begins")
         .map_or_default(|batch| batch.steps().to_vec())
@@ -915,7 +915,7 @@ pub async fn begin_steps(postgres: &Postgres, sessions_max: NonZeroU32) -> Vec<Q
 /// steps.
 pub async fn begin_sessions(postgres: &Postgres, sessions_max: NonZeroU32) -> SessionBatch {
     match postgres
-        .begin_next_batch(sessions_max)
+        .begin_next_batch(sessions_max, BatchScope::Any)
         .await
         .expect("begins")
     {
@@ -927,7 +927,7 @@ pub async fn begin_sessions(postgres: &Postgres, sessions_max: NonZeroU32) -> Se
 /// Begins the next replay step alone, as a batch of one; `None` when no step is left.
 pub async fn begin_one(postgres: &Postgres) -> Option<QueuedStep> {
     postgres
-        .begin_next_batch(NonZeroU32::MIN)
+        .begin_next_batch(NonZeroU32::MIN, BatchScope::Any)
         .await
         .expect("begins")
         .map(|batch| batch.steps()[0].clone())
