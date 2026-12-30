@@ -46,6 +46,7 @@ jobs:
             echo "::error::v$version already has a release, a draft or a tag: raise the version in Cargo.toml, or delete the draft"
             exit 1
           fi
+          grep -qF "/scry/v$version/llms-install.md" README.md || { echo "::error::README.md's prompt for an agent names another release's instructions: point it at v$version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   # Each architecture builds and starts its binary on its own hardware.
