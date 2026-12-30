@@ -111,6 +111,42 @@ test("the keyboard-scrollable transcript retains plain content and lands a paged
   expect(document.activeElement).toBe(pane);
 });
 
+test("only what the model said is formatted: prompts, thinking and an API error stay as written", async () => {
+  server.use(
+    getMessagesMockHandler({
+      items: [
+        message("m1", "user", blocks(text("Rename **prompt** to `ask`")), { turnId: "t1" }),
+        message(
+          "m2",
+          "assistant",
+          blocks({ type: "thinking", text: "Is **thinking** enough?" }, text("Renamed **reply**")),
+          { turnId: "t1" },
+        ),
+        {
+          ...message("m3", "assistant", blocks(text("API Error: **overloaded**")), {
+            turnId: "t1",
+          }),
+          is_api_error: true,
+        },
+        message("m4", "system", blocks(text("Compacted **summary**")), { turnId: "t1" }),
+      ],
+      next_page_token: null,
+    }),
+  );
+  renderTranscript();
+  const pane = await screen.findByRole("region", { name: "Conversation transcript" });
+  expect((await within(pane).findByText("reply")).tagName).toBe("STRONG");
+  expect(pane.querySelectorAll("strong, article code")).toHaveLength(1);
+  for (const written of [
+    "Rename **prompt** to `ask`",
+    "Is **thinking** enough?",
+    "API Error: **overloaded**",
+    "Compacted **summary**",
+  ]) {
+    expect(within(pane).getByText(written)).toBeDefined();
+  }
+});
+
 test("a tool call's row and a run's row open from their own summary, which holds no other control", async () => {
   const calls = ["Read", "Edit", "Bash", "Grep"].map((name, index) =>
     message(

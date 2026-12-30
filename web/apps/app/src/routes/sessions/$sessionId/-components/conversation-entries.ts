@@ -91,6 +91,11 @@ export interface Conversation {
   readonly sidechainCount: number;
 }
 
+/** Whether a model wrote `message`: false for an API error, which the harness wrote in its place. */
+export function isModelReply(message: MessageOutput): boolean {
+  return message.role === "assistant" && !message.is_api_error;
+}
+
 function blocksOf(message: MessageOutput): readonly ContentBlockOutput[] {
   return isBlocksMessage(message) ? message.content.blocks : [];
 }

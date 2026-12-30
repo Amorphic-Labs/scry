@@ -37,6 +37,7 @@ import type { PanelState } from "#/components/ui/panel";
 import { SpendAmount } from "#/components/spend-amount";
 import { failedPanel, lastGoodTime } from "#/lib/refresh-failure";
 import {
+  isModelReply,
   messageSource,
   messageText,
   resultSource,
@@ -554,8 +555,10 @@ function MessageView({
   isRunning: boolean;
 }) {
   const isPrompt = message.role === "user";
-  let tone: TextTone = "reply";
+  let tone: TextTone = isModelReply(message) ? "reply" : "other";
   if (isPrompt) tone = isHarnessTurn ? "harness" : "prompt";
+  // One object for every block, so a live update formats again only the replies it changed.
+  const source = messageSource(sessionId, message);
   return (
     <article
       aria-label={authorLabel(message, isHarnessTurn)}
@@ -622,7 +625,7 @@ function MessageView({
           key={`${message.id}:${String(index)}`}
           block={block}
           tone={tone}
-          source={messageSource(sessionId, message)}
+          source={source}
         />
       ))}
     </article>
