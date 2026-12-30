@@ -548,13 +548,16 @@
       "thresholds": {
         "critical": {
           "resolve_at": null,
-          "value": 2147483648.0
+          "value": 6442450944.0
         },
-        "warning": null
+        "warning": {
+          "resolve_at": null,
+          "value": 10737418240.0
+        }
       }
     },
     "delay_seconds": 60,
-    "description": "The data disk has 2 GiB or less free, twice the free-space guard's limit.",
+    "description": "The data disk has 10 GiB or less free, a warning; at 6 GiB it is critical. Below 9 GiB imports of past sessions and secret purges wait, and below 5 GiB ClickHouse stores no new records.",
     "disabled_until": null,
     "every_seconds": 60,
     "group_by": [],
