@@ -1,5 +1,5 @@
 //! `secrets.env`: the generated store passwords, the stores' own users' and the site's readers',
-//! and the collector token derived from ClickHouse's.
+//! the sign-in key, and the collector token derived from ClickHouse's password.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use scry_agent::CollectorToken;
 use scry_sanitizer::{Policy, SecretFingerprint};
+use scry_server::SignInKey;
 use scry_store::Password;
 use sha2::{Digest, Sha256};
 
@@ -20,18 +21,20 @@ const POSTGRES: &str = "SCRY_POSTGRES_PASSWORD";
 const CLICKHOUSE_READER: &str = "SCRY_CLICKHOUSE_READER_PASSWORD";
 const CLICKHOUSE_FEATURE: &str = "SCRY_CLICKHOUSE_FEATURE_PASSWORD";
 const POSTGRES_FEATURE: &str = "SCRY_POSTGRES_FEATURE_PASSWORD";
+const SIGN_IN: &str = "SCRY_SIGN_IN_KEY";
 
 /// What the collector token hashes before ClickHouse's password, so it never equals a hash of
 /// that password made for another purpose.
 const COLLECTOR_TOKEN_DOMAIN: &[u8] = b"scry collector token\0";
 
 /// Every key, in the order `create` writes them; `just services-up` writes the same set.
-const KEYS: [&str; 5] = [
+const KEYS: [&str; 6] = [
     CLICKHOUSE,
     POSTGRES,
     CLICKHOUSE_READER,
     CLICKHOUSE_FEATURE,
     POSTGRES_FEATURE,
+    SIGN_IN,
 ];
 
 /// The keys whose passwords the stores keep with their data: Postgres's own user's, which its
@@ -39,8 +42,8 @@ const KEYS: [&str; 5] = [
 /// dictionaries' DDL holds. `up` sets the readers' passwords at each start.
 const STORE_KEYS: [&str; 3] = [CLICKHOUSE, POSTGRES, POSTGRES_FEATURE];
 
-/// The store passwords: the stores' own users', and the site's readers'. Their `Debug` never
-/// shows them.
+/// The store passwords, the stores' own users' and the site's readers', and the sign-in key.
+/// Their `Debug` never shows them.
 #[derive(Debug)]
 pub(crate) struct Secrets {
     clickhouse: Password,
@@ -48,6 +51,7 @@ pub(crate) struct Secrets {
     clickhouse_reader: Password,
     clickhouse_feature: Password,
     postgres_feature: Password,
+    sign_in: Password,
 }
 
 impl Secrets {
@@ -76,6 +80,12 @@ impl Secrets {
         &self.postgres_feature
     }
 
+    /// The key the server requires of every caller of its API. A new one, which `up` writes when
+    /// its line is gone, signs every browser out.
+    pub(crate) fn sign_in_key(&self) -> SignInKey {
+        SignInKey::new(self.sign_in.expose())
+    }
+
     /// The token the collector's receiver requires of every request, which only the agent shows,
     /// derived from ClickHouse's password rather than stored, since whoever reads that password
     /// can write the raw tables without the token: the SHA-256 of [`COLLECTOR_TOKEN_DOMAIN`] and
@@ -99,6 +109,7 @@ impl Secrets {
             clickhouse_reader,
             clickhouse_feature,
             postgres_feature,
+            sign_in,
         } = self;
         let passwords = [
             clickhouse,
@@ -106,6 +117,7 @@ impl Secrets {
             clickhouse_reader,
             clickhouse_feature,
             postgres_feature,
+            sign_in,
         ];
         let secrets: Vec<&str> = passwords
             .iter()
@@ -136,6 +148,7 @@ impl Secrets {
             clickhouse_reader: take(CLICKHOUSE_READER)?,
             clickhouse_feature: take(CLICKHOUSE_FEATURE)?,
             postgres_feature: take(POSTGRES_FEATURE)?,
+            sign_in: take(SIGN_IN)?,
         })
     }
 
@@ -287,6 +300,7 @@ mod tests {
             first.clickhouse_reader(),
             first.clickhouse_feature(),
             first.postgres_feature(),
+            &first.sign_in,
         ];
         for (index, password) in passwords.iter().enumerate() {
             assert_eq!(password.expose().len(), 48);

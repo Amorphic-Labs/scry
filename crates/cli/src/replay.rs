@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use scry_server::{Replay, ReplayRequest};
+use scry_server::{Replay, ReplayRequest, SignInKey};
 
 use crate::loopback::{exchange, failure, parse_response};
 use crate::print;
@@ -18,18 +18,25 @@ const REPLAY_TIMEOUT: Duration = Duration::from_secs(60);
 /// Starts `request`'s replay on the server whose admin listener is on `admin_port` and prints
 /// the run. Fails when the server doesn't answer, doesn't know the session, the harness or the
 /// connector, or fails to start the run, naming the server's reason.
-pub(crate) async fn replay(admin_port: u16, request: &ReplayRequest) -> anyhow::Result<()> {
-    let response = tokio::time::timeout(REPLAY_TIMEOUT, exchange(admin_port, &request.to_http()))
-        .await
-        .with_context(|| {
-            format!(
-                "the server didn't start the replay within {} s",
-                REPLAY_TIMEOUT.as_secs()
-            )
-        })?
-        .with_context(|| {
-            format!("cannot reach the server's admin port {admin_port}: start it with `scry up`")
-        })?;
+pub(crate) async fn replay(
+    admin_port: u16,
+    key: &SignInKey,
+    request: &ReplayRequest,
+) -> anyhow::Result<()> {
+    let response =
+        tokio::time::timeout(REPLAY_TIMEOUT, exchange(admin_port, &request.to_http(key)))
+            .await
+            .with_context(|| {
+                format!(
+                    "the server didn't start the replay within {} s",
+                    REPLAY_TIMEOUT.as_secs()
+                )
+            })?
+            .with_context(|| {
+                format!(
+                    "cannot reach the server's admin port {admin_port}: start it with `scry up`"
+                )
+            })?;
     let Some((status, body)) = parse_response(&response) else {
         bail!("the server's answer isn't an HTTP response");
     };
@@ -75,7 +82,8 @@ mod tests {
     /// What `replay` returns when the admin port answers `response`, once the request it sent
     /// is checked to be the one the server's admin route takes.
     async fn replay_answered_with(response: String) -> anyhow::Result<()> {
-        let sent = ReplayRequest::All {}.to_http();
+        let key = SignInKey::new("synthetic-key");
+        let sent = ReplayRequest::All {}.to_http(&key);
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("binds");
         let admin_port = listener.local_addr().expect("a bound address").port();
         let length = sent.len();
@@ -92,7 +100,7 @@ mod tests {
                 .expect("answers");
             request
         });
-        let replayed = replay(admin_port, &ReplayRequest::All {}).await;
+        let replayed = replay(admin_port, &key, &ReplayRequest::All {}).await;
         let request = tokio::time::timeout(Duration::from_secs(10), server)
             .await
             .expect("`replay` sends its request within the deadline")

@@ -19,6 +19,7 @@ import { RoutePending } from "#/components/route-pending";
 import { CommandPalette } from "#/components/shell/command-palette";
 import type { PaletteAction } from "#/components/shell/command-palette";
 import { ShortcutsSheet } from "#/components/shell/shortcuts-sheet";
+import { SignInPage } from "#/components/sign-in-page";
 import { Rail } from "#/components/shell/rail";
 import { SidebarSlotContext } from "#/components/shell/sidebar-facets";
 import { HeaderSlotContext } from "#/components/shell/header-slots";
@@ -47,6 +48,7 @@ import {
 import type { Destination, Shortcut } from "#/lib/shortcuts";
 import { timeSearchSchema, usePageTimeUse } from "#/lib/time-range";
 import { resetTimeCursor } from "#/lib/time-cursor";
+import { useIsSignedOut } from "#/lib/sign-in";
 import { features } from "#/shell";
 import appCss from "#/styles.css?url";
 import uiFont from "@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-wght-normal.woff2?url";
@@ -99,7 +101,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       ...(import.meta.env.MODE === "development" ? [{ children: DEV_NETWORK_SCRIPT }] : []),
     ],
   }),
-  component: Shell,
+  component: App,
   shellComponent: RootDocument,
 });
 
@@ -122,6 +124,11 @@ function RootDocument({ children }: { children: ReactNode }) {
       </body>
     </html>
   );
+}
+
+/** The shell, or the sign-in page while the server refuses this browser. */
+function App() {
+  return useIsSignedOut() ? <SignInPage /> : <Shell />;
 }
 
 /** The top bar over every page, with the palette, the shortcuts sheet and their shortcuts. */

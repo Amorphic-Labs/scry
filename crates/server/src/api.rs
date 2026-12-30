@@ -23,15 +23,16 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::IntoParams;
 
-use crate::{Problem, ProblemKind};
+use crate::{Problem, ProblemKind, SignInKey};
 
 /// The whole HTTP/1.0 request `scry` writes to post `body` as JSON to `path` on one of the
-/// server's loopback listeners, with a loopback `Host`.
-pub(crate) fn loopback_post(path: &str, body: &impl Serialize) -> Vec<u8> {
+/// server's loopback listeners, with a loopback `Host` and the sign-in `key`.
+pub(crate) fn loopback_post(path: &str, key: &SignInKey, body: &impl Serialize) -> Vec<u8> {
     let body = serde_json::to_vec(body).expect("a request body serializes");
     let mut request = format!(
-        "POST {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\
+        "POST {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        key.expose(),
         body.len()
     )
     .into_bytes();

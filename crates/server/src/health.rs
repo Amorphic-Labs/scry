@@ -41,6 +41,7 @@ pub(crate) struct Health {
 #[utoipa::path(
     get,
     path = "/api/v0/health",
+    security(()),
     responses(
         (status = 200, description = "Both stores answer", body = Health),
         (status = 503, description = "A store doesn't answer; the body says which", body = Health),

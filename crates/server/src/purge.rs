@@ -34,7 +34,7 @@ use crate::problem::FieldError;
 use crate::replay::ReplayStall;
 use crate::scan::{PassBlocks, read_fitting};
 use crate::session_index::{SESSION_INDEX_VERSION, record_session};
-use crate::{App, Problem, ProblemKind, Stores};
+use crate::{App, Problem, ProblemKind, SignInKey, Stores};
 
 /// A purge: what it removes, who asked, and how far it has come.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -180,9 +180,9 @@ pub struct SessionPurgeRequest {
 
 impl SessionPurgeRequest {
     /// The whole HTTP/1.0 request `scry purge session` writes to the API listener: a loopback
-    /// `Host` and this request as the JSON body.
-    pub fn to_http(&self) -> Vec<u8> {
-        api::loopback_post("/api/v0/purges/sessions", self)
+    /// `Host`, the sign-in `key` and this request as the JSON body.
+    pub fn to_http(&self, key: &SignInKey) -> Vec<u8> {
+        api::loopback_post("/api/v0/purges/sessions", key, self)
     }
 }
 
@@ -200,9 +200,10 @@ pub struct SecretPurgeRequest {
 
 impl SecretPurgeRequest {
     /// The whole HTTP/1.0 request `scry purge secret` writes to the API listener: a loopback
-    /// `Host` and this request as the JSON body, the one place the secret is sent.
-    pub fn to_http(&self) -> Vec<u8> {
-        api::loopback_post("/api/v0/purges/secrets", self)
+    /// `Host`, the sign-in `key` and this request as the JSON body, the one place the secret is
+    /// sent.
+    pub fn to_http(&self, key: &SignInKey) -> Vec<u8> {
+        api::loopback_post("/api/v0/purges/secrets", key, self)
     }
 }
 

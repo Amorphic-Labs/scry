@@ -14,7 +14,7 @@ const liveServerUrl = process.env["SCRY_SERVER_URL"] ?? "";
 
 /**
  * In the dev server, sends the Live data set's `/api` requests to this worktree's scry server, whose
- * http(s) URL `just dev` passes in `SCRY_SERVER_URL`. Builds, previews and tests are unchanged: an
+ * http(s) URL and sign-in key `just dev` passes in `SCRY_SERVER_URL` and `SCRY_SIGN_IN_KEY`. Builds, previews and tests are unchanged: an
  * install's server serves the built app itself.
  */
 function scryApi(): Plugin {
@@ -28,7 +28,15 @@ function scryApi(): Plugin {
       const tailnet = process.env["PORTLESS_TAILSCALE_URL"];
       return {
         server: {
-          proxy: liveServerUrl === "" ? {} : { "/api": serverOrigin(liveServerUrl) },
+          proxy:
+            liveServerUrl === ""
+              ? {}
+              : {
+                  "/api": {
+                    target: serverOrigin(liveServerUrl),
+                    headers: { Authorization: `Bearer ${process.env["SCRY_SIGN_IN_KEY"] ?? ""}` },
+                  },
+                },
           allowedHosts: tailnet === undefined ? [] : [new URL(tailnet).hostname],
         },
       };

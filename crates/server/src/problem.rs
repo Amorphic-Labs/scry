@@ -16,6 +16,10 @@ use utoipa::ToSchema;
 pub(crate) enum ProblemKind {
     /// The request's parameters don't parse or don't fit the resource.
     InvalidRequest,
+    /// The caller shows neither the sign-in key nor a signed-in browser's cookie.
+    SignedOut,
+    /// A write that a page of another origin made with this browser's cookie.
+    CrossOrigin,
     /// The resource doesn't exist.
     NotFound,
     /// A body that parses but breaks a field's rules; `errors` names each field.
@@ -41,6 +45,16 @@ impl ProblemKind {
                 "/problems/invalid-request",
                 "Invalid request",
                 StatusCode::BAD_REQUEST,
+            ),
+            Self::SignedOut => (
+                "/problems/signed-out",
+                "Signed out",
+                StatusCode::UNAUTHORIZED,
+            ),
+            Self::CrossOrigin => (
+                "/problems/cross-origin",
+                "Cross-origin request",
+                StatusCode::FORBIDDEN,
             ),
             Self::NotFound => ("/problems/not-found", "Not found", StatusCode::NOT_FOUND),
             Self::Validation => (

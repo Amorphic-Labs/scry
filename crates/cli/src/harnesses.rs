@@ -5,9 +5,9 @@ use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use scry_server::{HarnessInstall, HarnessList, HarnessStatus, SettingsEdit};
+use scry_server::{HarnessInstall, HarnessList, HarnessStatus, SettingsEdit, SignInKey};
 
-use crate::loopback::{exchange, failure, parse_response};
+use crate::loopback::{exchange, failure, get, parse_response};
 use crate::print;
 
 /// How long the server may take to answer: it runs each harness's `--version` in turn, for up to
@@ -25,9 +25,9 @@ pub(crate) enum Format {
 
 /// Prints what the server on `port` found of each harness, and the text to add to its settings.
 /// Fails when the server doesn't answer, naming how to start it.
-pub(crate) async fn harnesses(port: u16, format: Format) -> anyhow::Result<()> {
-    let request = b"GET /api/v0/harnesses HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
-    let response = tokio::time::timeout(DETECTION_TIMEOUT, exchange(port, request))
+pub(crate) async fn harnesses(port: u16, key: &SignInKey, format: Format) -> anyhow::Result<()> {
+    let request = get("/api/v0/harnesses", Some(key));
+    let response = tokio::time::timeout(DETECTION_TIMEOUT, exchange(port, request.as_bytes()))
         .await
         .with_context(|| {
             format!(
@@ -179,7 +179,8 @@ grok-build: /usr/bin/grok, version unknown
                 .expect("answers");
             String::from_utf8_lossy(&request[..length]).into_owned()
         });
-        let refused = harnesses(port, Format::Text)
+        let key = SignInKey::new("synthetic-key");
+        let refused = harnesses(port, &key, Format::Text)
             .await
             .expect_err("a refusal is an error");
         assert!(

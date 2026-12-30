@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, TryLockError};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, IsTerminal as _, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::AsFd as _;
 use std::path::PathBuf;
@@ -684,6 +684,7 @@ async fn serve(
     let listeners = Listeners {
         api: listen(port).await?,
         admin: listen(config.server.admin_port).await?,
+        sign_in_key: secrets.sign_in_key(),
         delivery_notice: Arc::clone(agent.delivery_notice()),
         open_feeds: agent.open_feeds().clone(),
     };
@@ -699,6 +700,13 @@ async fn serve(
         web_app = %format_args!("http://127.0.0.1:{port}"),
         "the agent and server are starting"
     );
+    // Only for a person who watches, since a log would keep the link.
+    if io::stderr().is_terminal() {
+        let link = secrets
+            .sign_in_key()
+            .link(&format!("http://127.0.0.1:{port}"));
+        crate::eprint(format_args!("Open scry: {link}"));
+    }
     if let Some(person) = fetch_host_person(config.agent.person.clone()).await {
         scry_server::record_host_person(&stores, tenant, agent.host(), &person)
             .await

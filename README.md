@@ -3,7 +3,7 @@
 scry is a self-hosted web app that shows what your coding agents did, what it cost and where they got stuck. It reads the sessions that Claude Code, Codex, Antigravity and Grok Build save on your machine. Your agents keep working if scry stops.
 
 > [!WARNING]
-> **Public alpha.** Commands, settings and the API can change in any release. scry has **no login** and stores prompts and agent output as **plain text**. Anyone who can reach its web port can read and delete your sessions. [Check who has access](#what-scry-stores-and-who-can-read-it) before installing.
+> **Public alpha.** Commands, settings and the API can change in any release. scry stores prompts and agent output as **plain text**. [Check who has access](#what-scry-stores-and-who-can-read-it) before installing.
 
 ![Usage over seven days, with cost by model, token counts, calls, sessions and cache hits](docs/images/usage.png)
 
@@ -56,7 +56,7 @@ If your shell can't find `scry`, add `~/.local/bin` to your `PATH`. Start scry o
 scry up
 ```
 
-The first start takes a few minutes to download the container images. When the terminal prints the address, open <http://127.0.0.1:4320>. For a remote machine, [use an SSH tunnel](docs/running.md#open-scry-from-another-computer).
+The first start takes a few minutes to download the container images. Open the sign-in link in the terminal within 10 minutes. For another link, run `scry open`. On a remote machine, [use SSH or Tailscale](docs/running.md#open-scry-from-another-computer).
 
 scry imports existing sessions automatically. The app shows how many are ready. Totals are incomplete until the import finishes.
 
@@ -74,7 +74,7 @@ scry service install
 
 scry keeps your sessions in local databases until you delete them. That can include file contents, command output and secrets. Even secrets the app hides on screen remain in the database. Allow 8 to 11 GiB a month if you run agents all day.
 
-scry listens only on `127.0.0.1`, but other users and programs on the machine can reach port 4320. Install scry only on a machine you control and only if you trust every user. Don't expose the port to a network.
+The web app, API and MCP server listen only on `127.0.0.1` and require [sign-in](docs/running.md#sign-in). Programs running under your user account can read the sign-in key and use it to read or delete any session. Keep the key and sign-in links private.
 
 We never receive your data. There are no scry accounts, and we run no server. scry sends no usage telemetry. By default, [outbound connections](docs/data.md#what-leaves-your-machine) are limited to downloads and requests that agents connected over MCP send to their models.
 

@@ -24,7 +24,7 @@ If a check still fails, stop. Tell the user what failed and ask them to fix it.
 
 ## 2. Get consent
 
-Tell the user that this alpha has no login. It stores prompts, output and secrets as plain text. Every user and program on this machine can read and delete sessions. The suggested settings redirect telemetry to scry and replace any other destination. They include raw Claude Code requests and responses.
+Tell the user that this alpha requires sign-in and stores prompts, output and secrets as plain text. Programs running as the user can read the key and use it to read or delete sessions. Any local program can send telemetry. The suggested settings redirect telemetry to scry and replace any other destination. They include raw Claude Code requests and responses.
 
 If the user already requested these exact actions, the notice suffices. Otherwise get a yes before installation or harness changes. Check existing exporters and environment overrides first. **Always get explicit consent before replacing another telemetry destination.** If the user declines, leave that harness unchanged.
 
@@ -59,7 +59,7 @@ The first start can take several minutes. Continue only when `scry status` exits
 
 ## 5. Enable telemetry and hooks
 
-Run `scry harnesses --json`. If the release lacks `scry harnesses`, use `curl -fsS "$(scry status --server-url)/api/v0/harnesses"` for both checks.
+Run `scry harnesses --json`.
 
 If a harness is missing, fix the paths. Repeat `scry service install` from the login shell. Run `systemctl --user restart scry`. Check again.
 
@@ -79,13 +79,14 @@ agy --print 'Reply OK without using tools.'
 grok -p 'Reply OK without using tools.'
 ```
 
-Read recent sessions with `jq` or an equivalent JSON parser.
+Read recent sessions in Bash with tracing off. Never print the key or a sign-in link in chat. Pass the header through a file descriptor to keep the key out of process arguments.
 
 ```bash
 url=$(scry status --server-url)
 from=$(date -u -d '10 minutes ago' +%FT%TZ)
 to=$(date -u +%FT%TZ)
-curl -fsS "$url/api/v0/sessions?from=$from&to=$to&origin=all" |
+curl -fsS -H @<(printf 'Authorization: Bearer %s' "$(scry open --key)") \
+  "$url/api/v0/sessions?from=$from&to=$to&origin=all" |
   jq '.items[].session | {harness,start,llm_call_count,tokens,cost_estimated_nano_usd}'
 ```
 
@@ -93,15 +94,15 @@ Match each test by harness and start time. New and imported sessions can show ze
 
 ## 7. Offer MCP access
 
-Explain that a connected agent can read every session, send data to its model and edit monitors. If the user agrees, [connect their client](docs/harnesses.md#connect-an-agent-over-mcp) to the server URL with `/mcp` appended.
+Explain that a connected agent can read every session, send data to its model and edit monitors. If the user agrees, [install the plugin or configure the client](docs/harnesses.md#connect-an-agent-over-mcp) to run `scry mcp`. Check that the agent can find `scry` on its `PATH`.
 
 ## 8. Report the result
 
-Report the version, service health, URL, changed files, backup paths, setting counts, test results and MCP status. List any steps the user still needs to take.
+Report the version, service health, URL from `scry status --server-url`, changed files, backup paths, setting counts, test results and MCP status. List any steps the user still needs to take.
 
 - In Codex, run `/hooks` and trust the scry hook.
 - Restart sessions that were running before the changes.
-- Open the URL from `scry status --server-url`. For remote access, use an [SSH tunnel](docs/running.md#open-scry-from-another-computer). The API rejects unrecognized proxy hostnames.
+- Ask the user to run `scry open` on the machine running scry and open the link in their browser. For remote access, follow the [SSH or Tailscale instructions](docs/running.md#open-scry-from-another-computer).
 
 ## Upgrade or uninstall
 

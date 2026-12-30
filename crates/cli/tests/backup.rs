@@ -40,6 +40,7 @@ fn secrets(password: &str) -> String {
         "SCRY_CLICKHOUSE_READER_PASSWORD",
         "SCRY_CLICKHOUSE_FEATURE_PASSWORD",
         "SCRY_POSTGRES_FEATURE_PASSWORD",
+        "SCRY_SIGN_IN_KEY",
     ]
     .map(|key| format!("{key}={password}\n"))
     .concat()

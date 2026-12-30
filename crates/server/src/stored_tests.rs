@@ -78,7 +78,9 @@ use crate::replay::{self, ListedReads, Permit, RangeReads, Runner};
 use crate::reprice::{PendingReprice, RepriceError};
 use crate::scan::{Scan, owner_starts, running_normalizers};
 use crate::session_index::{SESSION_INDEX_VERSION, retire_stale_index_versions, session_blocks};
-use crate::{App, HostPerson, ServerConfig, ServerError, Stores, record_host_person, router};
+use crate::{
+    App, HostPerson, ServerConfig, ServerError, SignInKey, Stores, record_host_person, router,
+};
 
 /// Eight random hex digits, for names no other test uses.
 fn hex() -> String {
@@ -7013,6 +7015,7 @@ async fn a_started_server_serves_its_build_and_the_api_until_cancelled() {
         crate::Listeners {
             api,
             admin,
+            sign_in_key: SignInKey::new("synthetic-key"),
             delivery_notice: Arc::default(),
             open_feeds: watch::Sender::default(),
         },
@@ -7069,6 +7072,7 @@ async fn a_server_refuses_to_start_with_a_metric_time_zone_clickhouse_doesnt_kno
         crate::Listeners {
             api,
             admin,
+            sign_in_key: SignInKey::new("synthetic-key"),
             delivery_notice: Arc::default(),
             open_feeds: watch::Sender::default(),
         },

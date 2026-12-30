@@ -1,10 +1,17 @@
-import { QueryClient, QueryClientProvider, noop } from "@tanstack/react-query";
+import {
+  MutationCache,
+  QueryCache,
+  QueryClient,
+  QueryClientProvider,
+  noop,
+} from "@tanstack/react-query";
 import { createRouter as createTanStackRouter } from "@tanstack/react-router";
 import { RouteError } from "#/components/route-error";
 import { RouteNotFound } from "#/components/route-not-found";
 import { RoutePending } from "#/components/route-pending";
 import { isConnectionLimited } from "#/lib/connection";
 import { canRetry, refetchAfterBusy, retryDelay } from "#/lib/query-retry";
+import { checkSignedOut } from "#/lib/sign-in";
 import { routeTree } from "./routeTree.gen";
 
 /**
@@ -16,6 +23,8 @@ const FRESH_READ_MS = 30_000;
 
 export function getRouter() {
   const queryClient = new QueryClient({
+    queryCache: new QueryCache({ onError: checkSignedOut }),
+    mutationCache: new MutationCache({ onError: checkSignedOut }),
     defaultOptions: {
       queries: {
         retry: canRetry,

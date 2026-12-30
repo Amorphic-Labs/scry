@@ -3,6 +3,7 @@
 //! dedicated databases in the dev stores, its own pinned contrib collector and its own ports, and
 //! `scry down --delete-data` removes them all at the end.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -33,6 +34,7 @@ struct Site {
     slug: String,
     dir: TempDir,
     up: Option<Child>,
+    authorization: OnceCell<String>,
 }
 
 impl Site {
@@ -61,6 +63,7 @@ impl Site {
             slug,
             dir,
             up: None,
+            authorization: OnceCell::new(),
         };
         site.delete_data();
         site
@@ -154,9 +157,22 @@ impl Site {
         }
     }
 
+    /// The `Authorization` header that signs this site's requests in, with the key
+    /// `scry open --key` prints.
+    fn authorization(&self) -> &str {
+        self.authorization.get_or_init(|| {
+            let key = self.scry(&["open", "--key"]).output().expect("runs scry");
+            assert!(key.status.success(), "{}", text(&key));
+            let key = String::from_utf8(key.stdout).expect("text");
+            format!("Bearer {}", key.trim())
+        })
+    }
+
     /// The API's answer to `GET path`, as JSON.
     fn api(&self, path: &str) -> Value {
-        let (status, body) = http(self.port(5), "GET", path, &[], "").expect("the API answers");
+        let headers = [("Authorization", self.authorization())];
+        let (status, body) =
+            http(self.port(5), "GET", path, &headers, "").expect("the API answers");
         assert_eq!(status, 200, "{path}: {body}");
         serde_json::from_str(&body).expect("the API answers JSON")
     }
@@ -249,7 +265,10 @@ impl Site {
             self.port(7),
             "POST",
             "/api/v0/admin/replay",
-            &[("Content-Type", "application/json")],
+            &[
+                ("Authorization", self.authorization()),
+                ("Content-Type", "application/json"),
+            ],
             &serde_json::to_string(&scry_server::ReplayRequest::All {})
                 .expect("the replay request serializes"),
         )
@@ -289,6 +308,7 @@ impl Site {
             "POST",
             "/mcp",
             &[
+                ("Authorization", self.authorization()),
                 ("Content-Type", "application/json"),
                 ("Accept", "application/json, text/event-stream"),
             ],

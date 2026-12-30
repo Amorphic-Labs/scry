@@ -1,6 +1,6 @@
 # Stored data and deletion
 
-scry has no login. Anyone who can reach the web app and API on `127.0.0.1:4320` can read and delete all your sessions. That includes other users and programs on your machine. Keep the port private, even on a local network.
+Anyone with your [sign-in key](running.md#sign-in) can read and delete all your sessions. Programs running under your user account can read the key from disk. Any program on the machine can send telemetry to scry without the key.
 
 ## What scry keeps
 
@@ -43,7 +43,7 @@ scry purge session session_id
 
 scry removes the session's raw records and the rows, links and index entries it built from them. Subagents and forks have their own session IDs. Purge each separately.
 
-Both session and secret purges run in the background. The command prints the purge ID and the API path to check its progress.
+Both session and secret purges run in the background. The command prints the purge ID and the API path to check its progress. Open that path in a signed-in browser or send the [sign-in key](running.md#sign-in) with the request.
 
 ## Purge a secret
 

@@ -1,12 +1,15 @@
 # Run scry
 
-After [installation](../README.md#install), run `scry up` and open the address it prints. If a port is in use, [change it in the configuration file](#configuration).
+After [installation](../README.md#install), run `scry up` in a terminal and open the [sign-in link](#sign-in) it prints. If a port is in use, [change it in the configuration file](#configuration).
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `scry up` | Runs scry in this terminal. <kbd>Ctrl</kbd>+<kbd>C</kbd> stops the process and leaves the containers running. |
+| `scry open` | Prints sign-in links and tries to open the first in your browser if you have a desktop. |
+| `scry open --key` | Prints the sign-in key for this installation. |
+| `scry mcp` | Passes an [MCP client's messages](harnesses.md#connect-an-agent-over-mcp) to the running server. |
 | `scry service install` | Installs and starts the [systemd user service](#run-in-the-background). |
 | `scry status` | Reports each component's health and free disk space. |
 | `scry harnesses` | Lists detected harnesses, setting counts and edits for each file. Requires a running server and changes nothing. Add `--json` for scripts. |
@@ -20,6 +23,16 @@ After [installation](../README.md#install), run `scry up` and open the address i
 
 If `scry status` reports healthy components but a new or imported session shows zero model calls, tokens and cost, give scry about two minutes to calculate them. Then [check the harness settings](harnesses.md).
 
+## Sign in
+
+Run `scry open` on the machine running scry. It prints a local link (`http://127.0.0.1:4320` by default) and one for each address where Tailscale Serve proxies scry at `/`. Keep the links private. Anyone who opens one within 10 minutes signs in.
+
+Sign in separately for `127.0.0.1`, `localhost` and your tailnet name. Each sign-in lasts 90 days. When you visit, scry renews the cookie if it's more than a day old.
+
+To sign in without a link, for example on a phone, enter the key from `scry open --key` on the sign-in page. The key never expires. Keep it in a password manager. Programs send it with each API request as `Authorization: Bearer <key>`.
+
+To sign out every browser and program, delete **only the `SCRY_SIGN_IN_KEY` line** from `~/.local/state/scry/secrets.env`. Keep the database passwords. Run `systemctl --user restart scry` or stop and rerun `scry up`. scry creates a new key and rejects the old key, links and cookies.
+
 ## Open scry from another computer
 
 On your computer, replace `remote_host` with the SSH name of the machine running scry.
@@ -28,7 +41,18 @@ On your computer, replace `remote_host` with the SSH name of the machine running
 ssh -L 4320:127.0.0.1:4320 remote_host
 ```
 
-Leave the SSH tunnel open and visit <http://127.0.0.1:4320> on your computer.
+Run `scry open` in that SSH session. Leave the tunnel running and open the full `127.0.0.1` link on your computer.
+
+If both devices use Tailscale, [Tailscale Serve](https://tailscale.com/kb/1312/serve) makes scry available over HTTPS only on your tailnet. Browsers send cookies to every port on a hostname. If the machine serves other apps under its name, give scry its own name with a [Tailscale Service](https://tailscale.com/kb/1552/tailscale-services).
+
+To use the machine's own name, run these commands on the machine running scry. Substitute your web port if you changed it.
+
+```bash
+tailscale serve --bg 4320
+scry open
+```
+
+Open the tailnet link on your other device. Its address is `https://<machine>.<tailnet-dns-name>`, where the full tailnet DNS name ends in `ts.net`.
 
 ## Run in the background
 
@@ -66,7 +90,7 @@ otlp_grpc_port = 14317
 health_port = 13133
 ```
 
-Restart the service with `systemctl --user restart scry`, or stop and rerun `scry up` in your terminal. After changing an agent port, copy the updated settings from **Settings > Harnesses** or `scry harnesses` into each harness. For [Grok Build](harnesses.md#grok-build), update the log endpoint yourself. If you change the web port, update [MCP connections](harnesses.md#connect-an-agent-over-mcp) too.
+Restart the service with `systemctl --user restart scry`, or stop and rerun `scry up` in your terminal. After changing an agent port, copy the updated settings from **Settings > Harnesses** or `scry harnesses` into each harness. For [Grok Build](harnesses.md#grok-build), update the log endpoint yourself. If you change the web port, `scry mcp` reads it the next time your agent starts it.
 
 ### Change the folders scry reads
 
@@ -114,6 +138,8 @@ scry service install && systemctl --user restart scry
 ```
 
 If you run scry in a terminal, stop the old process and run `scry up` again.
+
+At startup, scry creates a sign-in key if you don't have one. Run `scry open` to sign in. If an agent connects over MCP by URL without a key, [update its plugin or switch to `scry mcp`](harnesses.md#connect-an-agent-over-mcp).
 
 ### Go back to an earlier release
 

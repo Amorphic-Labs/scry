@@ -8,6 +8,8 @@ mod harnesses;
 mod hook;
 mod logs;
 mod loopback;
+mod mcp;
+mod open;
 mod port_holder;
 mod purge;
 mod replay;
@@ -38,6 +40,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::config::{Config, xdg_dir};
 use crate::docker::{ComposeLimit, Part};
+use crate::secrets::Secrets;
 use crate::site::Site;
 
 /// glibc keeps the memory a replay or a backfill freed until the process ends: 450 MiB after a
@@ -109,6 +112,17 @@ enum Command {
         #[arg(long)]
         server_url: bool,
     },
+    /// Sign a browser in to the web app: prints a link for this machine and one for each address
+    /// Tailscale Serve gives scry, and opens the first when there is a desktop.
+    Open {
+        /// Print only the sign-in key, for a password manager or a program's
+        /// `Authorization: Bearer` header. It never expires.
+        #[arg(long)]
+        key: bool,
+    },
+    /// Answer an agent's MCP messages on standard input from the running server; a harness runs
+    /// it.
+    Mcp,
     /// List each harness scry reads and the settings to add for it; changes nothing.
     Harnesses {
         /// Print the API's JSON, with each file to change and the exact text to add.
@@ -283,6 +297,12 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         None => Config::load_or_default(&config_home.join("scry/config.toml"))?,
     };
     let site = Site::new(worktree, loaded, scry_state_dir(&state_home));
+    let port = site.config().server.port;
+    let sign_in_key = || {
+        Secrets::read(&site.secrets_path())
+            .map(|secrets| secrets.sign_in_key())
+            .context("cannot read the sign-in key, which `scry up` writes when it starts")
+    };
     match command {
         Command::Up => up::up(&site, kept).await?,
         Command::Down { delete_data, yes } => {
@@ -298,10 +318,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             backup::restore(&site, name).await?;
             print("restored; start scry again with `scry up` or its service\n");
         }
-        Command::Status { server_url: true } => print(format_args!(
-            "http://127.0.0.1:{}\n",
-            site.config().server.port
-        )),
+        Command::Status { server_url: true } => print(format_args!("http://127.0.0.1:{port}\n")),
         Command::Status { server_url: false } => {
             let report = status::report(&site).await;
             print(&report);
@@ -309,47 +326,43 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
                 return Ok(ExitCode::FAILURE);
             }
         }
+        Command::Open { key: true } => print(format_args!("{}\n", sign_in_key()?.expose())),
+        Command::Open { key: false } => {
+            open::open(port, &sign_in_key()?).await?;
+        }
+        Command::Mcp => {
+            mcp::mcp(
+                port,
+                sign_in_key()?,
+                tokio::io::stdin(),
+                tokio::io::stdout(),
+            )
+            .await?;
+        }
         Command::Harnesses { json } => {
             let format = if json {
                 harnesses::Format::Json
             } else {
                 harnesses::Format::Text
             };
-            harnesses::harnesses(site.config().server.port, format).await?;
+            harnesses::harnesses(port, &sign_in_key()?, format).await?;
         }
         Command::Logs { part, follow } => logs(&site, part, follow).await?,
         Command::Service { action } => {
-            if site.worktree().is_some() {
-                anyhow::bail!("a worktree never installs the service");
-            }
-            let units = service::find_unit_dir().await?;
-            match action {
-                ServiceAction::Install => {
-                    let env = service::environment(
-                        &state_home,
-                        &config_home,
-                        config_file.as_deref(),
-                        |key| std::env::var_os(key),
-                    );
-                    service::install(&units, &env).await?;
-                    print(service::boot_note(service::is_lingering().await));
-                    print(format_args!(
-                        "Once `scry status` finds every part healthy, open http://127.0.0.1:{}. If \
-                         a part stays down, `scry logs scry` says why.\nA service that was already \
-                         running keeps its old settings until `systemctl --user restart scry`.\n",
-                        site.config().server.port
-                    ));
-                }
-                ServiceAction::Uninstall => service::uninstall(&units).await?,
-            }
+            anyhow::ensure!(
+                site.worktree().is_none(),
+                "a worktree never installs the service"
+            );
+            manage_service(action, &state_home, &config_home, config_file.as_deref()).await?;
         }
         Command::Hook(_) => unreachable!("handled before the config is read"),
         Command::Replay(args) => {
-            replay::replay(site.config().server.admin_port, &args.request()).await?;
+            let admin_port = site.config().server.admin_port;
+            replay::replay(admin_port, &sign_in_key()?, &args.request()).await?;
         }
         Command::Purge { request } => {
             let input = stdin::Input::new(io::stdin());
-            purge::purge(site.config().server.port, &request, input).await?;
+            purge::purge(port, &sign_in_key()?, &request, input).await?;
         }
         Command::Fingerprint => {
             print(format_args!(
@@ -359,6 +372,33 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Runs `scry service`'s `action`: installing gives the unit the folders and the config file this
+/// command ran with.
+async fn manage_service(
+    action: ServiceAction,
+    state_home: &Path,
+    config_home: &Path,
+    config_file: Option<&Path>,
+) -> anyhow::Result<()> {
+    let units = service::find_unit_dir().await?;
+    match action {
+        ServiceAction::Install => {
+            let env = service::environment(state_home, config_home, config_file, |key| {
+                std::env::var_os(key)
+            });
+            service::install(&units, &env).await?;
+            print(service::boot_note(service::is_lingering().await));
+            print(
+                "Once `scry status` finds every part healthy, `scry open` prints the link to the \
+                 web app. If a part stays down, `scry logs scry` says why.\nA service that was \
+                 already running keeps its old settings until `systemctl --user restart scry`.\n",
+            );
+        }
+        ServiceAction::Uninstall => service::uninstall(&units).await?,
+    }
+    Ok(())
 }
 
 /// Stands between `scry down --delete-data` and the deletion: `--yes` skips the question, no
@@ -468,6 +508,21 @@ fn eprint(text: impl fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_plugins_run_scry_mcp() {
+        for manifest in [
+            include_str!("../../../plugins/.mcp.json"),
+            include_str!("../../../plugins/.codex-plugin/plugin.json"),
+        ] {
+            let manifest: serde_json::Value = serde_json::from_str(manifest).expect("parses");
+            let server = &manifest["mcpServers"]["scry"];
+            let command = [&server["command"], &server["args"][0]].map(|word| word.as_str());
+            let command = command.map(|word| word.expect("a word"));
+            let cli = Cli::try_parse_from(command).expect("the plugin's command parses");
+            assert!(matches!(cli.command, Command::Mcp), "{command:?}");
+        }
+    }
 
     #[test]
     fn a_fingerprint_is_of_the_piped_value_and_a_terminal_is_refused_with_how_to_pipe_it() {
