@@ -30,8 +30,14 @@ declare global {
   var axe: typeof axeCore;
 }
 
-/** What axe finds on `page`, showing `path`, but for what is `ACCEPTED`: each rule and element. */
+/**
+ * What axe finds on `page`, showing `path`, but for what is `ACCEPTED`: each rule and element. The
+ * page loses its background images, so check its look first.
+ */
 export async function accessibilityFaults(page: Page, path: string): Promise<string[]> {
+  // axe can't judge a text's contrast over a gradient, and a table draws its rules as one, so its
+  // text would pass unread.
+  await page.addStyleTag({ content: "* { background-image: none !important }" });
   await page.evaluate(axeCore.source);
   return page.evaluate(
     async ({ tags, accepted }) => {
