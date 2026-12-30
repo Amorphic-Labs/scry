@@ -27,13 +27,13 @@ use scry_store::server::purge::{
     TablePartition, UnrewrittenPurge, secret_purge_steps,
 };
 use scry_store::server::replay::{
-    BlockRefresh, BlockStep, Bump, ClickHouseDisk, IndexRebuild, IndexedStream, LinkedTurns,
-    LockedCursors, NormalizerTable, QueuedBatch, QueuedStep, ReplayId, ReplayInsertGroup,
-    ReplayKey, ReplayRun as StoredReplayRun, ReplayScope, ReplayStall as StoredStall,
-    ReplayStallKind as StoredStallKind, ReplayTrigger, ReplayTriggerKind as StoredTriggerKind,
-    SessionBatch, SessionPurgeStep, SessionReplay as StoredSessionReplay,
-    SessionReplayState as StoredSessionReplayState, StagedSwap, StreamsUpTo, UnlistedReplay,
-    due_partitions, run_until_first_failure,
+    BatchScope, BlockRefresh, BlockStep, Bump, ClickHouseDisk, IndexRebuild, IndexedStream,
+    LinkedTurns, LockedCursors, NormalizerTable, QueuedBatch, QueuedStep, ReplayId,
+    ReplayInsertGroup, ReplayKey, ReplayRun as StoredReplayRun, ReplayScope,
+    ReplayStall as StoredStall, ReplayStallKind as StoredStallKind, ReplayTrigger,
+    ReplayTriggerKind as StoredTriggerKind, SessionBatch, SessionPurgeStep,
+    SessionReplay as StoredSessionReplay, SessionReplayState as StoredSessionReplayState,
+    StagedSwap, StreamsUpTo, UnlistedReplay, due_partitions, run_until_first_failure,
 };
 use scry_store::{
     BlockRange, ClickHouse, ClickHouseError, CursorKey, CursorPass, CursorRow, Enqueue,
@@ -878,7 +878,8 @@ impl Runner {
     /// rebuilds the session index of each stream not whole, then lists the steps of each run, or a
     /// secret purge's once it has masked raw, then runs the next batch: a replay's, a secret
     /// purge's replay or a session purge's delete. Idle when no step is left, when ClickHouse's
-    /// disk lacks the runner's disk headroom, or when the next one waits for its scan. On a
+    /// disk lacks the runner's disk headroom and no session purge is left, or when the next one
+    /// waits for its scan. On a
     /// failure after the batch began, every step of it not done yet goes back behind every step
     /// not held and every step held before it, as a held one does, and its run records the error.
     pub(crate) async fn pass(&self, stores: &Stores) -> Result<Progress, ReplayError> {
@@ -906,17 +907,20 @@ impl Runner {
             .read_disk()
             .await
             .map_err(ReplayError::ReadDisk)?;
-        // Idle rather than a loop, so the next pass still kills failed rewrites and rewrites
-        // purges, and compacts once no run is unfinished, before it looks again. No permit or
-        // cursor is held here.
-        if !self.has_disk_headroom(disk) {
+        // A session purge runs on a low disk too: a person asked for it, and it frees space. With
+        // none left the pass ends idle rather than loops, so the next pass still kills failed
+        // rewrites and rewrites purges, and compacts once no run is unfinished, before it looks
+        // again. No permit or cursor is held here.
+        let scope = if self.has_disk_headroom(disk) {
+            self.clear_low_disk_stalls(stores, disk).await?;
+            BatchScope::Any
+        } else {
             self.record_low_disk_stalls(stores, disk).await?;
-            return Ok(Progress::Idle);
-        }
-        self.clear_low_disk_stalls(stores, disk).await?;
+            BatchScope::SessionPurges
+        };
         let Some(batch) = stores
             .postgres
-            .begin_next_batch(self.batch_sessions)
+            .begin_next_batch(self.batch_sessions, scope)
             .await
             .map_err(ReplayError::BeginStep)?
         else {

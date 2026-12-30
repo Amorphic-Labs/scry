@@ -549,6 +549,15 @@ impl QueuedStep {
     }
 }
 
+/// Which steps [`Postgres::begin_next_batch`] may begin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchScope {
+    /// Any run's.
+    Any,
+    /// A session purge's alone, which a low disk doesn't hold back.
+    SessionPurges,
+}
+
 /// The steps [`Postgres::begin_next_batch`] began together, which one pass replays or purges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueuedBatch {
@@ -3120,11 +3129,12 @@ impl Postgres {
     /// a step's try replays together. Any other step begins alone, so a failed step is retried
     /// without the others of its batch. Raises each step's attempt and marks it replaying, so live
     /// passes leave its session's rows to the replay from their next lock on. `None` when no step
-    /// is left. Begun steps that make no batch ([`QueuedBatch`]) are demoted, as a failed batch is,
+    /// in `scope` is left. Begun steps that make no batch ([`QueuedBatch`]) are demoted, as a failed batch is,
     /// and are an error.
     pub async fn begin_next_batch(
         &self,
         sessions_max: NonZeroU32,
+        scope: BatchScope,
     ) -> Result<Option<QueuedBatch>, PostgresError> {
         let rows: Vec<BegunStepRow> = sqlx::query_as(
             "WITH head AS ( \
@@ -3132,6 +3142,7 @@ impl Postgres {
                  q.session_id, p.trigger \
                FROM replay_steps q JOIN replays p USING (replay_id) \
                WHERE p.ended_at IS NULL AND q.state <> 'done' \
+                 AND ($2 OR p.trigger = 'purge_session') \
                ORDER BY q.state = 'replaying' DESC, q.held_at NULLS FIRST, q.ordinal, q.replay_id \
                LIMIT 1), \
              batch AS ( \
@@ -3151,6 +3162,7 @@ impl Postgres {
                s.owner, s.session_id, s.raw_table, s.blocks",
         )
         .bind(i64::from(sessions_max.get()))
+        .bind(scope == BatchScope::Any)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| self.error(e))?;
@@ -3535,7 +3547,8 @@ impl Postgres {
     /// Records `reason`, that ClickHouse lacks the runner's disk headroom, as the low-disk stall
     /// of each run not ended with a step not done whose stall is none, a wait or low disk, and
     /// returns the keys of those that had no low-disk stall before: a failing run keeps its error,
-    /// and a run with a low-disk stall already keeps its `since` and takes the new reason.
+    /// a run with a low-disk stall already keeps its `since` and takes the new reason, and a
+    /// session purge, which runs on a low disk, gets none.
     pub async fn record_low_disk_stalls(
         &self,
         reason: &str,
@@ -3544,6 +3557,7 @@ impl Postgres {
             "UPDATE replays r SET stalled_since = coalesce(stalled_since, now()), \
                stall_kind = $1, stall_reason = $2 \
              WHERE r.ended_at IS NULL AND (r.stall_kind IS NULL OR r.stall_kind IN ($1, $3)) \
+               AND r.trigger <> 'purge_session' \
                AND EXISTS (SELECT 1 FROM replay_steps s \
                  WHERE s.replay_id = r.replay_id AND s.state <> 'done') \
              RETURNING r.run_key, old.stall_kind",

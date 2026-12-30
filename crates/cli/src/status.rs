@@ -54,9 +54,9 @@ struct DiskFree {
     /// Docker's data folder.
     path: PathBuf,
     free_bytes: u64,
-    /// The free space below which the import of past sessions waits: ClickHouse's reserve and
-    /// `replay_disk_headroom_mib`.
-    import_bytes_min: u64,
+    /// The free space below which the import of past sessions and a secret's purge wait:
+    /// ClickHouse's reserve and `replay_disk_headroom_mib`.
+    replay_bytes_min: u64,
 }
 
 /// Where `scry status` sends a user whose collector queue is filling.
@@ -160,12 +160,16 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    /// Whether every part is healthy; the free disk space, the backups and the alerts don't
-    /// count.
+    /// Whether every part is healthy and ClickHouse has the disk space to store records; the
+    /// backups and the alerts don't count.
     pub(crate) fn is_healthy(&self) -> bool {
         self.parts
             .iter()
             .all(|&(_, health)| health == Health::Healthy)
+            && self
+                .disk
+                .as_ref()
+                .is_none_or(|disk| disk.free_bytes >= CLICKHOUSE_DISK_RESERVE_BYTES)
     }
 }
 
@@ -183,7 +187,7 @@ impl fmt::Display for Report {
             Some(DiskFree {
                 path,
                 free_bytes,
-                import_bytes_min,
+                replay_bytes_min,
             }) => {
                 let free_bytes = *free_bytes;
                 // Rounded down, so a disk just below the guard's floor never shows it.
@@ -198,9 +202,9 @@ impl fmt::Display for Report {
                 } else if free_bytes < CLICKHOUSE_DISK_RESERVE_BYTES.saturating_mul(2) {
                     write!(
                         f,
-                        "; low: past sessions import only above {} free, and ClickHouse stops \
+                        "; low: imports and secret purges wait below {} free, and ClickHouse stops \
                          storing below {reserve_gib} GiB",
-                        InGib(*import_bytes_min)
+                        InGib(*replay_bytes_min)
                     )?;
                 }
                 // The agent's free-space guard pauses forwarding at the same reading.
@@ -356,7 +360,7 @@ async fn fetch_disk_free(server: &ServerConfig) -> Option<DiskFree> {
     Some(DiskFree {
         path,
         free_bytes,
-        import_bytes_min: CLICKHOUSE_DISK_RESERVE_BYTES.saturating_add(headroom_bytes),
+        replay_bytes_min: CLICKHOUSE_DISK_RESERVE_BYTES.saturating_add(headroom_bytes),
     })
 }
 
@@ -432,7 +436,7 @@ mod tests {
         let disk = DiskFree {
             path: "/".into(),
             free_bytes: (12 << 30) + (512 << 20),
-            import_bytes_min: 9 << 30,
+            replay_bytes_min: 9 << 30,
         };
         let fired_at = DateTime::from_timestamp(1_795_000_000, 0).expect("a time");
         let report = Report {
@@ -461,8 +465,8 @@ mod tests {
         let gib = 1 << 30;
         let (stores_nothing, low, paused) = (
             "; ClickHouse stores nothing below its 5 GiB reserve",
-            "; low: past sessions import only above 9.0 GiB free, and ClickHouse stops storing \
-             below 5 GiB",
+            "; low: imports and secret purges wait below 9.0 GiB free, and ClickHouse stops \
+             storing below 5 GiB",
             "; forwarding paused below 1 GiB free",
         );
         for (free_bytes, line) in [
@@ -490,7 +494,7 @@ mod tests {
                 disk: Some(DiskFree {
                     path: "/".into(),
                     free_bytes,
-                    import_bytes_min: 9 * gib,
+                    replay_bytes_min: 9 * gib,
                 }),
                 backups: None,
                 alerts: AlertsRead::NoAnswer,
@@ -499,6 +503,11 @@ mod tests {
                 report
                     .to_string()
                     .contains(&format!("disk        {line}\n")),
+                "{free_bytes} bytes"
+            );
+            assert_eq!(
+                report.is_healthy(),
+                free_bytes >= 5 * gib,
                 "{free_bytes} bytes"
             );
         }
