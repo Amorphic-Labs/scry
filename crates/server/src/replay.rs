@@ -58,7 +58,7 @@ use crate::normalize::{
 use crate::repeat::Progress;
 use crate::scan::{PassBlocks, read_fitting};
 use crate::session_index::{SESSION_INDEX_VERSION, record_session, session_blocks};
-use crate::{App, Problem, ProblemKind, ServerConfig, Stores};
+use crate::{App, Problem, ProblemKind, ServerConfig, SignInKey, Stores};
 use crate::{host, link};
 
 /// The target of a replay run's progress events.
@@ -361,10 +361,10 @@ mod request {
 pub use request::ReplayRequest;
 
 impl ReplayRequest {
-    /// The whole HTTP/1.0 request `scry replay` writes to the admin listener: a loopback `Host`
-    /// and this request as the JSON body.
-    pub fn to_http(&self) -> Vec<u8> {
-        api::loopback_post("/api/v0/admin/replay", self)
+    /// The whole HTTP/1.0 request `scry replay` writes to the admin listener: a loopback `Host`,
+    /// the sign-in `key` and this request as the JSON body.
+    pub fn to_http(&self, key: &SignInKey) -> Vec<u8> {
+        api::loopback_post("/api/v0/admin/replay", key, self)
     }
 }
 
@@ -3483,7 +3483,7 @@ mod tests {
         for request in [ReplayRequest::All {}, session] {
             let mut connection = TcpStream::connect(address).await.expect("connects");
             connection
-                .write_all(&request.to_http())
+                .write_all(&request.to_http(&SignInKey::new("synthetic-key")))
                 .await
                 .expect("sends the request");
             let mut response = String::new();

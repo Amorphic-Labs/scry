@@ -8,5 +8,6 @@ export * from './pipeline-health/pipeline-health.ts';
 export * from './purge/purge.ts';
 export * from './quota/quota.ts';
 export * from './sessions/sessions.ts';
+export * from './sign-in/sign-in.ts';
 export * from './tools/tools.ts';
 export * from './usage-cost/usage-cost.ts';

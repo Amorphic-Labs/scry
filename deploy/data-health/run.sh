@@ -11,7 +11,7 @@
 # through query.sh, which names its settings and timeout. The API is read with GET only;
 # `GET /api/v0/harnesses`, read once for which streams are set up, runs each harness binary's
 # `--version`, as the Pipeline page does on every load. DATA_HEALTH_SECRETS names the install's
-# secrets.env; DATA_HEALTH_API_URL defaults to the install's. The tests set DATA_HEALTH_NOW to
+# secrets.env, for the readers' passwords and the sign-in key; DATA_HEALTH_API_URL defaults to the install's. The tests set DATA_HEALTH_NOW to
 # the run's time in Unix seconds, DATA_HEALTH_ROWS to a file of metric, use and setup rows to grade in
 # place of reading, DATA_HEALTH_EXPECTED to the cells those rows should read (expected.tsv by default),
 # and DATA_HEALTH_ACCEPTED to the accepted metrics (accepted.tsv by default). DATA_HEALTH_HISTORY
@@ -30,6 +30,12 @@ now="${DATA_HEALTH_NOW:-$(date +%s)}"; end="$(( now / 3600 * 3600 - scorecard_de
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
 
+# One GET of the server's API, with the install's sign-in key from a file, since any account can
+# read a process's arguments.
+read_api() {
+    curl -sSG -H @<(printf 'Authorization: Bearer %s' "$(sed -n 's/^SCRY_SIGN_IN_KEY=//p' "$DATA_HEALTH_SECRETS")") "$@"
+}
+
 # One pass over the session logs supplies both use and M1 capture.
 read_session_logs() {
     "$here/query.sh" "$start" "$end" "$week_start" "$here/held-offsets.sql" > "$scratch/offsets"
@@ -42,7 +48,7 @@ read_session_logs() {
 # report for a harness it reports settings for fails the run, since setup.tsv has gone stale.
 read_setup() {
     local harnesses
-    harnesses="$(curl -sSG --fail-with-body --max-time 60 "$api/api/v0/harnesses")"
+    harnesses="$(read_api --fail-with-body --max-time 60 "$api/api/v0/harnesses")"
     # One program over every line, so an error on any of them fails jq, not only on the last.
     jq -Rnr --argjson harnesses "$harnesses" 'inputs | select(startswith("#") | not) | split("\t") as [$stream, $settings]
         | ($stream | split(".")[0]) as $harness
@@ -68,7 +74,7 @@ read_drops() {
     local drop_metric metric reporter label total live_buckets
     for drop_metric in agent_dropped_records:scry.agent:"dropped records" agent_held_records:scry.agent:"held records" collector_export_failures:scry.collector:"export failures"; do
         IFS=: read -r metric reporter label <<<"$drop_metric"
-        total="$(curl -sSG --fail-with-body --max-time 60 "$api/api/v0/metrics/pipeline.$metric" --data-urlencode "from=$(iso "$start")" --data-urlencode "to=$(iso "$end")" \
+        total="$(read_api --fail-with-body --max-time 60 "$api/api/v0/metrics/pipeline.$metric" --data-urlencode "from=$(iso "$start")" --data-urlencode "to=$(iso "$end")" \
             | jq '[.series[].points[].values[0] // 0] | add // 0')"
         live_buckets="$(awk -F'\t' -v reporter="$reporter" '$2 == "reporter alive" && $3 == reporter && $6 == "24h" { print $4 }' <<<"$1")"
         printf 'capture\t%s\t%s\t%s\t%s\t24h\n' "$label" "$reporter" "$total" "${live_buckets:-0}"
@@ -81,7 +87,7 @@ read_sessions() {
     local page token="" origin
     for origin in person background; do
         while :; do
-            page="$(curl -sSG --fail-with-body --max-time 60 "$api/api/v0/sessions" --data-urlencode "from=$(iso "$week_start")" --data-urlencode "to=$(iso "$end")" \
+            page="$(read_api --fail-with-body --max-time 60 "$api/api/v0/sessions" --data-urlencode "from=$(iso "$week_start")" --data-urlencode "to=$(iso "$end")" \
                 --data-urlencode "origin=$origin" --data-urlencode limit=200 ${token:+--data-urlencode "page_token=$token"})"
             jq -c --argjson now "$now" '.items[].session
                 | select(.last_activity_at == null or $now - (.last_activity_at | sub("\\.[0-9]+"; "") | fromdateiso8601) >= 360)' <<<"$page" >> "$scratch/sessions"
@@ -120,7 +126,7 @@ time_page_reads() {
     jq -r '[.harness, .id] | @tsv' "$scratch/sessions" | awk -F'\t' '++taken[$1] <= 34' > "$scratch/sample"
     while IFS=$'\t' read -r harness id; do
         for endpoint in "" /timeline /messages; do
-            read -r code ms < <(curl -sSG --max-time 30 -o "$scratch/body" -w '%{http_code} %{time_total}\n' "$api/api/v0/sessions/$id$endpoint" ${endpoint:+--data-urlencode limit=1000})
+            read -r code ms < <(read_api --max-time 30 -o "$scratch/body" -w '%{http_code} %{time_total}\n' "$api/api/v0/sessions/$id$endpoint" ${endpoint:+--data-urlencode limit=1000})
             printf '%s\t%s\t%s\t%s\n' "$harness" "${endpoint:-/header}" "$code" "$ms" >> "$scratch/session-reads"
             if [ "$endpoint" = /timeline ] && [ "$code" = 200 ]; then
                 # Sessions can span the window. A call without a recorded end keeps its
@@ -136,7 +142,7 @@ time_page_reads() {
         done
     done < "$scratch/sample"
     for _ in $(seq 100); do
-        read -r code ms < <(curl -sSG --max-time 30 -o /dev/null -w '%{http_code} %{time_total}\n' "$api/api/v0/usage/figures" --data-urlencode "from=$(iso "$week_start")" --data-urlencode "to=$(iso "$end")" --data-urlencode bucket=4h)
+        read -r code ms < <(read_api --max-time 30 -o /dev/null -w '%{http_code} %{time_total}\n' "$api/api/v0/usage/figures" --data-urlencode "from=$(iso "$week_start")" --data-urlencode "to=$(iso "$end")" --data-urlencode bucket=4h)
         printf 'all\t/usage/figures\t%s\t%s\n' "$code" "$ms" >> "$scratch/usage-reads"
     done
     for read_class in session usage; do

@@ -1,6 +1,6 @@
 //! `scry status`: the binary's build, each part's health, the free disk space, the backups'
-//! size and the firing critical alerts. It reads no secret, and shows an alert by its monitor's
-//! name alone, so none can reach its output.
+//! size and the firing critical alerts. It sends the sign-in key and shows an alert by its
+//! monitor's name alone, so no secret can reach its output.
 
 use std::fmt::{self, Write as _};
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use scry_agent::{DISK_FREE_BYTES_MIN, free_bytes_on, is_low_on_space};
 use scry_pipeline::envelope::Build;
-use scry_server::{Alert, AlertList, AlertState, HEALTH_PROBE_TIMEOUT, Severity};
+use scry_server::{Alert, AlertList, AlertState, HEALTH_PROBE_TIMEOUT, Severity, SignInKey};
 use scry_store::server::monitors::COLLECTOR_QUEUE_MONITOR_ID;
 use tokio::net::TcpStream;
 
@@ -17,6 +17,7 @@ use crate::backup::{BackupsSize, InGib};
 use crate::docker::{self, ContainerState, Part};
 use crate::files::CLICKHOUSE_DISK_RESERVE_BYTES;
 use crate::loopback;
+use crate::secrets::Secrets;
 use crate::site::Site;
 
 /// A part's health, as `scry status` shows it.
@@ -287,6 +288,10 @@ pub(crate) async fn report(site: &Site) -> Report {
             tracing::warn!(error = %format_args!("{error:#}"), "cannot measure the backups");
         })
         .ok();
+    // A server that needs a key this can't read says so in place of its alerts.
+    let key = Secrets::read(&site.secrets_path())
+        .ok()
+        .map(|secrets| secrets.sign_in_key());
     let parts = [
         (Part::ClickHouse.service(), state(Part::ClickHouse)),
         (Part::Postgres.service(), state(Part::Postgres)),
@@ -300,7 +305,7 @@ pub(crate) async fn report(site: &Site) -> Report {
         disk: fetch_disk_free().await,
         backups,
         alerts: if server == Health::Healthy {
-            fetch_alerts(config.server.port).await
+            fetch_alerts(config.server.port, key.as_ref()).await
         } else {
             AlertsRead::NotAsked
         },
@@ -356,8 +361,9 @@ async fn fetch_server_health(port: u16) -> Health {
 
 /// The server's alerts from `GET /api/v0/alerts` on 127.0.0.1:`port`, within
 /// [`SERVER_ANSWER_TIMEOUT`].
-async fn fetch_alerts(port: u16) -> AlertsRead {
-    let Some(response) = fetch_http(port, "/api/v0/alerts", SERVER_ANSWER_TIMEOUT).await else {
+async fn fetch_alerts(port: u16, key: Option<&SignInKey>) -> AlertsRead {
+    let request = loopback::get("/api/v0/alerts", key);
+    let Some(response) = fetch_http(port, &request, SERVER_ANSWER_TIMEOUT).await else {
         return AlertsRead::NoAnswer;
     };
     let Some((200, body)) = loopback::parse_response(&response) else {
@@ -376,15 +382,14 @@ pub(crate) async fn answers_http_ok(port: u16, path: &str) -> bool {
 /// The status code of the answer to `GET path` on 127.0.0.1:`port`, within `deadline`; `None`
 /// when nothing answers in time, or something other than HTTP does.
 async fn fetch_http_status(port: u16, path: &str, deadline: Duration) -> Option<u16> {
-    let response = fetch_http(port, path, deadline).await?;
+    let response = fetch_http(port, &loopback::get(path, None), deadline).await?;
     let (status, _) = loopback::parse_response(&response)?;
     Some(status)
 }
 
-/// The whole answer to `GET path` on 127.0.0.1:`port`, within `deadline`; `None` when nothing
+/// The whole answer to `request` on 127.0.0.1:`port`, within `deadline`; `None` when nothing
 /// answers in time.
-async fn fetch_http(port: u16, path: &str, deadline: Duration) -> Option<String> {
-    let request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+async fn fetch_http(port: u16, request: &str, deadline: Duration) -> Option<String> {
     tokio::time::timeout(deadline, loopback::exchange(port, request.as_bytes()))
         .await
         .ok()?
@@ -647,14 +652,14 @@ mod tests {
             ),
         ] {
             let (port, server) = serve_once(reply, Duration::ZERO).await;
-            assert_eq!(fetch_alerts(port).await, read);
+            assert_eq!(fetch_alerts(port, None).await, read);
             server.await.expect("server ran");
         }
 
         let closed = TcpListener::bind("127.0.0.1:0").await.expect("binds");
         let port = closed.local_addr().expect("bound").port();
         drop(closed);
-        assert_eq!(fetch_alerts(port).await, AlertsRead::NoAnswer);
+        assert_eq!(fetch_alerts(port, None).await, AlertsRead::NoAnswer);
 
         let parts = ["clickhouse", "postgres", "collector", "agent", "server"]
             .map(|name| (name, Health::Healthy));

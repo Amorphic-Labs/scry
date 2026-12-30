@@ -23,6 +23,9 @@ as_user() {
         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -lc "$1"
 }
 
+# Begins a command of the person's that reads the server's API with the install's sign-in key.
+read_api='. ~/.local/state/scry/secrets.env && curl -sS -H @<(printf "Authorization: Bearer %s" "$SCRY_SIGN_IN_KEY")'
+
 # Waits up to `seconds` for `command` (run as the person) to succeed.
 wait_for() {
     local seconds="$1" command="$2"
@@ -424,7 +427,7 @@ step_remove_harnesses() {
 # Fails unless `GET /api/v0/harnesses` reports Claude Code and Codex with no binary.
 step_harnesses_absent() {
     local answer
-    answer="$(as_user 'curl -sS -w "\n%{http_code}" http://127.0.0.1:4320/api/v0/harnesses')"
+    answer="$(as_user "$read_api -w '\n%{http_code}' http://127.0.0.1:4320/api/v0/harnesses")"
     echo "$answer"
     [ "$(tail -n 1 <<< "$answer")" = 200 ] || fail "GET /api/v0/harnesses didn't answer 200"
     sed '$d' <<< "$answer" | jq -e '[.harnesses[] | select(.harness == "claude-code" or .harness == "codex") | .install.kind == "absent"] | length == 2 and all' >/dev/null \
@@ -495,7 +498,7 @@ step_identity() {
     # Each value is assigned on its own, so a failed read fails the step instead of printing as
     # an empty value that compares equal.
     local sessions tenant pg_install ch_install
-    sessions="$(curl -fsS 'http://127.0.0.1:4320/api/v0/sessions?from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z' | jq -e .session_count)" \
+    sessions="$(as_user "$read_api -f 'http://127.0.0.1:4320/api/v0/sessions?from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z'" | jq -e .session_count)" \
         || fail "cannot read the session count"
     tenant="$(query_postgres "SELECT tenant_id FROM tenants")" || fail "cannot read the tenant"
     pg_install="$(query_postgres "SELECT install_id FROM install")" \
@@ -568,8 +571,8 @@ step_pre_migration_snapshot() {
 
 # Waits up to 3 minutes for the server to report no raw row left to normalize.
 step_lag_zero() {
-    wait_for 180 '[ "$(curl -fsS http://127.0.0.1:4320/api/v0/pipeline/lag | jq .lag_rows)" = 0 ]' \
-        || { as_user 'curl -sS http://127.0.0.1:4320/api/v0/pipeline/lag'; fail "lag didn't return to 0"; }
+    wait_for 180 "[ \"\$($read_api -f http://127.0.0.1:4320/api/v0/pipeline/lag | jq .lag_rows)\" = 0 ]" \
+        || { as_user "$read_api http://127.0.0.1:4320/api/v0/pipeline/lag"; fail "lag didn't return to 0"; }
     echo "lag 0"
 }
 

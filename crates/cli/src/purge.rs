@@ -9,7 +9,7 @@ use std::io::Read;
 use anyhow::{Context as _, bail};
 use clap::Subcommand;
 use scry_schema::SessionId;
-use scry_server::{Purge, SecretPurgeRequest, SessionPurgeRequest};
+use scry_server::{Purge, SecretPurgeRequest, SessionPurgeRequest, SignInKey};
 
 use crate::loopback::{exchange, failure, parse_response};
 use crate::print;
@@ -47,6 +47,7 @@ pub(crate) enum PurgeRequest {
 /// purge, or fails to start it, naming the server's reason.
 pub(crate) async fn purge(
     port: u16,
+    key: &SignInKey,
     request: &PurgeRequest,
     input: stdin::Input<impl Read>,
 ) -> anyhow::Result<()> {
@@ -54,12 +55,12 @@ pub(crate) async fn purge(
         PurgeRequest::Session { session } => SessionPurgeRequest {
             session_id: *session,
         }
-        .to_http(),
+        .to_http(key),
         PurgeRequest::Secret { rule } => SecretPurgeRequest {
             rule: rule.clone(),
             value: stdin::read_value(input, PIPE_THE_SECRET)?,
         }
-        .to_http(),
+        .to_http(key),
     };
     let response = exchange(port, &sent).await.with_context(|| {
         format!("cannot reach the server's port {port}: start it with `scry up`")
@@ -122,7 +123,8 @@ mod tests {
                 .expect("answers");
             String::from_utf8(sent[..n].to_vec()).expect("a text request")
         });
-        let purged = purge(port, request, piped(input)).await;
+        let key = SignInKey::new("synthetic-key");
+        let purged = purge(port, &key, request, piped(input)).await;
         (server.await.expect("the server task ends"), purged)
     }
 
@@ -179,7 +181,8 @@ mod tests {
             rule: "github-pat".to_owned(),
         };
         // Refused before any request is sent, so no server listens on the port.
-        let error = purge(0, &request, stdin::Input::<&[u8]>::Terminal)
+        let key = SignInKey::new("synthetic-key");
+        let error = purge(0, &key, &request, stdin::Input::<&[u8]>::Terminal)
             .await
             .expect_err("a terminal is refused")
             .to_string();

@@ -10,7 +10,7 @@ state_dir := env("XDG_STATE_HOME", env("HOME") / ".local/state") / "scry"
 # The dev stores' secrets.env and lock; `scry` reads the same file as a worktree.
 dev_dir := state_dir / "dev"
 # The keys of secrets.env, each a generated password; `scry` reads the same set.
-secret_keys := "SCRY_CLICKHOUSE_PASSWORD SCRY_POSTGRES_PASSWORD SCRY_CLICKHOUSE_READER_PASSWORD SCRY_CLICKHOUSE_FEATURE_PASSWORD SCRY_POSTGRES_FEATURE_PASSWORD"
+secret_keys := "SCRY_CLICKHOUSE_PASSWORD SCRY_POSTGRES_PASSWORD SCRY_CLICKHOUSE_READER_PASSWORD SCRY_CLICKHOUSE_FEATURE_PASSWORD SCRY_POSTGRES_FEATURE_PASSWORD SCRY_SIGN_IN_KEY"
 # The dev stores' compose project. compose.dev.yaml gives them their own ports and network, and
 # settings for many worktrees' tests at once. Compose requires the collector's token for every
 # command, even one that leaves the collector alone, so the stores' commands get a placeholder.
@@ -265,8 +265,8 @@ dev-catalog: services-up sweep-leftover-databases
 # `scry up` runs as this worktree: its own collector and ports, against its own databases in the
 # dev stores. The web app's dev server runs through Portless, which gives it a free port and
 # the URL `https://<branch>.scry.localhost` in a worktree. It answers `/api` from the synthetic
-# data set the dev data menu picks, and proxies it to this worktree's server only for the Live
-# set (`?dataset=live`). Either one ending stops the other, and the recipe exits with the dev
+# data set the dev data menu picks, and proxies it to this worktree's server, with its sign-in key,
+# only for the Live set (`?dataset=live`). Either one ending stops the other, and the recipe exits with the dev
 # server's status.
 # `stop` signals this recipe's own process tree: `vp run` leaves its task running on SIGTERM, and
 # `kill 0` would reach a caller that shares the recipe's process group.
@@ -277,7 +277,7 @@ dev: services-up
     export SCRY_WORKTREE="$(basename "$PWD")"; \
     server="$(cargo run --locked -p scry-cli -- status --server-url)"; \
     { cargo run --locked -p scry-cli -- up || true; stop $$; } & \
-    cd web/apps/app && SCRY_SERVER_URL="$server" portless run --name scry
+    cd web/apps/app && SCRY_SERVER_URL="$server" SCRY_SIGN_IN_KEY="$(sed -n 's/^SCRY_SIGN_IN_KEY=//p' "{{dev_dir}}/secrets.env")" portless run --name scry
 
 # The databases are `scry_wt_<slug>` and its `_test`, in the dev stores, which must be
 # running. `scry down --delete-data` drops them as that worktree, refusing a slug that breaks

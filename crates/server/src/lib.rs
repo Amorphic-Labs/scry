@@ -27,6 +27,7 @@ mod report;
 mod reprice;
 mod scan;
 mod session_index;
+mod sign_in;
 mod sql_schema;
 #[cfg(test)]
 mod stored_tests;
@@ -84,6 +85,8 @@ pub use crate::monitors::{Alert, AlertList, AlertState, OpenedAlert, Severity};
 pub use crate::purge::{Purge, SecretPurgeRequest, SessionPurgeRequest};
 pub use crate::replay::{REPLAY_PROGRESS, Replay, ReplayRequest};
 pub use crate::report::{ContainerId, ContainerIds, InvalidContainerIdError};
+pub use crate::sign_in::SignInKey;
+use crate::sign_in::SignInScheme;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -91,8 +94,11 @@ pub use crate::report::{ContainerId, ContainerIds, InvalidContainerIdError};
         title = "scry",
         description = "The scry API. `api = 0`: no stability promise yet."
     ),
+    modifiers(&SignInScheme),
+    security(("sign_in_key" = [])),
     paths(
         health::health,
+        sign_in::sign_in,
         pipeline::lag,
         pipeline::replays,
         pipeline::links,
@@ -585,10 +591,12 @@ const LIVE_CAPACITY: usize = 256;
 /// The sockets and delivery notifications the server listens on, and what it tells the agent.
 #[derive(Debug)]
 pub struct Listeners {
-    /// The API, MCP and the web app; on loopback, fronted by the Tailscale Service.
+    /// The API, MCP and the web app; on loopback, with at most Tailscale Serve in front.
     pub api: TcpListener,
     /// The admin API (starting replays); on loopback only.
     pub admin: TcpListener,
+    /// What a caller of the API, MCP or the admin API shows, itself or as a browser's cookie.
+    pub sign_in_key: SignInKey,
     /// The collector accepted a batch of lines from the agent's tailers.
     pub delivery_notice: Arc<Notify>,
     /// The number of open live feeds, which the server counts from 0 and the agent paces its
@@ -1094,13 +1102,16 @@ async fn serve(
     let Listeners {
         api,
         admin,
+        sign_in_key,
         delivery_notice: _,
         open_feeds: _,
     } = listeners;
     let (shutdown, admin_shutdown) = (cancel.clone(), cancel.clone());
+    let api_router = sign_in::api_behind_sign_in(router(Arc::clone(&app)), &sign_in_key);
+    let admin_router = sign_in::behind_sign_in(replay::router(app), &sign_in_key);
     let (served, admin_served) = tokio::join!(
         async {
-            let served = axum::serve(api, router(Arc::clone(&app)))
+            let served = axum::serve(api, api_router)
                 .with_graceful_shutdown(async move {
                     shutdown.cancelled().await;
                     drop(live);
@@ -1110,7 +1121,7 @@ async fn serve(
             served
         },
         async {
-            let served = axum::serve(admin, replay::router(Arc::clone(&app)))
+            let served = axum::serve(admin, admin_router)
                 .with_graceful_shutdown(async move { admin_shutdown.cancelled().await })
                 .await;
             cancel.cancel();

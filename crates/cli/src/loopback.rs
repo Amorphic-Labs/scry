@@ -1,6 +1,7 @@
-//! The HTTP exchange `scry replay` and `scry purge` have with the running server on loopback:
-//! one HTTP/1.0 request, the whole answer, and the problem a refusal carries.
+//! The HTTP exchange `scry`'s commands have with the running server on loopback: one HTTP/1.0
+//! request, the whole answer, and the problem a refusal carries.
 
+use scry_server::SignInKey;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -11,6 +12,14 @@ use tokio::net::TcpStream;
 pub(crate) struct Problem {
     pub(crate) title: String,
     pub(crate) detail: Option<String>,
+}
+
+/// The whole HTTP/1.0 request that gets `path`, with the sign-in `key` when the server needs it.
+pub(crate) fn get(path: &str, key: Option<&SignInKey>) -> String {
+    let authorization = key.map_or_else(String::new, |key| {
+        format!("Authorization: Bearer {}\r\n", key.expose())
+    });
+    format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n{authorization}\r\n")
 }
 
 /// Sends `request`, a whole HTTP/1.0 request, to `port` on loopback and reads the whole answer.

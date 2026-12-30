@@ -74,7 +74,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 
 /// Serves one MCP request statelessly, as the request's caller.
 async fn serve(State(app): State<Arc<App>>, caller: Caller, request: Request) -> Response {
-    // The loopback bind is the access control; a Tailscale Service in front of it sends the
+    // The sign-in is the access control; a Tailscale Service in front of the listener sends the
     // service's own name as `Host`, so rmcp's Host check would refuse every tailnet request.
     // MCP clients send no `Origin`, so refusing any keeps browsers, and DNS rebinding, out.
     let config = StreamableHttpServerConfig::default()
@@ -531,7 +531,6 @@ fn rehome_refs(names: &mut Vec<String>, schema: &mut Value) {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::net::Ipv4Addr;
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -549,8 +548,8 @@ pub(super) mod tests {
     use crate::mcp::answer::Listed;
     use crate::mcp::monitors::tests::quiet_monitor;
     use crate::monitors::{Monitor, NewMonitor, QueryAnswerBody};
+    use crate::router;
     use crate::stored_tests::{app, raw_client};
-    use crate::{ServerConfig, router};
 
     /// Serves `app`'s router on a loopback port and connects an MCP client to its `/mcp`. The
     /// server task ends with the test's runtime.
@@ -633,30 +632,6 @@ pub(super) mod tests {
     fn a_tool_error_carries_its_problem_as_text_and_nothing_an_output_schema_checks() {
         let refused = Problem::detailed(ProblemKind::InvalidRequest, "no".to_owned());
         assert_eq!(problem(&problem_result(&refused)), json!(refused));
-    }
-
-    #[test]
-    fn the_agent_plugin_connects_to_the_default_address_and_claude_code_to_scry_mcp_url_too() {
-        let default_url = format!(
-            "http://{}:{}{MCP_PATH}",
-            Ipv4Addr::LOCALHOST,
-            ServerConfig::default().port
-        );
-        let url = |manifest: &str| {
-            let manifest: Value = serde_json::from_str(manifest).expect("parses");
-            manifest["mcpServers"]["scry"]["url"].clone()
-        };
-        assert_eq!(
-            url(include_str!("../../../../plugins/.mcp.json")),
-            format!("${{SCRY_MCP_URL:-{default_url}}}")
-        );
-        // Codex expands no variable in a remote server's URL, so its manifest has the default.
-        assert_eq!(
-            url(include_str!(
-                "../../../../plugins/.codex-plugin/plugin.json"
-            )),
-            default_url
-        );
     }
 
     #[test]

@@ -546,7 +546,8 @@
               }
             }
           }
-        }
+        },
+        "security": [{}]
       }
     },
     "/api/v0/live": {
@@ -3971,6 +3972,49 @@
             }
           }
         }
+      }
+    },
+    "/api/v0/sign-in": {
+      "post": {
+        "tags": ["sign_in"],
+        "summary": "Signs a browser in: sets a cookie that every other operation takes in place of the key. A\nprogram sends the key itself, as a bearer token, and needs no sign-in.",
+        "operationId": "sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Signed in; the cookie lasts until 90 days pass without a visit"
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The link expired, or the code or key isn't this install's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [{}]
       }
     },
     "/api/v0/tools/error-groups": {
@@ -10110,6 +10154,33 @@
           }
         }
       },
+      "SignInRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The code after `#sign-in=` in the link, which works for 10 minutes.",
+            "required": ["code"],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The code after `#sign-in=` in the link, which works for 10 minutes."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The install's sign-in key, as `scry open --key` prints it.",
+            "required": ["key"],
+            "properties": {
+              "key": {
+                "type": "string",
+                "description": "The install's sign-in key, as `scry open --key` prints it."
+              }
+            }
+          }
+        ],
+        "description": "What signs a browser in: the code from a link `scry open` printed, or the install's key."
+      },
       "SlowTag": {
         "type": "object",
         "description": "One model or tool call against the tenant's canonical preceding-seven-UTC-day p95.",
@@ -11476,6 +11547,18 @@
           }
         }
       }
+    },
+    "securitySchemes": {
+      "sign_in_key": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The key `scry open --key` prints. A browser sends the cookie it got from `POST /api/v0/sign-in` instead."
+      }
     }
-  }
+  },
+  "security": [
+    {
+      "sign_in_key": []
+    }
+  ]
 }

@@ -42,28 +42,25 @@ When a new harness version writes records scry doesn't understand, scry keeps th
 
 Connect an agent to ask questions such as "Which tools failed most often this week?" The Model Context Protocol (MCP) server lets the agent read **every session**. The agent can send what it reads to its model. It can create, change and delete monitors. MCP has no tool to delete sessions.
 
+On the machine running scry, make sure `scry` is on the agent's `PATH`. The Claude Code and Codex plugins run `scry mcp`. It reads the configured web port and adds the sign-in key to each request, so neither goes in the agent's settings.
+
 For Claude Code, install the plugin.
 
 ```bash
 claude plugin marketplace add Amorphic-Labs/scry && claude plugin install scry@scry
 ```
 
-For Codex on the default port, install the plugin.
+For Codex, run this command.
 
 ```bash
 codex plugin marketplace add Amorphic-Labs/scry && codex plugin add scry@scry
 ```
 
-Other MCP clients that support HTTP can connect to `http://127.0.0.1:4320/mcp`.
+To update an installed plugin, run the matching command and restart your agent.
 
-If you changed the web port, use the full URL including `/mcp`. For example, with port 5320, set `SCRY_MCP_URL` before starting Claude Code.
+- For [Claude Code](https://code.claude.com/docs/en/plugins/install), run `claude plugin update scry@scry`.
+- For [Codex](https://developers.openai.com/codex/cli/reference/#codex-plugin), run `codex plugin marketplace upgrade scry && codex plugin add scry@scry`.
 
-```bash
-export SCRY_MCP_URL=http://127.0.0.1:5320/mcp
-```
+For other local clients, choose standard input and output (stdio). Set the command to `scry` and its only argument to `mcp`. Replace any existing scry URL with this command.
 
-The Codex plugin uses port 4320. For a different port, add the server directly instead of installing the plugin.
-
-```bash
-codex mcp add scry --url http://127.0.0.1:5320/mcp
-```
+On another machine, use Streamable HTTP at `<address>/mcp` with the header `Authorization: Bearer <key>`. Use the [SSH tunnel or tailnet HTTPS address](running.md#open-scry-from-another-computer) without the sign-in code. Get the key with `scry open --key` on the server. Give it only to clients you trust with the full API, including session deletion.

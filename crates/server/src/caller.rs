@@ -1,6 +1,6 @@
-//! Who a request acts for: the one extractor every handler takes its `Principal` from, so logins
-//! would replace only this. There are none yet: the loopback bind, with at most a Tailscale Service
-//! in front of it, is what keeps others out.
+//! Who a request acts for: the one extractor every handler takes its `Principal` from, so accounts
+//! would replace only this. There are none yet: whoever [`crate::sign_in`] lets in acts as the
+//! install's one person.
 
 use std::convert::Infallible;
 use std::future::{Future, ready};
@@ -11,8 +11,8 @@ use scry_platform::Principal;
 
 use crate::Problem;
 
-/// The principal of a request. Every request is [`Principal::Local`] until logins admit remote
-/// callers.
+/// The principal of a request. Every request is [`Principal::Local`] until accounts tell callers
+/// apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Caller(pub(crate) Principal);
 
@@ -36,10 +36,10 @@ impl Caller {
     }
 
     /// Refuses a caller without the content permission, which reading content and purging it need.
-    /// Until logins arrive, every caller is the install's one person, who holds it.
+    /// Until accounts arrive, every caller is the install's one person, who holds it.
     #[expect(
         clippy::unnecessary_wraps,
-        reason = "a remote principal without the permission is refused once logins arrive"
+        reason = "a principal without the permission is refused once accounts arrive"
     )]
     pub(crate) const fn require_content_permission(self) -> Result<(), Problem> {
         match self.0 {
