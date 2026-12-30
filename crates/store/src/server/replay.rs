@@ -3589,6 +3589,19 @@ impl Postgres {
         Ok(cleared.into_iter().map(ReplayKey).collect())
     }
 
+    /// Whether a run that builds sessions from their stored records, as a history import does, has
+    /// a low-disk stall.
+    pub async fn is_import_on_low_disk(&self) -> Result<bool, PostgresError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM replays \
+             WHERE ended_at IS NULL AND stall_kind = $1 AND trigger <> 'purge_secret')",
+        )
+        .bind(ReplayStallKind::LowDisk.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| self.error(e))
+    }
+
     async fn record_stall_in(
         &self,
         conn: &mut sqlx::PgConnection,

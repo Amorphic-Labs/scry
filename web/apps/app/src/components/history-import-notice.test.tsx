@@ -21,7 +21,12 @@ afterAll(() => {
   server.close();
 });
 
-const DONE: HistoryImport = { is_importing: false, sessions_ready: 5000, sessions_total: 5000 };
+const DONE: HistoryImport = {
+  is_importing: false,
+  is_waiting_for_disk: false,
+  sessions_ready: 5000,
+  sessions_total: 5000,
+};
 
 /** Renders the notice beside a figure, the query `["figure"]`, and returns their cache. */
 function renderNotice(): QueryClient {
@@ -51,8 +56,8 @@ async function firstAnswer(queryClient: QueryClient): Promise<void> {
 test("an import shows its progress, announces itself once, and reads the figures again as it ends", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const answers: HistoryImport[] = [
-    { is_importing: true, sessions_ready: 1240, sessions_total: 5000 },
-    { is_importing: true, sessions_ready: 1890, sessions_total: 5120 },
+    { is_importing: true, is_waiting_for_disk: false, sessions_ready: 1240, sessions_total: 5000 },
+    { is_importing: true, is_waiting_for_disk: false, sessions_ready: 1890, sessions_total: 5120 },
   ];
   server.use(getHistoryImportMockHandler(() => answers.shift() ?? DONE));
   const queryClient = renderNotice();
@@ -87,8 +92,8 @@ test("an import shows its progress, announces itself once, and reads the figures
 test("a page opened before any session is found shows the import at its next poll", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const answers: HistoryImport[] = [
-    { is_importing: false, sessions_ready: 0, sessions_total: 0 },
-    { is_importing: true, sessions_ready: 0, sessions_total: 40 },
+    { is_importing: false, is_waiting_for_disk: false, sessions_ready: 0, sessions_total: 0 },
+    { is_importing: true, is_waiting_for_disk: false, sessions_ready: 0, sessions_total: 40 },
   ];
   server.use(getHistoryImportMockHandler(() => answers.shift() ?? DONE));
   await firstAnswer(renderNotice());
@@ -108,4 +113,18 @@ test("an install with its history in shows no notice", async () => {
   await firstAnswer(renderNotice());
   expect(screen.getByRole("status").textContent).toBe("");
   expect(screen.queryByRole("note")).toBeNull();
+});
+
+test("an import that waits for the disk says so, even before it finds a session", async () => {
+  server.use(
+    getHistoryImportMockHandler({
+      is_importing: false,
+      is_waiting_for_disk: true,
+      sessions_ready: 0,
+      sessions_total: 0,
+    }),
+  );
+  renderNotice();
+  await screen.findByRole("note");
+  expect(screen.getByRole("status").textContent).toMatch(/^The import of your history is paused/u);
 });

@@ -38,7 +38,7 @@ import type { HomeMetric } from "./home-trend";
 import type { MetricResponseOutput } from "@scry/api/model";
 import type { ChartUnit } from "#/components/charts/format";
 import type { BucketedTimes } from "#/components/charts/options";
-import type { MoneyKind } from "#/lib/billing";
+import type { MoneyKind, SpendBasis } from "#/lib/billing";
 import type { TimeWindow } from "#/lib/time-range";
 
 const SESSION_LINK =
@@ -89,13 +89,14 @@ export function HeadlineStrip({ timeWindow, nowMs, timeZone, metric }: HeadlineS
     unit: ChartUnit,
     response: MetricResponseOutput | undefined,
     fill?: (value: number | null) => number | null,
+    moneyKind?: SpendBasis,
   ) =>
     response !== undefined && (
       <TrendSpark
         id={id}
         label={label}
         unit={unit}
-        moneyKind={unit === "usd" ? basis : undefined}
+        moneyKind={moneyKind}
         times={bucketedTimes(response)}
         values={trendOf(response).map(fill ?? ((value) => value))}
         shape={unit === "percent" ? "line" : "overlay"}
@@ -108,29 +109,31 @@ export function HeadlineStrip({ timeWindow, nowMs, timeZone, metric }: HeadlineS
   const isPhone = useIsPhone();
   const isMoney = metric === "spend";
   const tokensText = isMoney ? formatCount : (value: number) => value.toLocaleString();
-  const moneyTile = (
+  // The API-price total leads the cost view, so what was paid stands beside it at the same size.
+  const isSpentBeside = isMoney && basis === "total";
+  const moneyTile = (kind: SpendBasis) => (
     <MetricTile
       label={
-        basis === "total" && (!isPhone || isMoney)
-          ? "Total at API prices"
-          : SPEND_BASIS_NAMES[basis]
+        kind === "total" && (!isPhone || isMoney) ? "Total at API prices" : SPEND_BASIS_NAMES[kind]
       }
       info={
-        <InfoTip label={`About ${SPEND_BASIS_NAMES[basis]}`}>
-          {SPEND_BASIS_DESCRIPTIONS[basis]}
+        <InfoTip label={`About ${SPEND_BASIS_NAMES[kind]}`}>
+          {SPEND_BASIS_DESCRIPTIONS[kind]}
           {amounts !== null && <MoneySplit amounts={amounts} />}
         </InfoTip>
       }
       value={
         amounts === null
           ? unreadFigure(isFiguresFailed)
-          : (isMoney ? moneyText : compactMoneyText)(basis, basisAmount(amounts, basis))
+          : (isMoney ? moneyText : compactMoneyText)(kind, basisAmount(amounts, kind))
       }
       trend={trend(
-        "money",
-        SPEND_BASIS_NAMES[basis],
+        `money-${kind}`,
+        SPEND_BASIS_NAMES[kind],
         "usd",
-        spend && basisResponse(spend.buckets, basis),
+        spend && basisResponse(spend.buckets, kind),
+        undefined,
+        kind,
       )}
     />
   );
@@ -185,9 +188,10 @@ export function HeadlineStrip({ timeWindow, nowMs, timeZone, metric }: HeadlineS
         />
       )}
       <MetricTileRow>
-        {isMoney ? moneyTile : tokenTile}
+        {isMoney ? moneyTile(basis) : tokenTile}
+        {isSpentBeside && moneyTile("spent")}
         {isMoney ? tokenTile : totalTokenTile}
-        {isMoney ? totalTokenTile : moneyTile}
+        {isMoney ? totalTokenTile : moneyTile(basis)}
         <MetricTile
           label="Cache hit"
           info={<InfoTip label="About cache hit">The share of input read from the cache.</InfoTip>}
@@ -206,10 +210,12 @@ export function HeadlineStrip({ timeWindow, nowMs, timeZone, metric }: HeadlineS
           <div className="flex min-h-8 w-full flex-wrap gap-2 sm:contents">
             {amounts !== null && (
               <>
-                <span className={BILLING_FIGURE}>
-                  Spent{" "}
-                  <span className="text-foreground">{moneyText("spent", spentOf(amounts))}</span>
-                </span>
+                {!isSpentBeside && (
+                  <span className={BILLING_FIGURE}>
+                    Spent{" "}
+                    <span className="text-foreground">{moneyText("spent", spentOf(amounts))}</span>
+                  </span>
+                )}
                 <span className={BILLING_FIGURE}>
                   Plan value{" "}
                   <span className="text-foreground">

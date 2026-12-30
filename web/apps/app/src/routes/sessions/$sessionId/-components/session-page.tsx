@@ -82,6 +82,12 @@ const TAB_LABELS = {
   tree: { label: "Tree", Icon: ListTreeIcon },
 } as const satisfies Record<SessionTab, { label: string; Icon: typeof TableIcon }>;
 
+/**
+ * A tab whose content scrolls in its own box under the header. A phone's header leaves the box a few
+ * rows, so there it takes the whole window and the page scrolls to it.
+ */
+const SCROLLED_PANE = "flex min-h-80 flex-1 flex-col max-sm:min-h-page-fill";
+
 // The key that picks each tab, its place in the tab bar; the flame graph is the Timeline's other view.
 const TAB_HOTKEYS = {
   conversation: "1",
@@ -464,12 +470,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
   // paints only the tab bar.
   const panes = (
     <>
-      <TabPane
-        current={paneTab}
-        visited={visited}
-        className="flex min-h-80 flex-1 flex-col"
-        value="timeline"
-      >
+      <TabPane current={paneTab} visited={visited} className={SCROLLED_PANE} value="timeline">
         <SessionTimeline
           sessionId={sessionId}
           {...(session === undefined ? {} : { session })}
@@ -489,12 +490,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
           )}
         />
       </TabPane>
-      <TabPane
-        current={paneTab}
-        visited={visited}
-        className="flex min-h-80 flex-1 flex-col"
-        value="conversation"
-      >
+      <TabPane current={paneTab} visited={visited} className={SCROLLED_PANE} value="conversation">
         <SessionConversation
           sessionId={sessionId}
           onOpenStep={openStep}
@@ -550,12 +546,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
           />
         )}
       </TabPane>
-      <TabPane
-        current={paneTab}
-        visited={visited}
-        className="flex min-h-80 flex-1 flex-col"
-        value="tail"
-      >
+      <TabPane current={paneTab} visited={visited} className={SCROLLED_PANE} value="tail">
         <SessionTail
           timeline={timeline}
           context={context}

@@ -427,6 +427,7 @@ function SessionList({
     setPickedColumns(next);
     writeStored(COLUMNS_KEY, next === null ? null : [...next]);
   };
+  const hasFilters = FILTER_KEYS.some((key) => filters[key] !== undefined);
   const pickGroup = (next: SessionGroup) => {
     setGroup(next);
     writeStored(GROUP_KEY, next);
@@ -440,7 +441,7 @@ function SessionList({
             // The list carries the failure's retry; the rail still clears filters.
             <FacetsNote>
               Counts didn&apos;t load
-              {FILTER_KEYS.some((key) => filters[key] !== undefined) && (
+              {hasFilters && (
                 <Button variant="ghost" size="xs" className="ml-auto" onClick={onClearFilters}>
                   Clear filters
                 </Button>
@@ -634,6 +635,7 @@ function SessionList({
                     onSort={(key) =>
                       onSortChange(key, key === sort && direction === "desc" ? "asc" : "desc")
                     }
+                    hasFilters={hasFilters}
                     onReset={onClearFilters}
                     isViewChanged={isViewChanged}
                     onResetView={() => {
@@ -772,6 +774,8 @@ function facetGroups(facets: SessionFacetsOutput, filters: ListFilters): FacetGr
       "Status",
       facets.status,
       (value) => {
+        // A running session has no outcome yet, so it is counted here too.
+        if (value === "unknown") return "Running/unknown";
         const status = StepStatus.safeParse(value);
         return status.success ? SESSION_STATUS_LABELS[status.data] : value;
       },

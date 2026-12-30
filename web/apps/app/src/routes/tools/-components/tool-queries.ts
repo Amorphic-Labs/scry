@@ -19,6 +19,7 @@ export const TOOL_COLUMN_KEYS = [
   "name",
   "calls",
   "outcome",
+  "total",
   "p50",
   "p95",
   "waits",

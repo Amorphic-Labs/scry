@@ -79,6 +79,18 @@ const TOOL_COLUMNS = [
       </InfoTip>
     ),
   },
+  {
+    key: "total",
+    label: "Total time",
+    isNumeric: true,
+    className: "",
+    info: (
+      <InfoTip label="About total time">
+        The durations of the calls added up, permission waits included. Calls that ran side by side
+        each count in full. A program has none, since one shell call can run several.
+      </InfoTip>
+    ),
+  },
   { key: "p50", label: "p50", isNumeric: true, className: "" },
   // A call's duration runs to its end, so it includes the wait for a permission decision.
   { key: "p95", label: "p95", isNumeric: true, className: "" },
@@ -120,6 +132,8 @@ function sortValue(row: ToolRow, key: ToolColumnKey): number | string | null {
       return row.calls;
     case "outcome":
       return row.failureRate;
+    case "total":
+      return row.totalMs;
     case "p50":
       return row.p50Ms;
     case "p95":
@@ -453,6 +467,8 @@ function toolCell(
           <OutcomeCell row={row} />
         </TableCell>
       );
+    case "total":
+      return <TableCell variant="numeric">{durationOrDash(row.totalMs)}</TableCell>;
     case "p50":
       return <TableCell variant="numeric">{durationOrDash(row.p50Ms)}</TableCell>;
     case "p95":

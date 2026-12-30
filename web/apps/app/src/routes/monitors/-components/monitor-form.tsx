@@ -161,6 +161,12 @@ function FieldRow(props: FieldRowProps) {
   );
 }
 
+/** `metrics` with those about scry's own pipeline after those about the agents' work. */
+function metricsByUse(metrics: readonly MetricInfoOutput[]): MetricInfoOutput[] {
+  const isPipeline = (metric: MetricInfoOutput) => metric.id.startsWith("pipeline.");
+  return [...metrics.filter((metric) => !isPipeline(metric)), ...metrics.filter(isPipeline)];
+}
+
 /** A text input in a form row, described by the row's error. */
 function FieldInput(props: ComponentProps<typeof Input>) {
   return <Input aria-describedby={useErrorId()} {...props} />;
@@ -548,7 +554,12 @@ export function MonitorForm({
           />
         ) : (
           <div className="flex flex-col">
-            <FieldRow label="Metric" layout="query" error={errors.get("query/metric_id") ?? null}>
+            <FieldRow
+              label="Metric"
+              layout="query"
+              error={errors.get("query/metric_id") ?? null}
+              hint={metric?.description}
+            >
               {isBuiltin ? (
                 <code className="font-mono text-xs">{query.metricId}</code>
               ) : (
@@ -568,9 +579,14 @@ export function MonitorForm({
                     <SelectValue variant="id" placeholder="Pick a metric" />
                   </FieldSelectTrigger>
                   <SelectContent align="start" alignItemWithTrigger={false}>
-                    {metrics.map((option) => (
-                      <SelectItem key={option.id} value={option.id}>
-                        {option.id}
+                    {metricsByUse(metrics).map((option) => (
+                      <SelectItem key={option.id} value={option.id} aria-label={option.id}>
+                        <span className="flex w-72 flex-col py-1 sm:w-140">
+                          <span className="font-mono text-xs">{option.id}</span>
+                          <span className="truncate text-xs text-muted-foreground">
+                            {option.description}
+                          </span>
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectContent>

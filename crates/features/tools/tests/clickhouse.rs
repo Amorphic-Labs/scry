@@ -679,7 +679,7 @@ fn calls_count_each_outcome_and_duration() {
     let calls = metric_def("tools.calls");
 
     // call_count, failure_count, failure_rate, denied_count, p50, p95, p99, execution p50, p95
-    // and p99, result p95, permission p50 and p95.
+    // and p99, result p95, permission p50 and p95, duration total.
     assert_eq!(
         run(&ch, tenant, &calls, &group_by(&["harness", "tool"], &[])),
         [
@@ -699,7 +699,8 @@ fn calls_count_each_outcome_and_duration() {
                     None,
                     None,
                     None,
-                    None
+                    None,
+                    Some(4000.0)
                 ]
             ),
             // Failed one of the two that ran; the denied call never ran. The two that ran waited
@@ -720,7 +721,8 @@ fn calls_count_each_outcome_and_duration() {
                     Some(1500.0),
                     Some(1905.0),
                     Some(2000.0),
-                    Some(2900.0)
+                    Some(2900.0),
+                    Some(7000.0)
                 ]
             ),
             row(
@@ -739,7 +741,8 @@ fn calls_count_each_outcome_and_duration() {
                     None,
                     None,
                     None,
-                    None
+                    None,
+                    Some(0.0)
                 ]
             ),
             row(
@@ -759,7 +762,8 @@ fn calls_count_each_outcome_and_duration() {
                     Some(300.0),
                     // Its only check span is in another trace.
                     None,
-                    None
+                    None,
+                    Some(1000.0)
                 ]
             ),
             // Its cell's failure, not its end's `unknown`.
@@ -779,7 +783,8 @@ fn calls_count_each_outcome_and_duration() {
                     None,
                     None,
                     None,
-                    None
+                    None,
+                    Some(3000.0)
                 ]
             ),
             // No end, but its item says it failed.
@@ -799,7 +804,8 @@ fn calls_count_each_outcome_and_duration() {
                     Some(2500.0),
                     None,
                     None,
-                    None
+                    None,
+                    Some(0.0)
                 ]
             ),
             // Its item's success, not its end's `unknown`.
@@ -819,7 +825,8 @@ fn calls_count_each_outcome_and_duration() {
                     None,
                     None,
                     None,
-                    None
+                    None,
+                    Some(2000.0)
                 ]
             ),
         ]
@@ -1153,7 +1160,14 @@ fn hook_runs_count_failures_and_run_times() {
         [row(
             &[Some("PreToolUse"), Some("scry hook")],
             2,
-            &[Some(2.0), Some(1.0), Some(0.5), Some(61.0), Some(96.1)]
+            &[
+                Some(2.0),
+                Some(1.0),
+                Some(0.5),
+                Some(61.0),
+                Some(96.1),
+                Some(122.0)
+            ]
         )]
     );
 }
@@ -1720,7 +1734,7 @@ fn a_call_with_two_ends_takes_its_latest_ends_status_duration_and_size() {
     write_stored_facts_fixture(&ch, tenant);
 
     // call_count, failure_count, failure_rate, denied_count, p50, p95, p99, execution p50, p95
-    // and p99, result p95, permission p50 and p95.
+    // and p99, result p95, permission p50 and p95, duration total.
     let ran = |duration_ms: f64, bytes: f64| {
         [
             Some(1.0),
@@ -1736,6 +1750,7 @@ fn a_call_with_two_ends_takes_its_latest_ends_status_duration_and_size() {
             Some(bytes),
             None,
             None,
+            Some(duration_ms),
         ]
     };
     assert_eq!(

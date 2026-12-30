@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import TriangleAlertIcon from "lucide-react/icons/triangle-alert";
 import { useEffect, useRef } from "react";
 import { Alert, AlertDescription } from "#/components/ui/alert";
+import { IMPORT_PAUSED } from "#/lib/history-import";
 import { refetchAfterBusy } from "#/lib/query-retry";
 
 /** How often the progress reads again, on a slow page or with live refresh off too. */
@@ -19,14 +20,17 @@ export function HistoryImportNotice() {
       refetchInterval: (query) => {
         const known = query.state.data?.data;
         // A page opened before the first session is found has an import still to come.
-        return known?.is_importing === true || known?.sessions_total === 0
+        return known?.is_importing === true ||
+          known?.is_waiting_for_disk === true ||
+          known?.sessions_total === 0
           ? IMPORT_POLL_MS
           : refetchAfterBusy(query);
       },
     },
   });
   const progress = data?.data;
-  const isImporting = progress?.is_importing === true;
+  const isWaiting = progress?.is_waiting_for_disk === true;
+  const isImporting = progress?.is_importing === true || isWaiting;
 
   // The page's figures were read while sessions were missing, and a slow read keeps its answer for
   // minutes, so they all read again as the notice goes.
@@ -46,7 +50,10 @@ export function HistoryImportNotice() {
         <AlertDescription>
           {/* The counts stay out of the live region, or each poll would be announced. */}
           <output>
-            {isImporting && "Importing your history. Totals are incomplete until it finishes."}
+            {isWaiting && IMPORT_PAUSED}
+            {isImporting &&
+              !isWaiting &&
+              "Importing your history. Totals are incomplete until it finishes."}
           </output>{" "}
           {isImporting && (
             <span className="tabular-nums">

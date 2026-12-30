@@ -198,7 +198,7 @@ for (const width of [320, 640]) {
     });
     // Rough data can delay the time zone list longer than an assertion waits for the figures.
     await figures.getByRole("button", { name: "Total trend", exact: true }).waitFor();
-    await expect(figures).toContainText(/Spent \$[\d,]+\.\d{2}/u);
+    await expect(figures).toContainText(/Spent\$[\d,]+\.\d{2}/u);
     await expect(figures).toContainText(/Plan value ≈\$[\d,]+\.\d{2}/u);
     await expect(figures).toContainText(/Billing unknown \?\$[\d,]+\.\d{2}/u);
     expect(await figures.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0);

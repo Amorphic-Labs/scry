@@ -265,6 +265,9 @@ pub(crate) struct HistoryImport {
     /// Whether enough history isn't ready for the pages' totals to be partial: more than 5
     /// sessions, or more than a tenth of them in an install with fewer than 50.
     pub(crate) is_importing: bool,
+    /// Whether the import waits, storing no more sessions, until Docker's disk has more space
+    /// free.
+    pub(crate) is_waiting_for_disk: bool,
     /// The sessions whose facts and steps are stored and whose calls are priced. One stored before
     /// counts while a replay stores it again, since the pages keep its old rows until then.
     pub(crate) sessions_ready: u64,
@@ -272,14 +275,15 @@ pub(crate) struct HistoryImport {
     pub(crate) sessions_total: u64,
 }
 
-impl From<HistoryProgress> for HistoryImport {
-    fn from(progress: HistoryProgress) -> Self {
+impl HistoryImport {
+    fn new(progress: HistoryProgress, is_waiting_for_disk: bool) -> Self {
         let HistoryProgress {
             sessions,
             sessions_unready,
         } = progress;
         Self {
             is_importing: sessions_unready > ORDINARY_UNREADY_MAX.min(sessions / 10),
+            is_waiting_for_disk,
             sessions_ready: sessions - sessions_unready,
             sessions_total: sessions,
         }
@@ -511,7 +515,16 @@ pub(crate) async fn history_import(
         .read_history_progress(tenant, Utc::now() - HISTORY_AGE)
         .await
         .map_err(Problem::internal)?;
-    Ok(axum::Json(progress.into()))
+    let is_waiting_for_disk = app
+        .stores
+        .postgres
+        .is_import_on_low_disk()
+        .await
+        .map_err(Problem::internal)?;
+    Ok(axum::Json(HistoryImport::new(
+        progress,
+        is_waiting_for_disk,
+    )))
 }
 
 impl From<scry_store::CursorPass> for CursorPass {
@@ -571,12 +584,16 @@ mod tests {
             (5_000, 5, false),
         ] {
             assert_eq!(
-                HistoryImport::from(HistoryProgress {
-                    sessions,
-                    sessions_unready,
-                }),
+                HistoryImport::new(
+                    HistoryProgress {
+                        sessions,
+                        sessions_unready,
+                    },
+                    false,
+                ),
                 HistoryImport {
                     is_importing,
+                    is_waiting_for_disk: false,
                     sessions_ready: sessions - sessions_unready,
                     sessions_total: sessions,
                 },

@@ -352,6 +352,7 @@ test.each([
     server.use(
       getHistoryImportMockHandler({
         is_importing: true,
+        is_waiting_for_disk: false,
         sessions_ready: 1240,
         sessions_total: 5000,
       }),

@@ -310,16 +310,16 @@ const OBJECTS = [
   "the settlement batch exporter",
   "retry backoff in the webhook relay",
   "pagination on ledger search",
-  "the tern-api auth middleware",
-  "cold start in the quayside SSR worker",
-  "Terraform provider pins in brine-infra",
+  "the auth middleware",
+  "cold start in the SSR worker",
+  "Terraform provider pins",
   "the CSV importer's streaming parser",
   "flaky reconciliation snapshot test",
   "currency rounding in invoice totals",
-  "ostrich-cli's config loader",
+  "the config loader",
   "rate limits on the public search endpoint",
   "the nightly backup verification job",
-  "dark mode tokens in quayside-web",
+  "dark mode tokens",
   "Postgres index on settlement_lines",
 ];
 
@@ -441,7 +441,7 @@ interface BuildContext {
 
 type BillingKind = keyof CostByBillingKind;
 
-const BILLING_KINDS = ["included", "overflow", "metered", "unknown"] as const;
+export const BILLING_KINDS = ["included", "overflow", "metered", "unknown"] as const;
 
 const TOKEN_BUCKETS = [
   "input_uncached",
@@ -897,7 +897,15 @@ function sessionBuilder(context: BuildContext) {
 
     const turnCount = Math.max(1, Math.round(callCount / rng.int(4, 14)));
     const windowTokens = contextWindowFor(harness, model);
-    const peakShare = Math.min(0.99, rng.skewed(0.38, 0.6) * (profile.isRough ? 2 : 1));
+    const drawnPeakShare = rng.skewed(0.38, 0.6);
+    // The context climbs from a fifth of its peak, so its calls read three fifths of it on average.
+    // A rough week's calls read more than a window holds, so its peaks are drawn.
+    const peakShare = Math.min(
+      0.99,
+      profile.isRough
+        ? drawnPeakShare * 2
+        : calls.tokens.cache_read / callCount / 0.6 / windowTokens,
+    );
     const title =
       relation === "subagent"
         ? `${subagentType ?? "Agent"}: ${rng.pick(OBJECTS)}`
@@ -1131,7 +1139,7 @@ function contextWindowFor(harness: Harness, model: string): number {
 }
 
 /** The nano-dollar price of `tokens` on `model`; zero for a model with no price. */
-function linePrice(model: string, tokens: TokenCounts): number {
+export function linePrice(model: string, tokens: TokenCounts): number {
   const [input, output, cacheRead, write5m, write1h] = PRICES[model] ?? [0, 0, 0, 0, 0];
   // A dollar per million tokens is a thousand nano-dollars per token.
   return Math.round(

@@ -50,7 +50,8 @@ import { answer, initialEdits } from "./api.ts";
 import { DATASETS } from "./datasets.ts";
 import type { MockDataset } from "./datasets.ts";
 import { METRIC_LIST } from "./metrics.ts";
-import { buildWorld } from "./world.ts";
+import { timelineSteps } from "./session-content.ts";
+import { buildWorld, sumCosts, sumOf } from "./world.ts";
 import type { World } from "./world.ts";
 
 const NOW_MS = Date.parse("2026-11-12T09:30:00Z");
@@ -272,6 +273,26 @@ describe.each(MOCK_DATASETS)("the %s data set", (dataset) => {
       expect(item.tree?.own_cost_estimated_nano_usd).toEqual(
         detail.session.cost_estimated_nano_usd,
       );
+    }
+  });
+
+  it("adds a session's model calls up to its own page's figures", () => {
+    for (const record of [...world.sessions.values()].slice(0, 20)) {
+      const { summary } = record;
+      const calls = timelineSteps(world, record).flatMap(({ status, detail }) =>
+        detail.kind === "llm_call" ? [{ status, detail }] : [],
+      );
+      expect({
+        calls: calls.length,
+        errors: calls.filter((call) => call.status === "error").length,
+        output: sumOf(calls, (call) => call.detail.tokens.output),
+        cost: sumCosts(calls.map((call) => call.detail.cost_estimated_nano_usd)),
+      }).toEqual({
+        calls: summary.llm_call_count,
+        errors: summary.error_count,
+        output: summary.tokens.output,
+        cost: summary.cost_estimated_nano_usd,
+      });
     }
   });
 });

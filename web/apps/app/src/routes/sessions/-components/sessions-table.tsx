@@ -103,7 +103,7 @@ export const SESSION_COLUMNS = [
     className: "",
     info: <BillingKindsTip />,
   },
-  { key: "errors", label: "Errors", isNumeric: true, className: "" },
+  { key: "errors", label: "Request errors", isNumeric: true, className: "" },
 ] as const satisfies ReadonlyArray<Column<SessionColumnKey>>;
 
 /** The columns every default shows. */
@@ -207,6 +207,8 @@ interface SessionsTableProps {
   sort: SessionSort;
   direction: "asc" | "desc";
   onSort: (sort: SessionSort) => void;
+  /** Whether a search or filter is set, which an empty list offers to clear. */
+  hasFilters: boolean;
   onReset: () => void;
   /** Whether the sort, filters, grouping or columns differ from the defaults, for Reset view. */
   isViewChanged: boolean;
@@ -234,6 +236,7 @@ export function SessionsTable({
   sort,
   direction,
   onSort,
+  hasFilters,
   onReset,
   isViewChanged,
   onResetView,
@@ -345,8 +348,10 @@ export function SessionsTable({
       </Table>
       {rows.length === 0 && (
         <Empty>
-          <EmptyTitle>{importing ?? "No sessions match"}</EmptyTitle>
-          <Button onClick={onReset}>Clear search and filters</Button>
+          <EmptyTitle>
+            {importing ?? (hasFilters ? "No sessions match" : "No sessions in this range")}
+          </EmptyTitle>
+          {hasFilters && <Button onClick={onReset}>Clear search and filters</Button>}
         </Empty>
       )}
     </>
