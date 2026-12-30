@@ -1944,6 +1944,74 @@ fn a_title_is_the_highest_kinds_latest_line_whatever_its_raw_position() {
     assert_eq!(titles, expected);
 }
 
+// (session, its messages as (time, whether the harness wrote it, text), its title).
+#[test]
+#[ignore = "needs the services"]
+fn a_session_its_harness_never_named_takes_its_first_typed_prompts_first_line() {
+    let ch = ClickHouse::connect();
+    let tenant = ch.new_tenant();
+    let long = "word ".repeat(40);
+    let cases = [
+        (
+            71,
+            vec![
+                ("01:00:00", true, "# AGENTS.md instructions for /work/a"),
+                (
+                    "01:00:01",
+                    false,
+                    "\n<command>\n  Fix the parser  \nIt drops rows.",
+                ),
+                ("01:10:00", false, "Now push."),
+            ],
+            Some("Fix the parser"),
+        ),
+        (
+            72,
+            vec![("01:00:01", false, long.as_str())],
+            Some(&long[..120]),
+        ),
+        (73, vec![("01:00:00", true, "Injected only")], None),
+    ];
+    for (n, messages, _) in &cases {
+        insert_session(
+            &ch,
+            tenant,
+            *n,
+            "2026-11-01 01:00:00",
+            "codex.rollout",
+            None,
+            None,
+        );
+        for (event, (time, is_injected, text)) in (n * 100..).zip(messages) {
+            let row = format!(
+                "'{tenant}', {}, '2026-11-01 {time}', 'codex.rollout', {}",
+                id(event),
+                id(*n)
+            );
+            ch.run(
+                &format!(
+                    "INSERT INTO core_message (tenant_id, event_id, ts, stream, session_id, role, \
+                     is_injected) VALUES ({row}, 'user', {is_injected})"
+                ),
+                &[],
+            );
+            ch.run(
+                &format!(
+                    "INSERT INTO core_content_messages (tenant_id, event_id, ts, stream, \
+                     session_id, blocks, text) VALUES ({row}, '[]', {{text:String}})"
+                ),
+                &[("text", (*text).to_owned())],
+            );
+        }
+    }
+
+    let titles: Vec<_> = store_and_read(&ch, tenant, &[session(71), session(72), session(73)])
+        .into_iter()
+        .map(|header| header.title)
+        .collect();
+    assert_eq!(titles, cases.map(|(_, _, title)| title.map(str::to_owned)));
+}
+
 #[test]
 #[ignore = "needs the services"]
 fn antigravity_summary_edits_follow_observation_order_when_batches_land_in_reverse() {
