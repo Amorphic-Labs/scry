@@ -11,27 +11,41 @@ const startTime = new Intl.DateTimeFormat("en-US", {
   hourCycle: "h23",
 });
 
-/** Identify an untitled session by its project and start time wherever it appears. */
+/**
+ * What a session is called: its title, else the first line a person typed into it, which reads
+ * muted (`SessionName`); null without either.
+ */
+export function givenName(
+  session: Pick<SessionSummaryOutput, "title" | "first_prompt">,
+): string | null {
+  return session.title !== null && session.title.trim() !== ""
+    ? session.title
+    : session.first_prompt;
+}
+
+/** Identify a session no one named or prompted by its project and start time wherever it appears. */
 export function sessionName(
-  session: Pick<SessionSummaryOutput, "title" | "project" | "cwd" | "start">,
+  session: Pick<SessionSummaryOutput, "title" | "first_prompt" | "project" | "cwd" | "start">,
 ): string {
-  if (session.title !== null && session.title.trim() !== "") return session.title;
+  const given = givenName(session);
+  if (given !== null) return given;
   let place = "Untitled session";
   if (session.project !== null) place = projectName(session.project);
   else if (session.cwd !== null) place = folderName(session.cwd);
   return `${place} · ${startTime.format(Date.parse(session.start))}`;
 }
 
-/** Number matching untitled sessions before filtering, with the number visible even in a narrow row. */
+/** Number matching unnamed sessions before filtering, with the number visible even in a narrow row. */
 export function parallelSessionNames(
   rows: ReadonlyArray<{
-    session: Pick<SessionSummaryOutput, "id" | "title" | "project" | "cwd" | "start">;
+    session: Pick<
+      SessionSummaryOutput,
+      "id" | "title" | "first_prompt" | "project" | "cwd" | "start"
+    >;
   }>,
 ): Map<string, string> {
-  const untitled = rows.filter(
-    ({ session }) => session.title === null || session.title.trim() === "",
-  );
+  const unnamed = rows.filter(({ session }) => givenName(session) === null);
   return numberedNames(
-    untitled.map(({ session }) => ({ id: session.id, name: sessionName(session) })),
+    unnamed.map(({ session }) => ({ id: session.id, name: sessionName(session) })),
   );
 }

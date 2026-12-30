@@ -18,6 +18,7 @@ import { useHasShown } from "#/lib/has-shown";
 import { harnessName } from "#/lib/harness";
 import { useImportingMessage } from "#/lib/history-import";
 import { failedPanel } from "#/lib/refresh-failure";
+import { SessionName } from "#/components/session-name";
 import { parallelSessionNames, sessionName } from "#/lib/session-name";
 import {
   getTimeCursor,
@@ -50,6 +51,8 @@ const ZOOM_MS = DAY_MS;
 interface Lane {
   readonly id: string;
   readonly title: string;
+  /** Whether the title is its first prompt's line. */
+  readonly isPrompt: boolean;
   readonly harness: SessionListItemOutput["session"]["harness"];
   readonly project: string | null;
   readonly startMs: number;
@@ -91,6 +94,7 @@ function laneOf(row: SessionListItemOutput, nowMs: number, title: string): Lane 
   return {
     id: session.id,
     title,
+    isPrompt: session.first_prompt !== null,
     harness: session.harness,
     project: session.project,
     startMs,
@@ -786,7 +790,9 @@ function Readout({ lane }: { lane: Lane }) {
   const basis = useSpendBasis();
   return (
     <span>
-      <span className="font-medium text-foreground">{lane.title}</span>
+      <span className="font-medium text-foreground">
+        <SessionName isPrompt={lane.isPrompt}>{lane.title}</SessionName>
+      </span>
       {" · "}
       {harnessName(lane.harness)}
       {lane.project !== null && ` · ${lane.project.split("/").at(-1)}`}

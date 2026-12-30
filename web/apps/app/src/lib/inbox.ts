@@ -15,6 +15,7 @@ import {
 } from "./group-label";
 import type { AccountDisplayNames, GroupDimension } from "./group-label";
 import { harnessName } from "./harness";
+import { givenName } from "./session-name";
 import { MINUTE_MS } from "./time-range";
 
 /**
@@ -149,11 +150,12 @@ export function coarseAge(elapsedMs: number): string {
   return `${Math.round(minutes / 1440)} d`;
 }
 
-/** The session an item happened in, by its title, else its folder and branch. */
+/** The session an item happened in, by its title, else its first prompt, else its folder and branch. */
 export function sessionLabel(item: InboxItemOutput): string {
   const { session } = item;
   if (session === null) return "";
-  if (session.title !== null && session.title.trim() !== "") return session.title;
+  const given = givenName(session);
+  if (given !== null) return given;
   const folder = session.cwd === null ? "" : folderName(session.cwd);
   const place = [folder, session.git_branch ?? ""].filter((part) => part !== "").join(" ");
   return place === "" ? session.id : place;

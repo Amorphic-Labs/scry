@@ -170,6 +170,12 @@ test("a session reads by its title, else its folder and branch, else its id", ()
     session: { ...SESSION, title: "  ", cwd: "/work/repo", git_branch: null },
   };
   expect(sessionLabel(blank)).toBe("repo");
+  // Its first prompt comes before its folder.
+  const prompted = {
+    ...blank,
+    session: { ...blank.session, first_prompt: "Why does the import stall?" },
+  };
+  expect(sessionLabel(prompted)).toBe("Why does the import stall?");
 });
 
 test("coarseAge reads an age in its largest whole unit, a minute at least", () => {

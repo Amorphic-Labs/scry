@@ -546,6 +546,24 @@ test("the session list distinguishes untitled roots before grouping", RENDER_TIM
   expect(second.getAttribute("href")).toContain(`/sessions/${RUN_ID}`);
 });
 
+test("an untitled session reads as its first prompt, set apart from a title", async () => {
+  server.use(
+    getListSessionsMockHandler(({ request }) => ({
+      ...sessionPage(request),
+      items: [
+        listItem({ id: RUN_ID, title: null, first_prompt: "Why does the import stall?" }),
+        listItem({ id: ROOT_ID, title: "Write the plan" }),
+      ],
+    })),
+  );
+  renderPage("/sessions");
+  const link = await screen.findByRole("link", { name: "Why does the import stall?" });
+  expect(link.getAttribute("href")).toContain(`/sessions/${RUN_ID}`);
+  const muted = "muted-to-ellipsis";
+  expect(screen.getByText("Why does the import stall?").className).toContain(muted);
+  expect(screen.getByText("Write the plan").className).not.toContain(muted);
+});
+
 /** Answers the list with `item` alone and no background runs, and returns its row once drawn. */
 async function soleRow(item: ReturnType<typeof listItem>) {
   server.use(

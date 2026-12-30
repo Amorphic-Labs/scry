@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { Link } from "@tanstack/react-router";
 import { BillingKindsTip } from "#/components/billing-kinds-tip";
 import { NO_VALUE, formatValue } from "#/components/charts/format";
+import { SessionName } from "#/components/session-name";
 import { HarnessMark } from "#/components/ui/harness-mark";
 import { InfoTip } from "#/components/ui/info-tip";
 import {
@@ -95,7 +96,9 @@ export function SessionsTable({ rows, isPending, inRange }: SessionsTableProps) 
                     className={cn(ROW_LINK, "flex min-w-0 items-center gap-2")}
                   >
                     <HarnessMark harness={session.harness} />
-                    <TruncatedText>{session.title}</TruncatedText>
+                    <TruncatedText>
+                      <SessionName isPrompt={session.isPrompt}>{session.title}</SessionName>
+                    </TruncatedText>
                   </Link>
                 </TableCell>
                 <ColumnCell columns={SESSION_COLUMNS} column="model">

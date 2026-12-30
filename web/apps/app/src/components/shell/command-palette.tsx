@@ -1,4 +1,5 @@
-import { parallelSessionNames, sessionName } from "#/lib/session-name";
+import { SessionName } from "#/components/session-name";
+import { givenName, parallelSessionNames, sessionName } from "#/lib/session-name";
 import type { Hotkey } from "@tanstack/react-hotkeys";
 import { getListSessionsQueryOptions } from "@scry/api/endpoints/sessions/sessions";
 import { useQuery } from "@tanstack/react-query";
@@ -210,14 +211,14 @@ export function CommandPalette({
                       isHarness(session.harness) && <HarnessLogo harness={session.harness} />
                     )}
                   </ItemIcon>
-                  <span className="min-w-0 truncate">{name}</span>
-                  {session.title !== null &&
-                    session.title.trim() !== "" &&
-                    session.project !== null && (
-                      <span className="ml-auto max-w-1/3 shrink-0 truncate text-xs text-muted-foreground">
-                        {session.project.split("/").at(-1)}
-                      </span>
-                    )}
+                  <span className="min-w-0 truncate">
+                    <SessionName isPrompt={session.first_prompt !== null}>{name}</SessionName>
+                  </span>
+                  {givenName(session) !== null && session.project !== null && (
+                    <span className="ml-auto max-w-1/3 shrink-0 truncate text-xs text-muted-foreground">
+                      {session.project.split("/").at(-1)}
+                    </span>
+                  )}
                 </CommandItem>
               ))}
             </CommandGroup>

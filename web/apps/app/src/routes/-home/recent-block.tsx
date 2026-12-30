@@ -1,4 +1,5 @@
-import { parallelSessionNames, sessionName } from "#/lib/session-name";
+import { SessionName } from "#/components/session-name";
+import { givenName, parallelSessionNames, sessionName } from "#/lib/session-name";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { HarnessMark } from "#/components/ui/harness-mark";
@@ -84,9 +85,11 @@ export function RecentBlock({ timeWindow, nowMs }: RecentBlockProps) {
                       render={<Link to="/sessions/$sessionId" params={{ sessionId: session.id }} />}
                       variant="row-link"
                       className="shrink"
-                      {...((session.title?.trim() ?? "") === "" ? { tip: session.id } : {})}
+                      {...(givenName(session) === null ? { tip: session.id } : {})}
                     >
-                      {parallel.get(session.id) ?? sessionName(session)}
+                      <SessionName isPrompt={session.first_prompt !== null}>
+                        {parallel.get(session.id) ?? sessionName(session)}
+                      </SessionName>
                     </TruncatedText>
                   </span>
                 </TableCell>

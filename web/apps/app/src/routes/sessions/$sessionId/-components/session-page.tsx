@@ -60,6 +60,7 @@ import { SessionTimeline } from "./session-timeline";
 import type { TraceView } from "./session-timeline";
 import { SessionTree } from "./session-tree";
 import { LiveDot } from "#/components/live-dot";
+import { givenName } from "#/lib/session-name";
 import { RUNNING_IDLE_MS, hasCallSummary } from "#/routes/sessions/-components/session-list";
 import { openLiveFeed } from "#/lib/live-feed";
 import { useSessionLive } from "./use-session-live";
@@ -407,9 +408,8 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     ),
   };
   const treeNodes = detail.data === undefined ? undefined : rootTree(detail.data.data).nodes;
-  const parentTitle =
-    treeNodes?.find((node) => node.session.id === session?.parent_session_id)?.session.title ??
-    null;
+  const parent = treeNodes?.find((node) => node.session.id === session?.parent_session_id)?.session;
+  const parentTitle = parent === undefined ? null : givenName(parent);
   const adjacent = useAdjacentSessions(session, treeNodes);
   const adjacentLabels = ADJACENT_LABELS[adjacent.list];
   // The tab bar's right end, where the open tab puts its controls.

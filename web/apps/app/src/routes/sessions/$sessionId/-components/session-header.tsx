@@ -68,6 +68,7 @@ import {
   spanEndText,
   treeDurationText,
 } from "#/routes/sessions/-components/session-time";
+import { SessionName } from "#/components/session-name";
 import { isUnpriced, spendReading } from "#/components/spend-amount";
 import { inputTokens, tokenKinds } from "./session-steps";
 import { TokenMix, largestKindNote } from "#/components/viz/token-mix";
@@ -332,7 +333,7 @@ function TitleRow({ detail, nowMs }: { detail: SessionDetailOutput; nowMs: numbe
         <SessionStatus state={state} />
       </span>
       <TruncatedText render={<p />} className="flex-1 text-base font-medium">
-        {sessionName(session)}
+        <SessionName isPrompt={session.first_prompt !== null}>{sessionName(session)}</SessionName>
       </TruncatedText>
       {session.relation === "subagent" && (
         <Badge className="shrink-0">
@@ -406,6 +407,10 @@ function Facts({
 }) {
   const { session } = detail;
   const { orchestrator, parent_session_id: parentId } = session;
+  const isParentPrompt =
+    detail.root_tree?.nodes.some(
+      ({ session: { id, first_prompt: prompt } }) => id === parentId && prompt !== null,
+    ) === true;
   const harnessVersion = [harnessName(session.harness), session.harness_version]
     .filter((part) => part !== null)
     .join(" ");
@@ -456,7 +461,11 @@ function Facts({
                   aria-hidden="true"
                   className="size-3.25 shrink-0 text-muted-foreground"
                 />
-                <span className="max-w-56 truncate">{parentTitle ?? parentId.slice(0, 12)}</span>
+                <span className="max-w-56 truncate">
+                  <SessionName isPrompt={isParentPrompt}>
+                    {parentTitle ?? parentId.slice(0, 12)}
+                  </SessionName>
+                </span>
               </Link>
             </>
           ),

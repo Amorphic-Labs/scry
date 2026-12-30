@@ -845,6 +845,7 @@ describe("session rows", () => {
       {
         id: "3f2a9c1e-77d0-4c1b-9a8e-0d5b2f6a4c11",
         title: "Codex 3f2a9c1e",
+        isPrompt: false,
         harness: "codex",
         model: "gpt-5-codex",
         cwd: null,
