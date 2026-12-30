@@ -2088,10 +2088,10 @@ test(
 );
 
 test(
-  "the editor of a monitor that is off says beside Save that a save leaves it off",
+  "the editor of a monitor that is off leads with a line saying a save leaves it off",
   RENDER_TIMEOUT,
   async () => {
-    const line = "This monitor is off, and saving leaves it off";
+    const line = "This monitor is off, and saving leaves it off.";
     serveEditor([failing]);
     renderAt(`/monitors/${failing.id}/edit`);
     await inputNamed("Name");

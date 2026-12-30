@@ -23,8 +23,7 @@ export function MonitorCrumbs({ title, crumbs }: { title: string; crumbs: readon
                 </li>
                 <li
                   aria-current={index === crumbs.length - 1 ? "page" : undefined}
-                  // "Edit" keeps its width, and the name before it gives way.
-                  className="flex min-w-0 items-center gap-2 last:text-foreground last:not-nth-2:shrink-0"
+                  className="flex min-w-0 items-center gap-2 last:text-foreground"
                 >
                   {crumb}
                 </li>
