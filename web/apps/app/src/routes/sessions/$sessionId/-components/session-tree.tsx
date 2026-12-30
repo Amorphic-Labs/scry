@@ -66,7 +66,7 @@ const COLUMNS = [
   { key: "tools", label: "Tool calls", isNumeric: true, className: NARROW_HIDDEN },
   { key: "tokens", label: "Tokens", isNumeric: true, className: NARROW_HIDDEN },
   { key: "cost", label: "Cost", isNumeric: true, className: "" },
-  { key: "errors", label: "Errors", isNumeric: true, className: PHONE_HIDDEN },
+  { key: "errors", label: "Request errors", isNumeric: true, className: PHONE_HIDDEN },
 ] as const satisfies ReadonlyArray<Column<TreeColumnKey>>;
 
 interface SessionTreeProps {

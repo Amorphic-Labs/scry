@@ -24,7 +24,7 @@ import type {
 } from '../../model';
 
 
-export const getHistoryImportResponseMock = (overrideResponse: Partial<Extract<HistoryImport, object>> = {}): HistoryImport => ({is_importing: faker.datatype.boolean(), sessions_ready: faker.number.int({min: 0}), sessions_total: faker.number.int({min: 0}), ...overrideResponse})
+export const getHistoryImportResponseMock = (overrideResponse: Partial<Extract<HistoryImport, object>> = {}): HistoryImport => ({is_importing: faker.datatype.boolean(), is_waiting_for_disk: faker.datatype.boolean(), sessions_ready: faker.number.int({min: 0}), sessions_total: faker.number.int({min: 0}), ...overrideResponse})
 
 export const getLagResponseReplayStallMock = (overrideResponse: Partial<ReplayStall> = {}): ReplayStall => ({...{kind: faker.helpers.arrayElement(Object.values(ReplayStallKind)), reason: faker.string.alpha({length: {min: 10, max: 20}}), since: faker.date.past().toISOString().slice(0, 19) + 'Z'}, ...overrideResponse});
 

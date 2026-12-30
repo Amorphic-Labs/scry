@@ -9983,12 +9983,19 @@ async fn a_replay_begins_no_batch_while_clickhouse_lacks_its_disk_headroom() {
             .collect::<Vec<_>>()
     };
 
+    let is_import_waiting = async || {
+        let (status, _, body) = send(&app, "GET", "/api/v0/pipeline/history-import", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["is_waiting_for_disk"].clone()
+    };
+
     // No disk has this much free, so each pass begins no batch, and both runs show why.
     let short = runner(u64::MAX);
     for _ in 0..2 {
         assert_eq!(short.pass(&r.stores).await.expect("passes"), Progress::Idle);
     }
     assert_eq!(r.titles("a").await, ["v1:first"]);
+    assert_eq!(is_import_waiting().await, true);
     for paused in stalls().await {
         assert_eq!(paused["kind"], "low_disk", "{paused}");
         let reason = paused["reason"].as_str().expect("a reason");
@@ -10012,6 +10019,7 @@ async fn a_replay_begins_no_batch_while_clickhouse_lacks_its_disk_headroom() {
         stalls().await,
         [serde_json::Value::Null, serde_json::Value::Null]
     );
+    assert_eq!(is_import_waiting().await, false);
     r.replay(&roomy).await;
     assert_eq!(r.titles("a").await, ["v2:first"]);
     assert_eq!(r.titles("b").await, ["v2:second"]);
@@ -11083,7 +11091,7 @@ async fn the_history_import_route_counts_the_old_sessions_no_page_shows_in_full(
     };
     assert_eq!(
         import().await,
-        serde_json::json!({"is_importing": false, "sessions_ready": 0, "sessions_total": 0}),
+        serde_json::json!({"is_importing": false, "is_waiting_for_disk": false, "sessions_ready": 0, "sessions_total": 0}),
         "an install with no session"
     );
 
@@ -11174,7 +11182,7 @@ async fn the_history_import_route_counts_the_old_sessions_no_page_shows_in_full(
 
     assert_eq!(
         import().await,
-        serde_json::json!({"is_importing": true, "sessions_ready": 3, "sessions_total": 8}),
+        serde_json::json!({"is_importing": true, "is_waiting_for_disk": false, "sessions_ready": 3, "sessions_total": 8}),
         "`unstored`, `unpriced`, `returned`, `stepless` and `billed` aren't ready"
     );
 }

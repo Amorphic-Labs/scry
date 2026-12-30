@@ -297,6 +297,7 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
       return {
         body: {
           is_importing: isImporting,
+          is_waiting_for_disk: false,
           sessions_ready: isImporting ? 1_240 : world.sessions.size,
           sessions_total: isImporting ? 5_000 : world.sessions.size,
         },

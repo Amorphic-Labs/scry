@@ -14,6 +14,7 @@ export const historyImportSessionsTotalMin = 0;
 
 export const HistoryImport = zod.object({
   "is_importing": zod.boolean().describe('Whether enough history isn\'t ready for the pages\' totals to be partial: more than 5\nsessions, or more than a tenth of them in an install with fewer than 50.'),
+  "is_waiting_for_disk": zod.boolean().describe('Whether the import waits, storing no more sessions, until Docker\'s disk has more space\nfree.'),
   "sessions_ready": zod.int().min(historyImportSessionsReadyMin).describe('The sessions whose facts and steps are stored and whose calls are priced. One stored before\ncounts while a replay stores it again, since the pages keep its old rows until then.'),
   "sessions_total": zod.int().min(historyImportSessionsTotalMin).describe('Every session found, which grows while records are still being read.')
 }).describe('How much of the history found so far the pages show in full. History is the sessions that\nbegan over an hour ago, subagents\' included.')

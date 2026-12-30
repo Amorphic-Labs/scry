@@ -13,7 +13,12 @@ import { getListSessionsMockHandler } from "@scry/api/endpoints/sessions/session
  */
 export const shellHandlers = [
   getChangeMarkersMockHandler({ markers: [], is_truncated: false }),
-  getHistoryImportMockHandler({ is_importing: false, sessions_ready: 0, sessions_total: 0 }),
+  getHistoryImportMockHandler({
+    is_importing: false,
+    is_waiting_for_disk: false,
+    sessions_ready: 0,
+    sessions_total: 0,
+  }),
   getInboxMockHandler({ items: [] }),
   getListAlertsMockHandler({ alerts: [] }),
   getListMetricsMockHandler({ metrics: [], time_zones: ["UTC"] }),

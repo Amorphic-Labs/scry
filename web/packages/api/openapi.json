@@ -5939,11 +5939,15 @@
       "HistoryImport": {
         "type": "object",
         "description": "How much of the history found so far the pages show in full. History is the sessions that\nbegan over an hour ago, subagents' included.",
-        "required": ["is_importing", "sessions_ready", "sessions_total"],
+        "required": ["is_importing", "is_waiting_for_disk", "sessions_ready", "sessions_total"],
         "properties": {
           "is_importing": {
             "type": "boolean",
             "description": "Whether enough history isn't ready for the pages' totals to be partial: more than 5\nsessions, or more than a tenth of them in an install with fewer than 50."
+          },
+          "is_waiting_for_disk": {
+            "type": "boolean",
+            "description": "Whether the import waits, storing no more sessions, until Docker's disk has more space\nfree."
           },
           "sessions_ready": {
             "type": "integer",

@@ -123,7 +123,7 @@ test.each([
 ])("an empty $section names an import that is still running", async ({ section, empty }) => {
   stubHasShown({ hasShown: true });
   serveSessions([]);
-  const progress = { sessions_ready: 0, sessions_total: 40 };
+  const progress = { is_waiting_for_disk: false, sessions_ready: 0, sessions_total: 40 };
   server.use(getHistoryImportMockHandler({ is_importing: true, ...progress }));
   renderSessions(section);
   await screen.findByText("Still importing your history; more may appear here.");

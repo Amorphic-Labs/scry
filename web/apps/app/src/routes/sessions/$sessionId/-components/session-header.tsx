@@ -182,7 +182,7 @@ function HeaderBody({
                     <dd className="mt-1.5 flex h-5 items-center">
                       <Skeleton className="h-3 w-20" />
                     </dd>
-                    <dd>
+                    <dd className="max-sm:hidden">
                       <Skeleton className="h-1.5 w-full" />
                     </dd>
                   </>
@@ -244,7 +244,7 @@ function CellGrid({ children }: { children: ReactNode }) {
   return (
     <div className="min-w-0 pl-1">
       <div className="overflow-clip">
-        <dl className="-ml-px grid grid-cols-header-figures max-[1280px]:-mt-px max-[1280px]:grid-cols-4 max-sm:grid-cols-2 max-[1280px]:[&>:last-child]:col-span-2">
+        <dl className="-ml-px grid grid-cols-header-figures max-[1280px]:-mt-px max-[1280px]:grid-cols-4 max-sm:grid-cols-3 max-[1280px]:[&>:last-child]:col-span-2 max-sm:[&>:last-child]:col-span-3">
           {children}
         </dl>
       </div>
@@ -270,9 +270,9 @@ function Cell({ label, children }: { label: ReactNode; children: ReactNode }) {
       className={cn(
         // Narrower, the grid wraps to four or two columns and rules every row alike; a figure's
         // column stays as wide as its reading.
-        "flex flex-col border-l border-line px-4 py-3 max-[1280px]:border-t",
+        "flex flex-col border-l border-line px-4 py-3 max-[1280px]:border-t max-sm:py-2",
         // When the tiles wrap, the cost spark sits in a row of its own.
-        "max-[1280px]:nth-6:min-h-20.75",
+        "max-[1280px]:nth-6:min-h-20.75 max-sm:nth-6:min-h-0",
       )}
     >
       <dt className="flex h-5 items-center gap-0.5 text-xs whitespace-nowrap text-muted-foreground">
@@ -709,7 +709,7 @@ function Figures({
       // The waffle's largest kind, readable at rest; its card reads every kind.
       ...(largestNote === null ? {} : { note: largestNote }),
       chart: (
-        <dd className="w-0 min-w-full">
+        <dd className="w-0 min-w-full max-sm:hidden">
           <TokenMix tokens={kindTokens} fill />
         </dd>
       ),
@@ -759,7 +759,7 @@ function Figures({
               // Zero wide to the grid's sizing, so the spark takes its column's width and never sets it.
               // Flush to the tile's bottom border and edge to edge across it, under its 16px
               // sides and 12px foot (web/DESIGN.md "Charts").
-              <dd className="-mx-4 mt-auto -mb-3 w-0 min-w-tile-bleed pt-1.5">
+              <dd className="-mx-4 mt-auto -mb-3 w-0 min-w-tile-bleed pt-1.5 max-sm:hidden">
                 <TurnSpendPopover turnCosts={turnCosts} onShowCost={onShowCost} />
               </dd>
             ),
@@ -821,7 +821,9 @@ function Figures({
           <>
             {figure.value}
             {figure.of !== undefined && (
-              <span className="ml-1 text-sm font-normal text-muted-foreground">{figure.of}</span>
+              <span className="ml-1 text-sm font-normal text-muted-foreground max-sm:hidden">
+                {figure.of}
+              </span>
             )}
           </>
         ) : (

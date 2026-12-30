@@ -57,10 +57,9 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
   const rng = rngFor(`${record.summary.id}/steps`);
   const { summary } = record;
   const sessionTurns = turns(record);
-  const callsPerTurn = Math.max(
-    1,
-    Math.min(30, Math.round(summary.llm_call_count / Math.max(1, summary.turn_count))),
-  );
+  // The calls made by each turn's end, so the turns' calls add up to the summary's.
+  const callsBy = (endFraction: number) =>
+    Math.round(Math.min(summary.llm_call_count, sessionTurns.length * 30) * endFraction);
   const callCost = (kind: keyof typeof summary.cost_estimated_nano_usd) =>
     Math.round(summary.cost_estimated_nano_usd[kind] / Math.max(1, summary.llm_call_count));
   const children = [...record.childIds];
@@ -75,9 +74,10 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
   for (const [turnIndex, turn] of sessionTurns.entries()) {
     const isOpen = summary.is_running && turnIndex === sessionTurns.length - 1;
     // A longer turn makes more calls, so turns differ in calls and spend, as real ones do.
-    const turnShare =
-      (turn.endFraction - (sessionTurns[turnIndex - 1]?.endFraction ?? 0)) * sessionTurns.length;
-    const turnCalls = Math.max(1, Math.min(30, Math.round(callsPerTurn * turnShare)));
+    const turnCalls = Math.max(
+      1,
+      callsBy(turn.endFraction) - callsBy(sessionTurns[turnIndex - 1]?.endFraction ?? 0),
+    );
     steps.push({
       id: turn.id,
       parent_id: null,
@@ -123,7 +123,7 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
         turn_id: turn.id,
         start: iso(callStartMs),
         end: iso(callEndMs),
-        status: rng.chance(0.02) ? "error" : "ok",
+        status: "ok",
         slow: isSlow
           ? {
               day: iso(callStartMs).slice(0, 10),
@@ -262,7 +262,17 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
       });
     }
   }
+  failCalls(steps, summary.error_count);
   return steps;
+}
+
+/** Marks `count` of the model calls failed, spread over the session, as its summary counts them. */
+function failCalls(steps: TimelineStep[], count: number): void {
+  const calls = steps.filter((step) => step.detail.kind === "llm_call");
+  for (let failed = 0; failed < Math.min(count, calls.length); failed += 1) {
+    const call = calls[Math.floor(((failed + 0.5) * calls.length) / count)];
+    if (call !== undefined) call.status = "error";
+  }
 }
 
 /** A transcript message before its place in the thread is known. */

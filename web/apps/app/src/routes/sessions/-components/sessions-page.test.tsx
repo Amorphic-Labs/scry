@@ -946,7 +946,7 @@ test(
       "Duration",
       "Tool calls",
       "Cost",
-      "Errors",
+      "Request errors",
     ];
     const heads = screen.getAllByRole("columnheader");
     expect(heads.map((head) => head.textContent)).toEqual(labels);
@@ -1425,9 +1425,9 @@ test(
     expect(done.closest("label")?.textContent).toMatch(/^Done2/u);
     const unknownBox = () =>
       within(screen.getByRole("region", { name: "Status" })).getByRole("checkbox", {
-        name: "Unknown",
+        name: "Running/unknown",
       });
-    expect(unknownBox().closest("label")?.textContent).toMatch(/^Unknown3/u);
+    expect(unknownBox().closest("label")?.textContent).toMatch(/^Running\/unknown3/u);
 
     fireEvent.click(done);
     await waitFor(() => {
@@ -2041,7 +2041,7 @@ test.each([
     values: ["ok"],
     titles: ["Alpha plan", "Delta spike"],
   },
-  { facet: "status", name: "Unknown", values: ["unknown"], titles: ["Charlie docs"] },
+  { facet: "status", name: "Running/unknown", values: ["unknown"], titles: ["Charlie docs"] },
   {
     facet: "model",
     name: "Opus 4",
@@ -2466,6 +2466,7 @@ test(
     server.use(
       getHistoryImportMockHandler({
         is_importing: true,
+        is_waiting_for_disk: false,
         sessions_ready: 1240,
         sessions_total: 5000,
       }),
@@ -2580,7 +2581,7 @@ const COLUMN_LABELS = [
   "Duration",
   "Tool calls",
   "Cost",
-  "Errors",
+  "Request errors",
 ];
 
 const headerLabels = () => screen.getAllByRole("columnheader").map((head) => head.textContent);
@@ -2602,9 +2603,9 @@ test(
       expect(headerLabels()).toContain("Turns");
     });
     expect(screen.getByRole("button", { name: "Columns 10/14" })).toBeDefined();
-    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Errors" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Request errors" }));
     await waitFor(() => {
-      expect(headerLabels()).not.toContain("Errors");
+      expect(headerLabels()).not.toContain("Request errors");
     });
     // Session is the title that links each row, so it can't be turned off.
     expect(
@@ -2620,7 +2621,7 @@ test(
     renderPage("/sessions");
     await titlesShown(["Alpha plan", "Bravo fix"]);
     expect(headerLabels()).toContain("Turns");
-    expect(headerLabels()).not.toContain("Errors");
+    expect(headerLabels()).not.toContain("Request errors");
 
     fireEvent.click(await menuItem(/^Columns/u, "Default columns", "menuitem"));
     await waitFor(() => {
@@ -2650,7 +2651,7 @@ test(
         "Turns",
         "Tool calls",
         "Cost",
-        "Errors",
+        "Request errors",
       ]);
       expect(screen.getByRole("button", { name: "Columns 11/14" })).toBeDefined();
 
