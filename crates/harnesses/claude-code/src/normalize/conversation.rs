@@ -129,6 +129,21 @@ impl CacheWrites {
             one_hour,
         }
     }
+
+    /// The split of `written` of these tokens, when it can only be one: they are all of them, or
+    /// all of these last equally long.
+    fn part(self, written: u64) -> Option<Self> {
+        let (five_minutes, one_hour) = match (self.five_minutes?, self.one_hour?) {
+            (five, one) if five + one == written => (five, one),
+            (0, _) => (0, written),
+            (_, 0) => (written, 0),
+            _ => return None,
+        };
+        Some(Self {
+            five_minutes: Some(five_minutes),
+            one_hour: Some(one_hour),
+        })
+    }
 }
 
 #[cfg(test)]
