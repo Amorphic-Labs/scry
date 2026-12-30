@@ -237,6 +237,10 @@ test("Home counts cache reads only in Total tokens and uses the overall Cache hi
   expect(
     screen.getByText("New tokens").closest('[data-slot="metric-tile"]')?.textContent,
   ).toContain("220");
+  // What was paid stands beside the API-price total, at the same size, and is not repeated below.
+  expect(
+    screen.getAllByText("Spent").map((label) => label.closest('[data-slot="metric-tile"]')),
+  ).toEqual([expect.anything()]);
   await waitFor(() => {
     const points = trend.querySelector("polyline")?.getAttribute("points") ?? "";
     const levels = points.split(" ").map((point) => Number(point.split(",")[1]));
