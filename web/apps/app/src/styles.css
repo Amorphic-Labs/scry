@@ -50,6 +50,21 @@
   }
 }
 
+/* The browser lays out and paints the element only near the view, so a transcript of thousands of
+   messages scrolls as a short one does; find in page still reaches the rest. Until it first shows
+   it holds its `--height-estimate`, then the height it last had. The estimate isn't inherited: a
+   change to it restyles the element alone. */
+@property --height-estimate {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@utility draw-near-view {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--height-estimate);
+}
+
 /* A tab bar that scrolls sideways fades at its right edge, saying more tabs
    follow. */
 @utility scroll-fade-end {

@@ -21,6 +21,7 @@ import LockIcon from "lucide-react/icons/lock";
 import UserIcon from "lucide-react/icons/user";
 import WrenchIcon from "lucide-react/icons/wrench";
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { countOf, formatClockSeconds, formatCompactDuration } from "#/components/charts/format";
 import { Button, buttonVariants } from "#/components/ui/button";
@@ -351,6 +352,29 @@ function TurnMenu({ turns }: { turns: readonly RailTurn[] }) {
   );
 }
 
+/**
+ * About how tall `turn` draws: its title row, a row for each run of calls or notes, and its
+ * messages' lines at the reading width.
+ */
+function turnHeightPx(turn: ConversationTurn): number {
+  let height = 44;
+  for (const entry of turn.entries) {
+    if (entry.kind !== "message") {
+      height += 33;
+      continue;
+    }
+    height += 50;
+    for (const line of messageText(entry.blocks).split("\n")) {
+      height += 20 * Math.ceil(line.length / 100);
+    }
+  }
+  return height;
+}
+
+interface TurnStyle extends CSSProperties {
+  "--height-estimate": string;
+}
+
 interface TurnBlockProps {
   sessionId: string;
   turn: ConversationTurn;
@@ -378,13 +402,15 @@ function TurnBlock({
   const turnStep = turn.turnId === null ? undefined : steps.get(turn.turnId);
   const isHarnessTurn =
     turnStep?.detail.kind === "turn" && turnStep.detail.started_by === "harness";
+  const turnStyle: TurnStyle = { "--height-estimate": `${turnHeightPx(turn)}px` };
   return (
     // Each turn is a block under its own title row, apart from the turn before by one rule, so every
     // block in it sits evenly between two rules and nothing trails its last response.
     <section
       id={turnElementId(turn)}
       aria-label={title}
-      className="not-first:border-t not-first:border-line"
+      style={turnStyle}
+      className="draw-near-view not-first:border-t not-first:border-line"
     >
       {/* Sticks to the transcript pane while its turn scrolls past. */}
       <div className="sticky top-0 z-2 section-head gap-4 text-xs">
