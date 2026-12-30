@@ -64,7 +64,7 @@ const TOOL_CALLS_VIEW: (&str, &str) = (
 );
 
 /// The certified plans: "Agent looping", "Agent stuck" and "Cache missed after idle", as
-/// `20261228104707_builtin_monitors.sql` seeds them.
+/// `20261230130044_data_disk_monitor.sql` seeds them.
 pub(crate) const CERTIFICATES: [Certificate; 3] = [
     Certificate {
         monitor_id: Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0019),
@@ -698,7 +698,7 @@ mod tests {
     #[test]
     fn the_seeded_loop_query_is_certified_only_for_its_own_monitor() {
         let sql =
-            include_str!("../../../store/migrations/postgres/20261228104707_builtin_monitors.sql")
+            include_str!("../../../store/migrations/postgres/20261230130044_data_disk_monitor.sql")
                 .split("$sql$")
                 .nth(1)
                 .expect("the first seeded match query is Agent looping");
