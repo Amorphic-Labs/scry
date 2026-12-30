@@ -182,7 +182,8 @@ export function TimeControls({ use }: TimeControlsProps) {
       onTimeZoneChange={handleTimeZoneChange}
       trigger={
         <Button
-          aria-label={`Time range: ${label}${isLive ? ", live" : ""}${staleMs === null ? "" : ", stale"}`}
+          // The short form comes last, for a phone, which shows only that.
+          aria-label={`Time range: ${label}${isLive ? ", live" : ""}${staleMs === null ? "" : ", stale"}, ${shortRange}`}
           size="time-range"
           className="max-w-80 sm:min-w-0 sm:shrink"
         >

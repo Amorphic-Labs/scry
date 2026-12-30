@@ -355,7 +355,7 @@ export function ZoomSunburst({
                     <button
                       type="button"
                       // A row that can't zoom still names its share for the keyboard.
-                      aria-label={`${node.data.label}: ${format(node.value ?? 0)} ${measure}, ${formatShare(shareOf(node.data))}${node.children === undefined ? "" : ". Zoom in"}`}
+                      aria-label={`${node.data.label}${node.data.note === undefined ? "" : `, ${node.data.note}`}: ${format(node.value ?? 0)} ${measure}, ${formatShare(shareOf(node.data))}${node.children === undefined ? "" : ". Zoom in"}`}
                       onClick={() => zoomInto(node)}
                       onFocus={() => hover(node.data, null)}
                       onBlur={() => hover(null, null)}
@@ -368,7 +368,7 @@ export function ZoomSunburst({
                       )}
                     >
                       <Swatch color={fill(node.data, node.depth)} />
-                      <span className="min-w-0 truncate">{node.data.label}</span>
+                      <span className="min-w-0 truncate">{node.data.label}</span>{" "}
                       {node.data.note !== undefined && (
                         <span className="shrink-0 text-xs font-normal text-muted-foreground max-lg:hidden">
                           {node.data.note}

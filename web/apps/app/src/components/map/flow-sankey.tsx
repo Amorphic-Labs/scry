@@ -293,6 +293,8 @@ export function FlowSankey({
                           {labelText.name}
                         </tspan>
                       )}
+                      {/* Two lines read as two words, as the node's name has them. */}
+                      {labelText.isStacked && <tspan fontSize={0}> </tspan>}
                       {labelText.value !== null && (
                         <tspan
                           className={
@@ -345,7 +347,7 @@ export function FlowSankey({
                         <span className="min-w-0">
                           <span className="block truncate group-aria-pressed/key:underline">
                             {node.label}
-                          </span>
+                          </span>{" "}
                           <span className="block text-muted-foreground tabular-nums">
                             {format(node.value ?? 0)}
                           </span>

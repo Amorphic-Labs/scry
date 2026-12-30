@@ -266,7 +266,9 @@ export function ZoomTreemap({
             const isGroup = node.children !== undefined;
             const value = node.value ?? 0;
             const share = focusTotal > 0 ? value / focusTotal : 0;
-            const label = `${node.data.label}, ${format(value)} ${measure}, ${Math.round(share * 1000) / 10}% of ${focus.label}`;
+            // The amount and the note stay together, as the tile prints them.
+            const note = node.data.note === undefined ? "" : `, ${node.data.note},`;
+            const label = `${node.data.label}, ${format(value)}${note} ${measure}, ${Math.round(share * 1000) / 10}% of ${focus.label}`;
             const isSelected = node.data.id === selectedId;
             const highlight = (anchor: CardAnchor) => setTip({ id: node.data.id, anchor });
             const tileStyle: RectStyle = {
@@ -364,7 +366,14 @@ function GroupHeader({ name, amount, width }: { name: string; amount: string; wi
   const title = headerText(name, width);
   return (
     <span className="flex h-5 items-center gap-2 px-1.5 text-xs/5">
-      {title !== null && <span className="min-w-0 font-medium whitespace-nowrap">{title}</span>}
+      {title !== null && (
+        <span
+          data-cut={title !== name || undefined}
+          className="min-w-0 font-medium whitespace-nowrap"
+        >
+          {title}
+        </span>
+      )}
       {title === name && fitsText(`${name}  ${amount}`, width) && (
         <span className="ml-auto shrink-0 text-muted-foreground">{amount}</span>
       )}
@@ -398,7 +407,7 @@ function TileText({
       {text.name?.map((line, index) => (
         // oxlint-disable-next-line react/no-array-index-key -- a wrapped name's lines never reorder
         <span key={index} className="font-medium">
-          {line}
+          {line}{" "}
         </span>
       ))}
       {text.amount !== null && (
