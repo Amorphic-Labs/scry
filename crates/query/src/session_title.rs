@@ -2,7 +2,7 @@
 
 use scry_schema::{ANTIGRAVITY_OBSERVED_NS_ATTRIBUTE, ANTIGRAVITY_TITLE_EVENT_KIND};
 
-use crate::{TenantCondition, shown_message_sql};
+use crate::TenantCondition;
 
 /// Claude Code's `TitleKind` events, lowest rank first. Other events such as
 /// `git_branch` store text in the same column but never name the session.
@@ -20,13 +20,8 @@ pub fn antigravity_summary_order_sql() -> String {
     )
 }
 
-/// The first line of a prompt's `text` that isn't blank or a tag a harness wraps its commands in,
-/// cut to 120 characters.
-const PROMPT_LINE_SQL: &str = "substringUTF8(arrayFirst(line -> line != '' AND NOT startsWith(line, '<'), \
-    arrayMap(line -> trimBoth(line), splitByChar('\n', text))), 1, 120)";
-
 /// Each session's title, from its title events, else from the thread an orchestrator ran it in,
-/// else from the first prompt a person typed, one row per session that has one.
+/// one row per session that has one.
 ///
 /// Claude Code shows the agent name, else the person's rename, else the AI title.
 /// Rank by kind first, then by event time, then by raw block and offset among
@@ -41,9 +36,6 @@ const PROMPT_LINE_SQL: &str = "substringUTF8(arrayFirst(line -> line != '' AND N
 /// thread state by change time, then raw position. A placeholder with no title leaves
 /// none. Both rules wrap the newest value in a tuple because `argMax` skips nulls.
 ///
-/// With neither, the first line of its first typed prompt names it. A prompt the harness withheld,
-/// or one with no words, names nothing.
-///
 /// The subquery's columns are `titled_session_id` and `ranked_title`, nullable so that a session
 /// a `LEFT JOIN` finds no title for reads null.
 /// The read keeps the tenant `tenant_condition` names. `session_condition` is a SQL condition on
@@ -54,12 +46,12 @@ pub fn session_titles_sql(tenant_condition: TenantCondition, session_condition: 
     format!(
         "(SELECT titled_session_id, toNullable(argMax(title, rank)) AS ranked_title \
          FROM (SELECT session_id AS titled_session_id, assumeNotNull(title) AS title, \
-                (indexOf([{kinds}], kind) + 1, {NEWEST_ROW_ORDER}) AS rank \
+                (indexOf([{kinds}], kind), {NEWEST_ROW_ORDER}) AS rank \
             FROM core_session_event \
             WHERE {tenant_condition} AND ({session_condition}) \
                 AND kind IN ({kinds}) AND title IS NOT NULL \
             UNION ALL \
-            SELECT session_id, assumeNotNull(newest.1), (2, newest.2, newest.3, newest.4) \
+            SELECT session_id, assumeNotNull(newest.1), (1, newest.2, newest.3, newest.4) \
             FROM (SELECT session_id, \
                     argMax(tuple(title, {NEWEST_ROW_ORDER}), {summary_order}) AS newest \
                 FROM core_session_event \
@@ -67,24 +59,14 @@ pub fn session_titles_sql(tenant_condition: TenantCondition, session_condition: 
                 GROUP BY session_id) \
             WHERE newest.1 IS NOT NULL \
             UNION ALL \
-            SELECT session_id, assumeNotNull(newest.1), (1, newest.2, newest.3, newest.4) \
+            SELECT session_id, assumeNotNull(newest.1), (0, newest.2, newest.3, newest.4) \
             FROM (SELECT session_id, \
                     argMax(tuple(thread_title, {NEWEST_ROW_ORDER}), ({NEWEST_ROW_ORDER})) AS newest \
                 FROM core_session_orchestrator \
                 WHERE {tenant_condition} AND ({session_condition}) \
                 GROUP BY session_id) \
-            WHERE newest.1 IS NOT NULL \
-            UNION ALL \
-            SELECT session_id, {PROMPT_LINE_SQL} AS prompt_line, (0, {NEWEST_ROW_ORDER}) \
-            FROM core_content_messages \
-            WHERE {tenant_condition} AND ({session_condition}) AND (session_id, event_id) IN \
-                (SELECT session_id, argMin(event_id, ({NEWEST_ROW_ORDER})) FROM core_message \
-                WHERE {tenant_condition} AND ({session_condition}) \
-                    AND role = 'user' AND is_injected = false AND {shown} \
-                GROUP BY session_id) \
-                AND prompt_line != '') \
+            WHERE newest.1 IS NOT NULL) \
          GROUP BY titled_session_id)",
         summary_order = antigravity_summary_order_sql(),
-        shown = shown_message_sql(tenant_condition, session_condition),
     )
 }
