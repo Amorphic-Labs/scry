@@ -2088,6 +2088,23 @@ test(
 );
 
 test(
+  "the editor of a monitor that is off says beside Save that a save leaves it off",
+  RENDER_TIMEOUT,
+  async () => {
+    const line = "This monitor is off, and saving leaves it off";
+    serveEditor([failing]);
+    renderAt(`/monitors/${failing.id}/edit`);
+    await inputNamed("Name");
+    expect(screen.queryByText(line)).toBeNull();
+    cleanup();
+
+    serveEditor([{ ...failing, is_enabled: false }]);
+    renderAt(`/monitors/${failing.id}/edit`);
+    expect(await screen.findByText(line)).toBeTruthy();
+  },
+);
+
+test(
   "a save keeps the snooze made on Monitors since the editor opened",
   RENDER_TIMEOUT,
   async () => {

@@ -364,6 +364,14 @@ function MonitorEditor({ monitor, initial, monitors, metrics, nowMs }: MonitorEd
             <TruncatedText>{formError}</TruncatedText>
           </FieldError>
         )}
+        {/* A save keeps the switch as it is, and the form doesn't show it. */}
+        {monitor?.is_enabled === false && formError === undefined && (
+          <p className="text-xs text-muted-foreground">
+            <span className="max-xl:hidden">This monitor is off, and saving leaves it off</span>
+            {/* Two lines where the bar holds the crumbs and the buttons' labels in little room. */}
+            <span className="block sm:max-md:w-min xl:hidden">Stays off</span>
+          </p>
+        )}
         {monitor !== null && monitor.origin.kind === "builtin" && monitor.origin.is_edited && (
           <Button
             loading={reset.isPending}
