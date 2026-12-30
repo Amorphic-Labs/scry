@@ -3,7 +3,8 @@
 
 use std::fs;
 use std::net::TcpListener;
-use std::process::Output;
+use std::os::fd::OwnedFd;
+use std::process::{Command, Output, Stdio};
 
 #[path = "support/install.rs"]
 mod install;
@@ -97,4 +98,77 @@ fn status_reports_the_containers_down_and_fails_when_docker_is_unreachable() {
              alerts      unknown, since the server isn't healthy\n"
         )
     );
+}
+
+// A paused or stuck scry still has its ports, and systemd's file descriptor store keeps the OTLP
+// ones while scry's service restarts, so neither is a program that keeps scry from starting.
+#[test]
+fn status_names_only_another_program_as_a_ports_holder() {
+    let install = Install::new(STOPPED_DOCKER);
+    let [(grpc, grpc_port), (http, http_port), (hook, hook_port)] = [(); 3].map(|()| hold_port());
+    drop((grpc, http));
+    let ports = [
+        ("otlp_grpc_port", grpc_port),
+        ("otlp_http_port", http_port),
+        ("hook_port", hook_port),
+    ];
+    // The agent's health while a program named `comm` holds the port `key` sets and systemd keeps
+    // `stored_count` listeners for scry's service, and what it is when that names the program.
+    let agent_health = |comm: &str, key: &str, stored_count: u8| {
+        // The program has the listener as its stdout, and ends when its stdin closes.
+        let (listener, held_port) = hold_port();
+        let mut program = Command::new(install.write_program(comm, "#!/bin/sh\nread -r _\n"))
+            .stdin(Stdio::piped())
+            .stdout(OwnedFd::from(listener))
+            .spawn()
+            .expect("starts the program");
+        install.write_program(
+            "systemctl",
+            &format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                 '--user show scry.service --property=NFileDescriptorStore --value') \
+                 echo {stored_count} ;;\n\
+                 esac\n"
+            ),
+        );
+        let settings = ports.map(|(name, port)| {
+            let port = if name == key { held_port } else { port };
+            format!("{name} = {port}\n")
+        });
+        install.write_config(&format!("[agent]\n{}", settings.concat()));
+        let status = install.scry(&["status"]).output().expect("runs scry");
+        let held = format!(
+            "not running; port {held_port} is held by {comm} (pid {})",
+            program.id()
+        );
+        drop(program.stdin.take());
+        program.wait().expect("the program ends");
+        let report = String::from_utf8(status.stdout).expect("UTF-8");
+        let health = report
+            .lines()
+            .find_map(|line| line.strip_prefix("agent "))
+            .expect("reports the agent");
+        (health.trim_start().to_owned(), held)
+    };
+
+    // This test holds the hook port, so that is what blocks the restart.
+    let (health, _) = agent_health("systemd", "otlp_grpc_port", 2);
+    let blocked = format!("not running; port {hook_port} is held by ");
+    assert!(health.starts_with(&blocked), "{health}");
+    drop(hook);
+
+    let (health, _) = agent_health("systemd", "otlp_grpc_port", 2);
+    assert_eq!(health, "not running");
+    let (health, _) = agent_health("scry", "otlp_grpc_port", 2);
+    assert_eq!(health, "unhealthy");
+    // Without kept listeners, on the hook port, which systemd never keeps, or under another name.
+    for (comm, key, stored_count) in [
+        ("systemd", "otlp_grpc_port", 0),
+        ("systemd", "hook_port", 2),
+        ("nc", "otlp_grpc_port", 2),
+    ] {
+        let (health, held) = agent_health(comm, key, stored_count);
+        assert_eq!(health, held);
+    }
 }

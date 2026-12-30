@@ -128,6 +128,17 @@ fn is_linger_on(linger: &str) -> bool {
     linger.trim() == "yes"
 }
 
+/// Whether systemd's file descriptor store holds listeners for the unit, as it does while the
+/// service runs or restarts; `false` when systemctl can't say.
+pub(crate) async fn keeps_listeners() -> bool {
+    let out = Command::new("systemctl")
+        .args(["--user", "show", UNIT])
+        .args(["--property=NFileDescriptorStore", "--value"])
+        .output()
+        .await;
+    out.is_ok_and(|out| !matches!(out.stdout.trim_ascii(), b"" | b"0"))
+}
+
 /// What `scry service install` says about when scry runs: the `enable-linger` hint unless the user
 /// already lingers.
 pub(crate) fn boot_note(is_lingering: bool) -> &'static str {

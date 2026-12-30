@@ -21,6 +21,7 @@ use crate::files::CLICKHOUSE_DISK_RESERVE_BYTES;
 use crate::loopback;
 use crate::port_holder::PortHolder;
 use crate::secrets::Secrets;
+use crate::service;
 use crate::site::Site;
 
 /// A part's health, as `scry status` shows it.
@@ -368,8 +369,9 @@ async fn fetch_disk_free(server: &ServerConfig) -> Option<DiskFree> {
     })
 }
 
-/// The agent's health: healthy when it answers, else not running, with the first of its ports that
-/// something listens on and what holds it.
+/// The agent's health: healthy when it answers, unhealthy when a scry process holds one of its ports
+/// but doesn't answer, else not running, with the first of its ports that another program listens
+/// on and what holds it.
 async fn fetch_agent_health(agent: &AgentConfig) -> Health {
     let is_open = async |port| TcpStream::connect(("127.0.0.1", port)).await.is_ok();
     // Any OTLP receiver answers on the OTLP ports as the agent does, but only the agent has a route
@@ -382,12 +384,24 @@ async fn fetch_agent_health(agent: &AgentConfig) -> Health {
         return Health::Healthy;
     }
     for port in [agent.otlp_grpc_port, agent.otlp_http_port, agent.hook_port] {
-        if is_open(port).await {
-            // It reads every process's fds, so off the runtime.
-            let holder = tokio::task::spawn_blocking(move || PortHolder::find(port))
-                .await
-                .unwrap_or(PortHolder::Unknown);
-            return Health::PortHeld { port, holder };
+        if !is_open(port).await {
+            continue;
+        }
+        // It reads every process's fds, so off the runtime.
+        let holder = tokio::task::spawn_blocking(move || PortHolder::find(port))
+            .await
+            .unwrap_or(PortHolder::Unknown);
+        let comm = match &holder {
+            PortHolder::Process { comm, .. } => Some(&**comm),
+            PortHolder::Unknown => None,
+        };
+        match comm {
+            Some("scry") => return Health::Unhealthy,
+            // While the service restarts, systemd itself holds the OTLP listeners, and a recent
+            // systemd's fds can't be read. They don't keep scry from starting.
+            Some("systemd") | None
+                if port != agent.hook_port && service::keeps_listeners().await => {}
+            _ => return Health::PortHeld { port, holder },
         }
     }
     Health::NotRunning
