@@ -192,7 +192,7 @@ impl Replaying {
     /// sees past patches and deleted masks, as the bytes on disk are. Fails on a table it
     /// doesn't know how to read, and on a row of [`EventsHarness`]'s stream in a raw table whose
     /// records its ids place in no session, so a new table can't hold a purged session unseen.
-    async fn session_rows(
+    pub(super) async fn session_rows(
         &self,
         native: &str,
         units: &[EventId],

@@ -5,6 +5,7 @@ mod api;
 mod caller;
 #[cfg(test)]
 mod dev_catalog;
+mod expiry;
 mod failures;
 mod features;
 #[cfg(test)]
@@ -44,7 +45,7 @@ use axum::Router;
 use axum::middleware;
 use axum::routing::{get, post, put};
 use scry_pipeline::envelope::Build;
-use scry_pipeline::{Connector, Harness, HostContext};
+use scry_pipeline::{Connector, Harness, HostContext, SessionExpiry};
 use scry_platform::{Principal, ResolveTenantError, TenantResolver};
 use scry_query::{InvalidRegistryError, InvalidTimeZonesError, Registry, TimeZones};
 use scry_schema::{CoreTable, ExtId, LinkerId, RawTable, TenantId};
@@ -376,6 +377,9 @@ pub struct ServerConfig {
     /// The loopback port of the admin listener, which starts replays and is never fronted by a
     /// Tailscale Service; 4321.
     pub admin_port: u16,
+    /// After how many days without activity scry deletes a session, with its subagents' sessions;
+    /// unset, as by default, it deletes none.
+    pub delete_sessions_after_days: Option<SessionExpiry>,
     /// The IANA time zones a metric query may cut its buckets in, such as `["UTC",
     /// "America/Los_Angeles"]`, each one ClickHouse knows: the web offers them in this order, and
     /// a query that names none takes the first. Each zone ClickHouse reads holds its memory for
@@ -429,6 +433,7 @@ impl Default for ServerConfig {
             replay_disk_headroom_mib: 4096,
             replay_batch_sessions: NonZeroU32::new(100).expect("100 is not zero"),
             admin_port: 4321,
+            delete_sessions_after_days: None,
             metric_time_zones: None,
             report_to: None,
             containers: ContainerIds::default(),
@@ -519,6 +524,9 @@ pub enum ServerError {
     /// Retiring the recorded index versions of the streams no harness reads failed.
     #[error("cannot retire the recorded index versions of streams no harness reads")]
     RetireStaleIndexVersions(#[source] PostgresError),
+    /// Taking back the purges expiry had queued before this start failed.
+    #[error("cannot take back the expired sessions' queued purges")]
+    WithdrawExpiry(#[source] PostgresError),
     /// Reloading the price dictionaries after seeding them failed.
     #[error("cannot reload the price dictionaries")]
     ReloadPrices(#[source] ClickHouseError),
@@ -633,8 +641,9 @@ pub struct Roles {
 /// rule ([`ServerError::Registry`]), when reading ClickHouse's time zones fails
 /// ([`ServerError::TimeZones`]), when `config.metric_time_zones` names a zone ClickHouse
 /// doesn't know, names one twice or names none ([`ServerError::MetricTimeZones`]), when the
-/// local tenant doesn't resolve ([`ServerError::ResolveTenant`]), or when seeding the price
-/// history fails ([`ServerError::SeedPrices`]). Fails after serving when a listener fails
+/// local tenant doesn't resolve ([`ServerError::ResolveTenant`]), when seeding the price history
+/// fails ([`ServerError::SeedPrices`]), or when taking back the purges session expiry had queued
+/// fails ([`ServerError::WithdrawExpiry`]). Fails after serving when a listener fails
 /// ([`ServerError::Serve`], [`ServerError::ServeAdmin`]), once the loops have stopped.
 pub async fn run(
     stores: Stores,
@@ -714,6 +723,7 @@ pub async fn run(
     );
     let running = Arc::clone(&loops.running);
     start_scans(&stores, &harnesses, &connectors).await?;
+    expiry::withdraw_queued(&stores).await?;
 
     // Prepare the link tables before any enqueue.
     link::prepare(&stores, &consumers, &running).await?;
@@ -743,6 +753,7 @@ pub async fn run(
         backtests: Semaphore::new(1),
     });
     reprice::spawn(&app, &live, &tracker, &cancel);
+    expiry::spawn(&app, &config, local, &tracker, &cancel);
     monitors::spawn_runner(&app, &live, &tracker, &cancel);
     report::spawn(&app, &config, &tracker, &cancel);
     tracker.close();

@@ -9,6 +9,7 @@
 )]
 
 mod compaction;
+mod expiry;
 mod purge;
 mod request;
 mod slow_thresholds;

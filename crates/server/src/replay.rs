@@ -907,10 +907,10 @@ impl Runner {
             .read_disk()
             .await
             .map_err(ReplayError::ReadDisk)?;
-        // A session purge runs on a low disk too: a person asked for it, and it frees space. With
-        // none left the pass ends idle rather than loops, so the next pass still kills failed
-        // rewrites and rewrites purges, and compacts once no run is unfinished, before it looks
-        // again. No permit or cursor is held here.
+        // A session purge runs on a low disk too, since it frees space. With none left the pass
+        // ends idle rather than loops, so the next pass still kills failed rewrites and rewrites
+        // purges, and compacts once no run is unfinished, before it looks again. No permit or
+        // cursor is held here.
         let scope = if self.has_disk_headroom(disk) {
             self.clear_low_disk_stalls(stores, disk).await?;
             BatchScope::Any
@@ -953,8 +953,10 @@ impl Runner {
             .read_unrewritten_purges()
             .await
             .map_err(ReplayError::ReadPurges)?;
+        // Every one's deletes are done, so a partition two of them share needs one rewrite.
+        let mut rewritten = BTreeSet::new();
         for purge in unrewritten {
-            if let Err(error) = self.rewrite_purge(stores, &purge).await {
+            if let Err(error) = self.rewrite_purge(stores, &purge, &mut rewritten).await {
                 // The rewrite's error is the one to report; a failure to record it only loses
                 // the note.
                 let _ = stores
@@ -966,17 +968,21 @@ impl Runner {
         Ok(())
     }
 
+    /// Rewrites `purge`'s partitions but those in `rewritten`, adding them to it, and ends it.
     async fn rewrite_purge(
         &self,
         stores: &Stores,
         purge: &UnrewrittenPurge,
+        rewritten: &mut BTreeSet<TablePartition>,
     ) -> Result<(), ReplayError> {
         self.wait_for_headroom(stores).await?;
+        let left = &purge.partitions - &*rewritten;
         stores
             .clickhouse
-            .rewrite_partitions(&purge.partitions)
+            .rewrite_partitions(&left)
             .await
             .map_err(ReplayError::RewritePartitions)?;
+        rewritten.extend(left);
         // The purge's deletes queued no day. Before the end, so a failure queues them again on the
         // next pass.
         link::queue_every_day(stores, link::now())
