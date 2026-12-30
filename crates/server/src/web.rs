@@ -1,8 +1,12 @@
 //! The web app: the SPA's build output, embedded, on every path outside the API.
 
-use axum::http::{Uri, header};
+use std::sync::LazyLock;
+
+use axum::http::{HeaderValue, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use rust_embed::RustEmbed;
+use sha2::{Digest as _, Sha256};
 
 use crate::{Problem, ProblemKind};
 
@@ -33,6 +37,39 @@ const PLACEHOLDER: &str = "<!doctype html><html lang=\"en\"><head><meta charset=
     <title>scry</title></head><body><p>The scry web app isn't built into this binary. The API \
     answers under <code>/api/v0</code>.</p></body></html>";
 
+/// The content policy of the built-in shell.
+static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
+    let shell = Assets::get(SHELL).map_or_default(|file| file.data);
+    content_policy(&String::from_utf8_lossy(&shell))
+        .parse()
+        .expect("a policy is a valid header")
+});
+
+/// The content policy of `shell`, a second guard should a session's text ever reach the page as
+/// markup: the page runs only this server's scripts and the shell's own inline ones, each by its
+/// hash, and reads and sends nothing outside this server. Styles stay open, since the SQL editor
+/// writes its own. No other site may show the app in a frame, where it could trick someone into
+/// clicking the app's own buttons.
+fn content_policy(shell: &str) -> String {
+    let inline_scripts: String = shell
+        .split("<script")
+        .skip(1)
+        .filter_map(|script| {
+            let (attributes, rest) = script.split_once('>')?;
+            let (code, _) = rest.split_once("</script>")?;
+            (!attributes.contains(" src=")).then(|| {
+                let digest = BASE64_STANDARD.encode(Sha256::digest(code));
+                format!(" 'sha256-{digest}'")
+            })
+        })
+        .collect();
+    format!(
+        "default-src 'none'; script-src 'self'{inline_scripts}; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; \
+         form-action 'self'; frame-ancestors 'none'"
+    )
+}
+
 /// A file of the app, the shell for any other path, or a problem for an unknown API path.
 pub(crate) async fn web(uri: Uri) -> Response {
     let path = uri.path();
@@ -54,10 +91,11 @@ pub(crate) async fn web(uri: Uri) -> Response {
         None => Html(PLACEHOLDER).into_response(),
     };
     let headers = [
-        (header::CACHE_CONTROL, cache_control),
-        // No other site may show the app in a frame, where it could trick someone into clicking
-        // the app's own buttons.
-        (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        ),
+        (header::CONTENT_SECURITY_POLICY, POLICY.clone()),
     ];
     (headers, page).into_response()
 }
@@ -94,17 +132,30 @@ mod tests {
                 "text/html",
                 "{path}"
             );
-            assert_eq!(
-                response.headers()[header::CONTENT_SECURITY_POLICY],
-                "frame-ancestors 'none'",
-                "{path}"
-            );
+            let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .expect("a policy in ASCII");
+            assert!(policy.starts_with("default-src 'none'; "), "{path}");
+            assert!(policy.ends_with("; frame-ancestors 'none'"), "{path}");
         }
         let response = get_web("/api/v0/nothing").await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE),
             Some(&"application/problem+json".parse().expect("a valid header"))
+        );
+    }
+
+    #[test]
+    fn the_policy_runs_the_shells_inline_scripts_alone_by_their_hashes() {
+        let policy = content_policy(
+            "<script type=\"module\" src=\"/assets/a.js\"></script><script>start()</script>",
+        );
+        let (_, scripts) = policy.split_once("script-src ").expect("a script policy");
+        let (scripts, _) = scripts.split_once(';').expect("more directives");
+        assert_eq!(
+            scripts,
+            "'self' 'sha256-DIm7WJS6ZKDYe5qFLPy+h4JFI9Bol5QmYC57mt3Fb00='"
         );
     }
 
