@@ -865,7 +865,19 @@ function StepTree({
     cursorId.current = id;
     rowWindow.scrollToIndex(nextIndex);
   };
-  const handlePageKeyDown = (event: globalThis.KeyboardEvent) => {
+  const selectFirstVisible = () => {
+    const scrollTop = scrollRef.current?.scrollTop ?? 0;
+    const first = rowWindow.items.find((item) => item.start >= scrollTop);
+    select(first?.index ?? 0);
+  };
+  const selectNextError = () => {
+    // From no cursor, or from the session's own row, the search starts at the first step.
+    const start = Math.max(0, indexOf(selectedId ?? cursorId.current) + 1 - rowOffset);
+    const after = [...rows.slice(start), ...rows.slice(0, start)];
+    const failed = after.find((candidate) => candidate.step.status === "error");
+    if (failed !== undefined) select(rows.indexOf(failed) + rowOffset);
+  };
+  const enterFromPage = (event: globalThis.KeyboardEvent, selectStep: () => void) => {
     if (event.defaultPrevented) return;
     if (
       document.activeElement !== document.body &&
@@ -877,19 +889,21 @@ function StepTree({
       null
     )
       return;
-    const scrollTop = scrollRef.current?.scrollTop ?? 0;
-    const first = rowWindow.items.find((item) => item.start >= scrollTop);
-    select(first?.index ?? 0);
+    selectStep();
     scrollRef.current?.focus({ preventScroll: true });
     event.preventDefault();
   };
-  useHotkey("J", handlePageKeyDown, {
+  useHotkey("J", (event) => enterFromPage(event, selectFirstVisible), {
     preventDefault: false,
     meta: { name: "Focus timeline steps" },
   });
-  useHotkey("K", handlePageKeyDown, {
+  useHotkey("K", (event) => enterFromPage(event, selectFirstVisible), {
     preventDefault: false,
     meta: { name: "Focus timeline steps" },
+  });
+  useHotkey("E", (event) => enterFromPage(event, selectNextError), {
+    preventDefault: false,
+    meta: { name: "Go to the next failed step" },
   });
   const toggle = (stepId: string) => {
     onCollapsedChange((previous) => {
@@ -1005,14 +1019,9 @@ function StepTree({
         if (parentIndex !== -1) select(parentIndex);
         break;
       }
-      case "e": {
-        // From no cursor, or from the session's own row, the search starts at the first step.
-        const start = Math.max(0, cursorIndex + 1 - rowOffset);
-        const after = [...rows.slice(start), ...rows.slice(0, start)];
-        const failed = after.find((candidate) => candidate.step.status === "error");
-        if (failed !== undefined) select(rows.indexOf(failed) + rowOffset);
+      case "e":
+        selectNextError();
         break;
-      }
       default:
         return;
     }

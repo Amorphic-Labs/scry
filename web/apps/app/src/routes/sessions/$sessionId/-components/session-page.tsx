@@ -54,7 +54,7 @@ import type { SessionTab } from "./session-queries";
 import { SessionStatistics } from "./session-statistics";
 import { SessionTail } from "./session-tail";
 import { toolArguments } from "#/lib/tool-arguments";
-import { isCommit, sessionRunningUntilMs, turnFacts } from "./session-steps";
+import { isCommit, isRequestError, sessionRunningUntilMs, turnFacts } from "./session-steps";
 import type { StepContext } from "./session-steps";
 import { SessionTimeline } from "./session-timeline";
 import type { TraceView } from "./session-timeline";
@@ -646,7 +646,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
                     : basisAmount(dollarAmounts(turn.calls.cost), basis),
                 )
           }
-          firstErrorId={completeSteps?.find((step) => step.status === "error")?.id ?? null}
+          firstErrorId={completeSteps?.find(isRequestError)?.id ?? null}
           commitCount={completeSteps?.filter(isCommit).length ?? null}
           onOpenStep={openStep}
           onShowCost={() => showTab("cost")}

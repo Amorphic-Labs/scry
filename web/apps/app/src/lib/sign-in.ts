@@ -15,6 +15,14 @@ function takeLinkCode(): string | null {
   return code;
 }
 
+// A link opened in a tab that already shows scry changes only the hash, which loads nothing: the
+// page loads again to take the code.
+if (typeof location !== "undefined") {
+  globalThis.addEventListener("hashchange", () => {
+    if (location.hash.startsWith(LINK_PREFIX)) location.reload();
+  });
+}
+
 const listeners = new Set<() => void>();
 // A page a link opened signs in before it reads anything.
 let isSignedOut = linkCode !== null;

@@ -6,6 +6,7 @@ import { BASH, TURN, step } from "./session-fixtures";
 import {
   contextPoints,
   isCommit,
+  isRequestError,
   sessionRunningUntilMs,
   stepChildren,
   stepDurationText,
@@ -631,6 +632,14 @@ test("a commit is a git commit that succeeded", () => {
   expect(isCommit(step("ok", COMMIT))).toBe(true);
   expect(isCommit(step("failed", COMMIT, { status: "error" }))).toBe(false);
   expect(isCommit(step("status", BASH))).toBe(false);
+});
+
+test("a request error is a model call that failed or retried, not a failed tool call", () => {
+  const call = step("call", llm(1));
+  expect(isRequestError(call)).toBe(false);
+  expect(isRequestError(step("failed", llm(1), { status: "error" }))).toBe(true);
+  expect(isRequestError(step("retried", { ...llm(1), failed_attempt_count: 2 }))).toBe(true);
+  expect(isRequestError(step("tool", BASH, { status: "error" }))).toBe(false);
 });
 
 test("subagent tool calls format raw subagent_type and agent_type labels for display", () => {
