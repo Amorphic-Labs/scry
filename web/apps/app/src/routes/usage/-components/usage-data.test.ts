@@ -821,6 +821,7 @@ describe("session rows", () => {
         session_id: "3f2a9c1e-77d0-4c1b-9a8e-0d5b2f6a4c11",
         harness: "codex",
         title: null,
+        first_prompt: null,
         cwd: null,
         model: "gpt-5-codex",
         turn_count: 12,

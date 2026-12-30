@@ -21,6 +21,7 @@ export function sessionSummary(overrides: Partial<SessionSummary>): SessionSumma
     harness_version: "2.1.318",
     entrypoint: "cli",
     title: "Write the plan",
+    first_prompt: null,
     cwd: "/work/scry",
     project: null,
     is_running: false,

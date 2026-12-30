@@ -18,12 +18,13 @@ use scry_feature_usage_cost::{
 };
 use scry_query::{MetricDef, MetricPage, TimeRange, TokenBucket, epoch_day, price_catalog};
 use scry_schema::{HostId, ModelId, Person as PersonName, PersonId, TenantId};
-use scry_store::PostgresQueryError;
+use scry_store::{PostgresQueryError, ReaderPool};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use super::sessions::first_prompt_lines;
 use super::{
     DEFAULT_PAGE_LIMIT, JsonBody, ListRange, PageParams, Params, PathParams, RangeParams, next_page,
 };
@@ -1198,6 +1199,10 @@ pub(crate) struct SessionCost {
     /// Its latest title; null when nothing named it or before its facts are stored.
     #[schema(required = true)]
     pub(crate) title: Option<String>,
+    /// The first line a person typed into it, for the web app to show in the title's place; null
+    /// when it has a title or no readable prompt, for a subagent, and in every MCP answer.
+    #[schema(required = true)]
+    pub(crate) first_prompt: Option<String>,
     /// Its working folder; null when unknown or before its facts are stored.
     #[schema(required = true)]
     pub(crate) cwd: Option<String>,
@@ -1269,13 +1274,32 @@ pub(crate) struct CostliestSessions {
 pub(crate) async fn costliest_sessions(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Params(CostliestSessionsParams {
+    Params(params): Params<CostliestSessionsParams>,
+    range: ListRange,
+) -> Result<Json<CostliestSessions>, Problem> {
+    let mut sessions = ranked_sessions(&app, caller, params, range).await?;
+    let names = sessions
+        .items
+        .iter()
+        .map(|session| (session.session_id.as_str(), session.title.as_deref()));
+    let prompts = first_prompt_lines(&app, caller, ReaderPool::Shared, names).await?;
+    for session in &mut sessions.items {
+        session.first_prompt = prompts.get(&session.session_id).cloned();
+    }
+    Ok(Json(sessions))
+}
+
+/// Ranks the sessions `params` asks for over `range`, with no message text, so no first prompts.
+pub(crate) async fn ranked_sessions(
+    app: &App,
+    caller: Caller,
+    CostliestSessionsParams {
         limit,
         rank_by,
         tree,
-    }): Params<CostliestSessionsParams>,
+    }: CostliestSessionsParams,
     ListRange(range): ListRange,
-) -> Result<Json<CostliestSessions>, Problem> {
+) -> Result<CostliestSessions, Problem> {
     let limit = limit.map_or(8, CostliestLimit::get);
     app.reader_tenant(caller).await?;
     let clickhouse = &app.stores.clickhouse;
@@ -1300,7 +1324,7 @@ pub(crate) async fn costliest_sessions(
             .map(SessionCost::from)
             .collect()
     };
-    Ok(Json(CostliestSessions { items }))
+    Ok(CostliestSessions { items })
 }
 
 /// A session's row, ranked on its own, with no tree.
@@ -1326,6 +1350,7 @@ impl From<SessionCostRow> for SessionCost {
             session_id,
             harness,
             title,
+            first_prompt: None,
             cwd,
             model,
             turn_count,
@@ -1931,6 +1956,7 @@ mod tests {
                 "session_id": "s",
                 "harness": "claude-code",
                 "title": "t",
+                "first_prompt": null,
                 "cwd": "/work",
                 "model": "m",
                 "turn_count": 1,

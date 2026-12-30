@@ -150,6 +150,7 @@ export const SessionTree = zod.object({
   "entrypoint": zod.string().nullable().describe('The wrapper that ran it (`cli`, `sdk-ts`, `T3 Code`); null when unknown.'),
   "error_count": zod.int().min(sessionTreeNodesItemSessionErrorCountMin).describe('Its errors: failed model requests and their attempts.'),
   "failed_tool_call_count": zod.int().min(sessionTreeNodesItemSessionFailedToolCallCountMin).describe('Its tool calls that ended in an error.'),
+  "first_prompt": zod.string().nullable().describe('The first line a person typed into it, for the web app to show in the title\'s place; null\nwhen it has a title or no readable prompt, for a subagent, and in every MCP answer.'),
   "git_branch": zod.string().nullable().describe('Its git branch at the start; null when unknown.'),
   "git_repository_url": zod.string().nullable().describe('The repository\'s remote URL the harness captured (Codex, and Claude Code with\n`OTEL_METRICS_INCLUDE_REPOSITORY` on); null when unknown.'),
   "harness": zod.string().describe('The harness, such as `claude-code`.'),

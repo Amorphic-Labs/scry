@@ -87,7 +87,8 @@ pub(super) fn list_costliest_sessions_tool(_registry: &Registry, _time_zones: &T
     )
 }
 
-/// Lists the costliest sessions, as `GET /api/v0/usage/sessions` does.
+/// Lists the costliest sessions, as `GET /api/v0/usage/sessions` does but without their first
+/// prompts, which are message text.
 pub(super) async fn list_costliest_sessions(
     app: &Arc<App>,
     caller: Caller,
@@ -98,9 +99,7 @@ pub(super) async fn list_costliest_sessions(
     let range = list_range(&arguments_object, &schema)?;
     // The app shows its money on the basis the sessions rank by.
     let app_path = format!("{}{}", usage_path(range.0), params.rank_by.app_param());
-    let Json(sessions) =
-        usage_cost::costliest_sessions(State(Arc::clone(app)), caller, Params(params), range)
-            .await?;
+    let sessions = usage_cost::ranked_sessions(app, caller, params, range).await?;
     Ok(Answer::new(&sessions, costliest_sessions_list()).with_app_path(app_path))
 }
 

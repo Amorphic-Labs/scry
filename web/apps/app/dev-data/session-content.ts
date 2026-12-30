@@ -369,16 +369,18 @@ export function transcript(world: World, record: SessionRecord): Message[] {
         },
       };
     };
+    const { first_prompt: firstPrompt } = record.summary;
     const prompt =
       turnIndex === 0
-        ? `${record.summary.title ?? rng.pick(PROMPTS)}. ${rng.pick(PROMPTS)}${world.profile.isRough && rng.chance(0.3) ? LONG_PROMPT_TAIL : ""}`
+        ? `${firstPrompt === null ? `${record.summary.title ?? rng.pick(PROMPTS)}. ` : `${firstPrompt}\n\n`}${rng.pick(PROMPTS)}${world.profile.isRough && rng.chance(0.3) ? LONG_PROMPT_TAIL : ""}`
         : rng.pick([
             "Go ahead.",
             "Yes, and add a regression test.",
             "Run the checks again.",
             rng.pick(PROMPTS),
           ]);
-    const isWithheld = world.profile.isRough && rng.chance(0.05);
+    const isWithheld =
+      world.profile.isRough && rng.chance(0.05) && (turnIndex > 0 || firstPrompt === null);
     return [
       isWithheld
         ? {

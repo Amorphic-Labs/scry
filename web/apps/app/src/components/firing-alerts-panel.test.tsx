@@ -151,7 +151,14 @@ test("an alert's session that scry holds no row for reads as text, with no sessi
     alertItem(1, "critical"),
     {
       ...alertItem(2, "critical"),
-      session: { id: unknown, harness: null, title: null, cwd: null, git_branch: null },
+      session: {
+        id: unknown,
+        harness: null,
+        title: null,
+        first_prompt: null,
+        cwd: null,
+        git_branch: null,
+      },
     },
   ]);
   const sheetOf = async (name: string) => {

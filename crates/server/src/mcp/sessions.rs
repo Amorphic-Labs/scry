@@ -18,9 +18,8 @@ use super::tools::{
 };
 use crate::api::sessions::turn_cost::{self, SessionTurnCosts};
 use crate::api::sessions::{
-    self, MessagePage, SearchPage, SearchParams, SessionDetail, SessionFilterParams,
-    SessionListQuery, SessionOrderParams, SessionPage, SessionPath, SessionReadParams, SessionTree,
-    TimelinePage,
+    self, FirstPrompts, MessagePage, SearchPage, SearchParams, SessionDetail, SessionFilterParams,
+    SessionListQuery, SessionOrderParams, SessionPage, SessionPath, SessionTree, TimelinePage,
 };
 use crate::api::{PageParams, Params, PathParams};
 use crate::caller::Caller;
@@ -71,8 +70,8 @@ pub(super) fn list_sessions_tool(_registry: &Registry, _time_zones: &TimeZones) 
     )
 }
 
-/// Lists a page of root sessions, as `GET /api/v0/sessions` does, parsing the arguments as the
-/// route parses its query string.
+/// Lists a page of root sessions, as `GET /api/v0/sessions` does but without their first prompts,
+/// which are message text, parsing the arguments as the route parses its query string.
 pub(super) async fn list_sessions(
     app: &Arc<App>,
     caller: Caller,
@@ -82,7 +81,7 @@ pub(super) async fn list_sessions(
     let pairs = query_pairs(arguments_object, &schema)?;
     let query = SessionListQuery::parse(pairs)?;
     let app_path = list_path(&query);
-    let Json(page) = sessions::list_sessions(State(Arc::clone(app)), caller, query).await?;
+    let page = sessions::session_page(app, caller, query, FirstPrompts::Omitted).await?;
     let list = Listed::FacetedPage {
         key: "items",
         rest: "a narrower range, or a filter on another facet, counts fewer values",
@@ -209,21 +208,16 @@ pub(super) fn get_session_tool(_registry: &Registry, _time_zones: &TimeZones) ->
     )
 }
 
-/// Reads one session, as `GET /api/v0/sessions/{session_id}` does.
+/// Reads one session, as `GET /api/v0/sessions/{session_id}` does but without its first prompt,
+/// which is message text.
 pub(super) async fn get_session(
     app: &Arc<App>,
     caller: Caller,
     arguments_object: JsonObject,
 ) -> Result<Answer, Problem> {
     let schema = session_arguments_schema();
-    let path @ SessionPath { session_id } = known_arguments(&arguments_object, &schema)?;
-    let Json(detail) = sessions::get_session(
-        State(Arc::clone(app)),
-        caller,
-        PathParams(path),
-        Params(SessionReadParams::default()),
-    )
-    .await?;
+    let SessionPath { session_id } = known_arguments(&arguments_object, &schema)?;
+    let detail = sessions::session_detail(app, caller, session_id, false).await?;
     Ok(Answer::new(&detail, Listed::Single).with_app_path(session_path(session_id)))
 }
 
@@ -431,18 +425,27 @@ pub(super) async fn search_messages(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use scry_schema::TenantId;
     use serde_json::json;
 
     use chrono::{SecondsFormat, TimeDelta};
     use scry_store::test_util::{
-        site_tenant, store_call_lines_on, store_session_batch_on, store_slow_thresholds_on,
+        DedicatedDatabase, OwnQueries, hex_id_for, id_literal_for, query_log, random, site_tenant,
+        store_call_lines_on, store_session_batch_on, store_slow_thresholds_on,
     };
 
     use super::*;
     use crate::api::sessions::tests::stored::{Fixture, new_id, seed};
+    use crate::mcp::sql::QUERY_SQL;
     use crate::mcp::tools::object;
     use crate::mcp::tools::tests::{call, connect, linked_route_body, problem, route_get};
-    use crate::stored_tests::{app, raw_client, send, store_session_facts_on};
+    use crate::mcp::usage::LIST_COSTLIEST_SESSIONS;
+    use crate::stored_tests::{
+        app, app_reading, client_on, raw_client, send, store_session_facts_on,
+        write_ranked_sessions,
+    };
 
     /// `arguments` as `list_sessions`' query string pairs.
     fn list_pairs(arguments: Value) -> Result<Vec<(String, String)>, Problem> {
@@ -982,6 +985,218 @@ mod tests {
             let (_, _, routed) = send(&app, "GET", &uri, None).await;
             assert_eq!(refused["type"], kind, "{name}");
             assert_eq!(refused, routed, "{name}");
+        }
+        client.cancel().await.expect("the client stops");
+    }
+
+    /// Words of every prompt [`write_prompts`] writes, and of nothing else.
+    const PROMPT_WORDS: &str = "before the launch";
+
+    /// Gives [`write_ranked_sessions`]' sessions of `tenant` a prompt each, its secret masked,
+    /// after a message their harness wrote: 21, root of its subagent 22, and 24 have no title, and
+    /// 23 has one.
+    async fn write_prompts(app: &App, client: &clickhouse::Client, tenant: TenantId) {
+        let id = |n| id_literal_for(tenant, n);
+        let at = "'2026-11-01 10:00:00'";
+        let mut statements = vec![
+            format!(
+                "INSERT INTO core_session (tenant_id, event_id, ts, stream, harness, \
+                 parent_session_id, root_session_id, relation) VALUES \
+                 ('{tenant}', {root}, {at}, {claude}, NULL, NULL, NULL), \
+                 ('{tenant}', {}, {at}, {claude}, {root}, {root}, 'subagent'), \
+                 ('{tenant}', {}, {at}, {claude}, NULL, NULL, NULL), \
+                 ('{tenant}', {}, {at}, 'codex.rollout', 'codex', NULL, NULL, NULL)",
+                id(22),
+                id(23),
+                id(24),
+                root = id(21),
+                claude = "'claude-code.transcript', 'claude-code'",
+            ),
+            format!(
+                "INSERT INTO core_session_event (tenant_id, event_id, ts, stream, session_id, \
+                 kind, title) VALUES \
+                 ('{tenant}', {}, {at}, 'claude-code.transcript', {}, 'ai-title', 'Ship the parser')",
+                id(50),
+                id(23)
+            ),
+        ];
+        for session in 21..=24 {
+            for (offset, is_injected, text) in [
+                (0, true, "<environment_context>".to_owned()),
+                (
+                    1,
+                    false,
+                    format!("Rotate [secret:test-rule:0] {PROMPT_WORDS} of {session}\\nThen push"),
+                ),
+            ] {
+                let event = id(session * 10 + offset);
+                let row = format!(
+                    "'{tenant}', {event}, '2026-11-01 10:00:0{offset}', 'claude-code.transcript', {}",
+                    id(session)
+                );
+                statements.push(format!(
+                    "INSERT INTO core_message (tenant_id, event_id, ts, stream, session_id, role, \
+                     is_injected) VALUES ({row}, 'user', {is_injected})"
+                ));
+                statements.push(format!(
+                    "INSERT INTO core_content_messages (tenant_id, event_id, ts, stream, \
+                     session_id, blocks, text, secrets) VALUES \
+                     ({row}, '[]', '{text}', ['tok-synthetic'])"
+                ));
+            }
+        }
+        for statement in statements {
+            client
+                .query(&statement)
+                .execute()
+                .await
+                .expect("writes the prompts' rows");
+        }
+        let sessions = [21, 22, 23, 24].map(|n| hex_id_for(tenant, n));
+        store_session_facts_on(
+            &app.stores,
+            tenant,
+            &sessions.each_ref().map(String::as_str),
+        )
+        .await;
+    }
+
+    /// How many statements on `database` read message text so far.
+    async fn count_prompt_reads(database: &DedicatedDatabase) -> u64 {
+        query_log(
+            &client_on(database),
+            OwnQueries::InDatabase(database),
+            "count()",
+            "type = 'QueryFinish' AND query_kind = 'Select' \
+             AND query LIKE '%FROM core_content_messages%' AND query NOT LIKE '%query_log%'",
+        )
+        .await
+        .fetch_one()
+        .await
+        .expect("reads the query log")
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the services"]
+    async fn an_untitled_sessions_first_prompt_is_on_the_web_apps_routes_in_one_read_a_page() {
+        let database = DedicatedDatabase::new("first-prompt");
+        let tenant = TenantId::from_uuid(uuid::Uuid::from_u128(random()));
+        let app = app_reading((*database).clone(), tenant).await;
+        let writer = client_on(&database);
+        write_ranked_sessions(&app, &writer, tenant).await;
+        write_prompts(&app, &writer, tenant).await;
+        let range = "from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z";
+        let [root, child, titled, codex] = [21, 22, 23, 24].map(|n| hex_id_for(tenant, n));
+        let line = |n| json!(format!("Rotate [secret:test-rule:0] {PROMPT_WORDS} of {n}"));
+        // Each session an answer lists, by its id, with its title and first prompt.
+        let names = |sessions: Vec<&Value>, id: &str| -> BTreeMap<String, (Value, Value)> {
+            sessions
+                .into_iter()
+                .map(|session| {
+                    let id = session[id].as_str().expect("an id").to_owned();
+                    (
+                        id,
+                        (session["title"].clone(), session["first_prompt"].clone()),
+                    )
+                })
+                .collect()
+        };
+        let items = |answer: &Value| answer["items"].as_array().expect("items").clone();
+        let untitled = |n| (Value::Null, line(n));
+        let ship = (json!("Ship the parser"), Value::Null);
+        let roots = BTreeMap::from([
+            (root.clone(), untitled(21)),
+            (titled.clone(), ship.clone()),
+            (codex.clone(), untitled(24)),
+        ]);
+
+        let page = items(&route_get(&app, &format!("/api/v0/sessions?{range}")).await);
+        let listed = page.iter().map(|item| &item["session"]).collect();
+        assert_eq!(names(listed, "id"), roots);
+        assert_eq!(
+            count_prompt_reads(&database).await,
+            1,
+            "three rows, one read"
+        );
+
+        let detail = route_get(&app, &format!("/api/v0/sessions/{root}?include_tree=true")).await;
+        assert_eq!(detail["session"]["first_prompt"], line(21));
+        let nodes = detail["root_tree"]["nodes"].as_array().expect("nodes");
+        // A subagent's prompt is its parent's model's, which no person typed.
+        assert_eq!(
+            names(nodes.iter().map(|node| &node["session"]).collect(), "id"),
+            BTreeMap::from([
+                (root.clone(), untitled(21)),
+                (child, (Value::Null, Value::Null)),
+            ])
+        );
+
+        let costliest =
+            items(&route_get(&app, &format!("/api/v0/usage/sessions?{range}&tree=true")).await);
+        assert_eq!(names(costliest.iter().collect(), "session_id"), roots);
+
+        // A session with a title has nothing to read.
+        let before = count_prompt_reads(&database).await;
+        let titled = route_get(&app, &format!("/api/v0/sessions/{titled}")).await;
+        assert_eq!(titled["session"]["title"], ship.0);
+        assert_eq!(count_prompt_reads(&database).await, before);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the services"]
+    async fn no_session_tool_nor_table_query_sql_reads_holds_a_first_prompt() {
+        let database = DedicatedDatabase::new("first-prompt-mcp");
+        let tenant = TenantId::from_uuid(uuid::Uuid::from_u128(random()));
+        let app = app_reading((*database).clone(), tenant).await;
+        let writer = client_on(&database);
+        write_ranked_sessions(&app, &writer, tenant).await;
+        write_prompts(&app, &writer, tenant).await;
+        let client = connect(Arc::clone(&app)).await;
+        let (from, to) = ("2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z");
+        let root = hex_id_for(tenant, 21);
+        for (tool, arguments) in [
+            (LIST_SESSIONS, json!({ "from": from, "to": to })),
+            (GET_SESSION, json!({ "session_id": root })),
+            (GET_SESSION_TREE, json!({ "session_id": root })),
+            (
+                LIST_COSTLIEST_SESSIONS,
+                json!({ "from": from, "to": to, "tree": true }),
+            ),
+        ] {
+            let answer = json!(call(&client, tool, arguments).await).to_string();
+            assert!(answer.contains(&root), "{tool}: {answer}");
+            assert!(!answer.contains(PROMPT_WORDS), "{tool}: {answer}");
+        }
+
+        let query = async |sql: &str| {
+            let arguments = json!({ "sql": sql, "from": from, "to": to });
+            let answer = call(&client, QUERY_SQL, arguments).await;
+            let content = answer
+                .structured_content
+                .unwrap_or_else(|| panic!("{sql}: {:?}", answer.content));
+            content["rows"].clone()
+        };
+        let holding = async |table: &str, words: &str| {
+            query(&format!(
+                "SELECT toUInt8(count() > 0) FROM {table} WHERE position(toString(tuple(*)), '{words}') > 0"
+            ))
+            .await
+        };
+        // The search finds words a table holds.
+        assert_eq!(
+            holding("core_session_fact", "Ship the parser").await,
+            json!([[1]])
+        );
+        let tables = query(
+            "SELECT name FROM system.tables WHERE database = currentDatabase() \
+             AND engine LIKE '%MergeTree'",
+        )
+        .await;
+        let tables = tables.as_array().expect("rows");
+        assert!(tables.len() > 20, "{tables:?}");
+        for table in tables {
+            let table = table[0].as_str().expect("a name");
+            assert_eq!(holding(table, PROMPT_WORDS).await, json!([[0]]), "{table}");
         }
         client.cancel().await.expect("the client stops");
     }

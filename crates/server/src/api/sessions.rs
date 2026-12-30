@@ -7,6 +7,7 @@ pub(crate) mod tool_content;
 pub(crate) mod turn_cost;
 
 use std::collections::BTreeMap;
+use std::iter;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Query, State};
@@ -616,6 +617,10 @@ pub(crate) struct SessionSummary {
     /// Its latest title, from the harness, else its orchestrator's thread; null when none.
     #[schema(required = true)]
     pub(crate) title: Option<String>,
+    /// The first line a person typed into it, for the web app to show in the title's place; null
+    /// when it has a title or no readable prompt, for a subagent, and in every MCP answer.
+    #[schema(required = true)]
+    pub(crate) first_prompt: Option<String>,
     /// Its working folder; null when unknown.
     #[schema(required = true)]
     pub(crate) cwd: Option<String>,
@@ -738,6 +743,13 @@ pub(crate) struct SessionSummary {
     /// the running normalizers'.
     #[schema(required = true)]
     pub(crate) replay: Option<SessionReplay>,
+}
+
+impl SessionSummary {
+    /// Its id and title, as [`first_prompt_lines`] takes them.
+    fn named(&self) -> (&str, Option<&str>) {
+        (&self.id, self.title.as_deref())
+    }
 }
 
 /// What a session and every session below it add up to.
@@ -1761,6 +1773,27 @@ pub(crate) async fn list_sessions(
     caller: Caller,
     query: SessionListQuery,
 ) -> Result<Json<SessionPage>, Problem> {
+    session_page(&app, caller, query, FirstPrompts::Read)
+        .await
+        .map(Json)
+}
+
+/// Whether an answer reads its untitled sessions' first prompts, which are message text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FirstPrompts {
+    /// Each untitled session has its first prompt's line.
+    Read,
+    /// None has one, and no message text is read.
+    Omitted,
+}
+
+/// Reads a page of root sessions for `query`, with their first prompts as `first_prompts` says.
+pub(crate) async fn session_page(
+    app: &App,
+    caller: Caller,
+    query: SessionListQuery,
+    first_prompts: FirstPrompts,
+) -> Result<SessionPage, Problem> {
     let SessionListQuery {
         range,
         filters,
@@ -1818,30 +1851,85 @@ pub(crate) async fn list_sessions(
         next_page_token,
     } = size.rows(roots, |root| root_page_token(&root.cursor(&page, tenant)));
     let root_ids: Vec<SessionId> = roots.iter().map(|root| root.id).collect();
-    let trees = if root_ids.is_empty() {
-        Trees::default()
-    } else {
-        Trees::read(&app, ReaderPool::Shared, tenant, |tenant| {
-            sessions::stored_sessions(tenant, &root_ids)
-        })
-        .await?
-    };
+    // The prompts are read beside the trees, so a page takes as long as the slower of the two.
+    let (trees, prompts) = tokio::try_join!(
+        async {
+            if root_ids.is_empty() {
+                return Ok(Trees::default());
+            }
+            Trees::read(app, ReaderPool::Shared, tenant, |tenant| {
+                sessions::stored_sessions(tenant, &root_ids)
+            })
+            .await
+        },
+        async {
+            match first_prompts {
+                FirstPrompts::Read => {
+                    let ids: Vec<String> = root_ids.iter().map(ToString::to_string).collect();
+                    let titles = roots.iter().map(|root| root.title.as_deref());
+                    let names = ids.iter().map(String::as_str).zip(titles);
+                    first_prompt_lines(app, caller, ReaderPool::Shared, names).await
+                }
+                FirstPrompts::Omitted => Ok(BTreeMap::new()),
+            }
+        }
+    )?;
     let items = root_ids
         .iter()
         .filter_map(|&root| {
+            let mut session = trees.summary(root, page.as_of)?;
+            session.first_prompt = prompts.get(&session.id).cloned();
             Some(SessionListItem {
-                session: trees.summary(root, page.as_of)?,
+                session,
                 tree: trees.rollup(root),
             })
         })
         .collect();
-    Ok(Json(SessionPage {
+    Ok(SessionPage {
         as_of: page.as_of,
         items,
         next_page_token,
         session_count,
         facets,
-    }))
+    })
+}
+
+/// The most untitled sessions one read finds the first prompts of, a list's largest page.
+const UNTITLED_MAX: usize = PageLimit::MAX as usize;
+
+/// The line of the first prompt a person typed into each of `sessions` that has no title, by its
+/// id, in one read on a turn of `pool`; none without one, without stored content, or for a caller
+/// who may not read message text. `sessions` are ids with their titles, and past the first 1,000
+/// untitled ones the rest go without, so the read's parameters fit in ClickHouse's limits.
+///
+/// Only the web app's own routes call it. The text is a person's message, so it's never stored
+/// outside the content tables nor answered by an MCP tool that lists sessions.
+pub(crate) async fn first_prompt_lines<'a>(
+    app: &App,
+    caller: Caller,
+    pool: ReaderPool,
+    sessions: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> Result<BTreeMap<String, String>, Problem> {
+    let untitled: Vec<SessionId> = sessions
+        .filter(|(_, title)| title.is_none_or(|title| title.trim().is_empty()))
+        .map(|(id, _)| id.parse())
+        .take(UNTITLED_MAX)
+        .collect::<Result<_, _>>()
+        .map_err(Problem::internal)?;
+    if untitled.is_empty() || caller.require_content_permission().is_err() {
+        return Ok(BTreeMap::new());
+    }
+    let tenant = app.content_reader_tenant(caller).await?;
+    let prompts = app
+        .stores
+        .clickhouse
+        .fetch_in(pool, &sessions::first_prompts(tenant, &untitled))
+        .await
+        .map_err(Problem::internal)?;
+    Ok(prompts
+        .iter()
+        .filter_map(|prompt| Some((prompt.session_id.to_string(), prompt.line()?)))
+        .collect())
 }
 
 /// The stored sessions of some trees: their shape, and each one's stored row and replay mark.
@@ -1978,6 +2066,7 @@ fn summary(
         harness_version: harness_version.clone(),
         entrypoint: entrypoint.clone(),
         title: title.clone(),
+        first_prompt: None,
         cwd: cwd.clone(),
         git_branch: git_branch.clone(),
         codex_git_commit: codex_git_commit.clone(),
@@ -2102,10 +2191,31 @@ pub(crate) async fn get_session(
     PathParams(SessionPath { session_id }): PathParams<SessionPath>,
     Params(SessionReadParams { include_tree }): Params<SessionReadParams>,
 ) -> Result<Json<SessionDetail>, Problem> {
+    let mut detail = session_detail(&app, caller, session_id, include_tree).await?;
+    let nodes = detail.root_tree.iter().flat_map(|tree| &tree.nodes);
+    let names = iter::once(&detail.session)
+        .chain(nodes.map(|node| &node.session))
+        .map(SessionSummary::named);
+    let prompts = first_prompt_lines(&app, caller, ReaderPool::Session, names).await?;
+    let nodes = detail.root_tree.iter_mut().flat_map(|tree| &mut tree.nodes);
+    for session in iter::once(&mut detail.session).chain(nodes.map(|node| &mut node.session)) {
+        session.first_prompt = prompts.get(&session.id).cloned();
+    }
+    Ok(Json(detail))
+}
+
+/// Reads one session, and its tree when `include_tree`, with no message text, so no first
+/// prompts.
+pub(crate) async fn session_detail(
+    app: &App,
+    caller: Caller,
+    session_id: SessionId,
+    include_tree: bool,
+) -> Result<SessionDetail, Problem> {
     let tenant = app.reader_tenant(caller).await?;
     let clickhouse = &app.stores.clickhouse;
     let ((root, trees), versions, billing) = tokio::try_join!(
-        tree_of(&app, tenant, session_id),
+        tree_of(app, tenant, session_id),
         async {
             clickhouse
                 .fetch_in(
@@ -2129,7 +2239,7 @@ pub(crate) async fn get_session(
     let session = trees
         .summary(session_id, as_of)
         .ok_or_else(|| Problem::new(ProblemKind::NotFound))?;
-    Ok(Json(SessionDetail {
+    Ok(SessionDetail {
         session,
         tree: trees.rollup(session_id),
         root_tree: include_tree.then(|| root_tree(root, &trees, as_of)),
@@ -2146,7 +2256,7 @@ pub(crate) async fn get_session(
             claude_code_fast_mode_state: row.claude_code_fast_mode_state,
             claude_code_fast_mode_disabled_reason: row.claude_code_fast_mode_disabled_reason,
         }),
-    }))
+    })
 }
 
 /// The tree `root` roots among `trees`, each node with its rollups, as of `as_of`.

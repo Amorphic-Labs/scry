@@ -1160,6 +1160,11 @@ function callRequestRead({ world, params, url }: RouteInput): HandlerResult {
   };
 }
 
+/** The start of the session's first message, as `transcript` writes it. */
+function openingOf({ summary }: SessionRecord): string {
+  return summary.title ?? summary.first_prompt ?? "";
+}
+
 function searchPage({ world, url }: RouteInput): { body: unknown } {
   const { fromMs, toMs } = rangeOf(url, world);
   const query = (url.searchParams.get("q") ?? "").trim().toLowerCase();
@@ -1168,7 +1173,7 @@ function searchPage({ world, url }: RouteInput): { body: unknown } {
       record.startMs >= fromMs &&
       record.startMs < toMs &&
       query !== "" &&
-      (record.summary.title ?? "").toLowerCase().includes(query),
+      openingOf(record).toLowerCase().includes(query),
   );
   matches.sort((a, b) => b.startMs - a.startMs);
   const hits = matches.map((record) => ({
@@ -1177,7 +1182,7 @@ function searchPage({ world, url }: RouteInput): { body: unknown } {
     role: "user" as const,
     is_injected: false,
     ts: record.summary.start,
-    snippet: record.summary.title ?? "",
+    snippet: openingOf(record),
   }));
   return { body: page(url, hits, 50) };
 }
@@ -1325,6 +1330,7 @@ function costliestSessions({ world, url }: RouteInput): { body: unknown } {
       return {
         session_id: record.summary.id,
         title: record.summary.title,
+        first_prompt: record.summary.first_prompt,
         harness: record.summary.harness,
         cwd: record.summary.cwd,
         model: record.summary.models[0] ?? "unknown",
@@ -1584,6 +1590,7 @@ function inbox({ world, edits, url }: RouteInput): { body: unknown } {
                 id: session.summary.id,
                 harness: session.summary.harness,
                 title: session.summary.title,
+                first_prompt: session.summary.first_prompt,
                 cwd: session.summary.cwd,
                 git_branch: session.summary.git_branch,
               },
@@ -1614,6 +1621,7 @@ function inbox({ world, edits, url }: RouteInput): { body: unknown } {
           id: record.summary.id,
           harness: record.summary.harness,
           title: record.summary.title,
+          first_prompt: record.summary.first_prompt,
           cwd: record.summary.cwd,
           git_branch: record.summary.git_branch,
         },

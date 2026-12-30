@@ -3,6 +3,7 @@
 
 mod cursor;
 mod facts;
+mod first_prompt;
 mod list;
 mod request;
 mod search;
@@ -20,6 +21,7 @@ pub use facts::{
     normalizer_versions, session_billing, session_facts_insert_sql, stale_session_facts_sql,
     stored_sessions, stored_tree,
 };
+pub use first_prompt::{FirstPromptRow, first_prompts};
 pub use list::{
     FacetCount, FacetRow, ForeignPageTokenError, Origin, RUNNING_WINDOW_MINUTES, RootFacets,
     RootFilter, RootOrder, RootPage, RootRow, RootSort, RootSortKey, SortDirection, count_facets,
