@@ -22,6 +22,7 @@ function row(name: string, amounts: BillingAmounts): ToolRow {
     failures: 0,
     failureRate: 0,
     denied: 0,
+    totalMs: 100,
     p50Ms: 10,
     p95Ms: 20,
     p99Ms: null,

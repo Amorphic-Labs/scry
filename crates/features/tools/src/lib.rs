@@ -153,6 +153,17 @@ fn duration_quantiles<const N: usize>(
     )
 }
 
+/// The sum of the records' `duration_ms`, over the records that have one.
+fn duration_total(what: &str) -> MetricValue {
+    MetricValue::new(
+        "duration_ms_total",
+        &format!("The sum of the {what}, over the records with a known end."),
+        MetricUnit::Milliseconds,
+        "toFloat64(sum(ifNull(duration_ms, 0)))",
+        Aggregate::Sum,
+    )
+}
+
 /// The `percentiles` of the records' `column`, in milliseconds, over the records that have one.
 fn quantiles<const N: usize>(
     percentiles: [Percentile; N],
@@ -332,10 +343,8 @@ fn call_dimensions() -> Vec<Dimension> {
 /// `tools.calls`: tool calls, one record each; a Codex model-level call and each command inside
 /// it are separate calls.
 fn calls() -> MetricDef {
-    let [p50, p95, p99] = duration_quantiles(
-        P50_P95_P99,
-        "tool-call duration, including any wait for a permission decision",
-    );
+    let duration = "tool-call duration, including any wait for a permission decision";
+    let [p50, p95, p99] = duration_quantiles(P50_P95_P99, duration);
     let [execution_p50, execution_p95, execution_p99] = quantiles(
         P50_P95_P99,
         "execution_ms",
@@ -399,6 +408,7 @@ fn calls() -> MetricDef {
             ),
             permission_p50,
             permission_p95,
+            duration_total(duration),
         ],
     )
 }
@@ -583,7 +593,8 @@ fn waits() -> MetricDef {
 /// `tools.hook_runs`: runs of hook commands, one record each.
 fn hook_runs() -> MetricDef {
     let tenant_and_range = tenant_and_range_sql();
-    let [p50, p95] = duration_quantiles(P50_P95, "the hook's run time");
+    let run_time = "hook's run time";
+    let [p50, p95] = duration_quantiles(P50_P95, run_time);
     let records = format!(
         "SELECT run.tenant_id AS tenant_id, run.ts AS ts, run.event_id AS sample, \
             {harness}, {event}, {command}, {status}, {exit_code}, {person_id}, \
@@ -643,6 +654,7 @@ fn hook_runs() -> MetricDef {
             ),
             p50,
             p95,
+            duration_total(run_time),
         ],
     )
 }

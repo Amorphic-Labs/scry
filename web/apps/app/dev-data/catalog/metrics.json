@@ -2073,6 +2073,13 @@
           "is_additive": false,
           "name": "permission_check_ms_p95",
           "unit": "milliseconds"
+        },
+        {
+          "description": "The sum of the tool-call duration, including any wait for a permission decision, over the records with a known end.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "duration_ms_total",
+          "unit": "milliseconds"
         }
       ]
     },
@@ -2458,17 +2465,24 @@
           "unit": "ratio"
         },
         {
-          "description": "p50 of the hook's run time, over the records with a known end.",
+          "description": "p50 of hook's run time, over the records with a known end.",
           "empty_bucket": "gap",
           "is_additive": false,
           "name": "duration_ms_p50",
           "unit": "milliseconds"
         },
         {
-          "description": "p95 of the hook's run time, over the records with a known end.",
+          "description": "p95 of hook's run time, over the records with a known end.",
           "empty_bucket": "gap",
           "is_additive": false,
           "name": "duration_ms_p95",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "The sum of the hook's run time, over the records with a known end.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "duration_ms_total",
           "unit": "milliseconds"
         }
       ]

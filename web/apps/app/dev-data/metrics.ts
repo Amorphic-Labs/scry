@@ -223,6 +223,8 @@ function aggregate(metricId: string, value: MetricValue, facts: readonly Fact[])
       return ratio(sum("context_tokens"), facts.length);
     case "tokens":
       return sumOf(TOKEN_KINDS, sum);
+    case "duration_ms_total":
+      return sumOf(facts, (fact) => (fact.values["duration_ms"] ?? 0) * fact.samples);
     default:
       break;
   }

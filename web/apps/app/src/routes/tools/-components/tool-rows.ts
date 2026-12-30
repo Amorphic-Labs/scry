@@ -39,6 +39,7 @@ export interface ToolRow {
   readonly failureRate: number | null;
   readonly denied: number | null;
   /** Durations in milliseconds, including any wait for a permission decision. */
+  readonly totalMs: number | null;
   readonly p50Ms: number | null;
   readonly p95Ms: number | null;
   readonly p99Ms: number | null;
@@ -599,6 +600,7 @@ export type CallFacts = Pick<
   | "failures"
   | "failureRate"
   | "denied"
+  | "totalMs"
   | "p50Ms"
   | "p95Ms"
   | "p99Ms"
@@ -616,6 +618,7 @@ const NO_CALL_FACTS: CallFacts = {
   failures: null,
   failureRate: null,
   denied: null,
+  totalMs: null,
   p50Ms: null,
   p95Ms: null,
   p99Ms: null,
@@ -636,12 +639,15 @@ export function callFactsOf(
   countValue: string,
   previousP95Ms: number | null,
 ): CallFacts {
+  const p50Ms = values.get("duration_ms_p50") ?? null;
   return {
     calls: values.get(countValue) ?? null,
     failures: values.get("failure_count") ?? null,
     failureRate: values.get("failure_rate") ?? null,
     denied: values.get("denied_count") ?? null,
-    p50Ms: values.get("duration_ms_p50") ?? null,
+    // The sum reads 0 where no call has a duration.
+    totalMs: p50Ms === null ? null : (values.get("duration_ms_total") ?? null),
+    p50Ms,
     p95Ms: values.get("duration_ms_p95") ?? null,
     p99Ms: values.get("duration_ms_p99") ?? null,
     executionP50Ms: values.get("execution_ms_p50") ?? null,
