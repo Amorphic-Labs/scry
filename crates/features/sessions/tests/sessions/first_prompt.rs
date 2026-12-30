@@ -70,6 +70,12 @@ fn an_untitled_sessions_line_is_the_first_a_person_typed() {
     let tenant = ch.new_tenant();
     let (rollout, transcript, otel) = ("codex.rollout", "claude-code.transcript", "codex.otel");
     let agent_side = "'user', false, true";
+    let selected = format!(
+        "<ide_opened_file>The user opened the file /work/a.rs in the IDE.</ide_opened_file>\n\
+         <ide_selection>The user selected the lines 1 to 90 from /work/a.rs:\n{}</ide_selection>\n\
+         Fix the parser",
+        "let row = 1;\n".repeat(200)
+    );
     // Each session's messages as (time, stream, facts, text), and the line that names it.
     let cases = [
         // What the harness puts in first is skipped, and a later prompt isn't the first.
@@ -161,6 +167,12 @@ fn an_untitled_sessions_line_is_the_first_a_person_typed() {
                 Some("Use [secret:github-pat:0] to push"),
             )],
             Some("Use [secret:github-pat:0] to push"),
+        ),
+        // A Claude Code editor extension's comes first too, and can outrun what the read keeps.
+        (
+            79,
+            vec![("01:00:00", transcript, TYPED, Some(&selected))],
+            Some("Fix the parser"),
         ),
     ];
     let mut n = 7000;
