@@ -62,12 +62,18 @@ fn up_names_the_process_that_holds_a_busy_port() {
 
 #[test]
 fn status_reports_the_containers_down_and_fails_when_docker_is_unreachable() {
-    // The agent's port accepts, so it reads healthy; the server's never answers HTTP.
+    // This test holds the agent's port, and the server's, which never answers HTTP. The hook port
+    // is set too, so an install on this machine can't answer.
     let (_agent, agent) = hold_port();
+    let (hook, hook_port) = hold_port();
+    drop(hook);
     let (_server, server) = hold_port();
     let status = run_scry(
         STOPPED_DOCKER,
-        &format!("[agent]\notlp_grpc_port = {agent}\n[server]\nport = {server}\n"),
+        &format!(
+            "[agent]\notlp_grpc_port = {agent}\nhook_port = {hook_port}\n\
+             [server]\nport = {server}\n"
+        ),
         &["status"],
     );
     assert!(
@@ -75,16 +81,20 @@ fn status_reports_the_containers_down_and_fails_when_docker_is_unreachable() {
         "{}",
         String::from_utf8_lossy(&status.stderr)
     );
+    let comm = fs::read_to_string("/proc/self/comm").expect("reads its own comm");
+    let holder = format!("{} (pid {})", comm.trim_end(), std::process::id());
     assert_eq!(
         String::from_utf8_lossy(&status.stdout),
-        "build       not stamped (built without just build-release)\n\
-         clickhouse  down (Docker isn't reachable)\n\
-         postgres    down (Docker isn't reachable)\n\
-         collector   down (Docker isn't reachable)\n\
-         agent       healthy\n\
-         server      not running\n\
-         disk        unknown\n\
-         backups     0.0 GiB in 0 backups\n\
-         alerts      unknown, since the server isn't healthy\n"
+        format!(
+            "build       not stamped (built without just build-release)\n\
+             clickhouse  down (Docker isn't reachable)\n\
+             postgres    down (Docker isn't reachable)\n\
+             collector   down (Docker isn't reachable)\n\
+             agent       not running; port {agent} is held by {holder}\n\
+             server      not running\n\
+             disk        unknown\n\
+             backups     0.0 GiB in 0 backups\n\
+             alerts      unknown, since the server isn't healthy\n"
+        )
     );
 }
