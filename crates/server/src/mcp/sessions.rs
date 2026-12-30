@@ -18,7 +18,7 @@ use super::tools::{
 };
 use crate::api::sessions::turn_cost::{self, SessionTurnCosts};
 use crate::api::sessions::{
-    self, FirstPrompts, MessagePage, SearchPage, SearchParams, SessionDetail, SessionFilterParams,
+    self, MessagePage, SearchPage, SearchParams, SessionDetail, SessionFilterParams,
     SessionListQuery, SessionOrderParams, SessionPage, SessionPath, SessionTree, TimelinePage,
 };
 use crate::api::{PageParams, Params, PathParams};
@@ -48,7 +48,25 @@ pub(super) const SEARCH_MESSAGES: &str = "search_messages";
 /// The name of the tool that reads a session's cost by the turn that caused it.
 pub(super) const GET_TURN_COSTS: &str = "get_turn_costs";
 
-/// `list_sessions`' description and arguments: `GET /api/v0/sessions`' parameters.
+/// The arguments of `list_sessions`: the parameters of `GET /api/v0/sessions` except
+/// `first_prompts`, since an MCP answer never holds the message text it asks for.
+fn list_arguments_schema() -> JsonObject {
+    without_property(
+        parameters_schema::<sessions::__path_list_sessions>(),
+        "first_prompts",
+    )
+}
+
+/// `schema`, a tool's input schema, without its property `name`.
+fn without_property(mut schema: JsonObject, name: &str) -> JsonObject {
+    schema["properties"]
+        .as_object_mut()
+        .expect("the parameters are an object")
+        .remove(name);
+    schema
+}
+
+/// `list_sessions`' description and arguments: [`list_arguments_schema`].
 pub(super) fn list_sessions_tool(_registry: &Registry, _time_zones: &TimeZones) -> Tool {
     tool(
         LIST_SESSIONS,
@@ -64,7 +82,7 @@ pub(super) fn list_sessions_tool(_registry: &Registry, _time_zones: &TimeZones) 
              form a valid range but are ignored, and it is refused with other filters, origin or \
              order. `{GET_SESSION}` and `{GET_SESSION_TREE}` read one session."
         ),
-        parameters_schema::<sessions::__path_list_sessions>(),
+        list_arguments_schema(),
         output_schema::<SessionPage>(),
         read_only_hints(),
     )
@@ -77,11 +95,11 @@ pub(super) async fn list_sessions(
     caller: Caller,
     arguments_object: JsonObject,
 ) -> Result<Answer, Problem> {
-    let schema = parameters_schema::<sessions::__path_list_sessions>();
-    let pairs = query_pairs(arguments_object, &schema)?;
-    let query = SessionListQuery::parse(pairs)?;
+    let pairs = query_pairs(arguments_object, &list_arguments_schema())?;
+    let mut query = SessionListQuery::parse(pairs)?;
+    query.first_prompts = false;
     let app_path = list_path(&query);
-    let page = sessions::session_page(app, caller, query, FirstPrompts::Omitted).await?;
+    let Json(page) = sessions::list_sessions(State(Arc::clone(app)), caller, query).await?;
     let list = Listed::FacetedPage {
         key: "items",
         rest: "a narrower range, or a filter on another facet, counts fewer values",
@@ -183,12 +201,10 @@ fn query_pairs(
 /// `GET /api/v0/sessions/{session_id}` except `include_tree`, since a
 /// tree can outgrow a single answer and `get_session_tree` answers it as a list a cut can shorten.
 fn session_arguments_schema() -> JsonObject {
-    let mut schema = parameters_schema::<sessions::__path_get_session>();
-    schema["properties"]
-        .as_object_mut()
-        .expect("the parameters are an object")
-        .remove("include_tree");
-    schema
+    without_property(
+        parameters_schema::<sessions::__path_get_session>(),
+        "include_tree",
+    )
 }
 
 /// `get_session`'s description and arguments: [`session_arguments_schema`].
@@ -449,10 +465,7 @@ mod tests {
 
     /// `arguments` as `list_sessions`' query string pairs.
     fn list_pairs(arguments: Value) -> Result<Vec<(String, String)>, Problem> {
-        query_pairs(
-            object(arguments),
-            &parameters_schema::<sessions::__path_list_sessions>(),
-        )
+        query_pairs(object(arguments), &list_arguments_schema())
     }
 
     /// Independent list requests capture independent clocks. Verify each cursor retains its
@@ -635,6 +648,8 @@ mod tests {
             json!(["claude-code", "codex", "antigravity", "grok-build"])
         );
         assert_eq!(schema["additionalProperties"], json!(false));
+        // The answer never holds message text, so there is none to ask for.
+        assert_eq!(schema["properties"].get("first_prompts"), None);
         let one = get_session_tool(&registry, &zones);
         assert_eq!(one.input_schema["required"], json!(["session_id"]));
         let search = search_messages_tool(&registry, &zones);
@@ -1127,7 +1142,7 @@ mod tests {
             names(nodes.iter().map(|node| &node["session"]).collect(), "id"),
             BTreeMap::from([
                 (root.clone(), untitled(21)),
-                (child, (Value::Null, Value::Null)),
+                (child.clone(), (Value::Null, Value::Null)),
             ])
         );
 
@@ -1135,10 +1150,18 @@ mod tests {
             items(&route_get(&app, &format!("/api/v0/usage/sessions?{range}&tree=true")).await);
         assert_eq!(names(costliest.iter().collect(), "session_id"), roots);
 
-        // A session with a title has nothing to read.
+        // A session with a title has nothing to read, nor has a subagent, nor a list asked for no
+        // prompts.
         let before = count_prompt_reads(&database).await;
         let titled = route_get(&app, &format!("/api/v0/sessions/{titled}")).await;
         assert_eq!(titled["session"]["title"], ship.0);
+        route_get(&app, &format!("/api/v0/sessions/{child}")).await;
+        let unread = format!("/api/v0/sessions?{range}&first_prompts=false");
+        let unread = items(&route_get(&app, &unread).await);
+        assert_eq!(unread.len(), 3);
+        for item in unread {
+            assert_eq!(item["session"]["first_prompt"], Value::Null, "{item}");
+        }
         assert_eq!(count_prompt_reads(&database).await, before);
     }
 

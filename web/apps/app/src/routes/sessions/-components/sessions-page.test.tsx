@@ -2975,6 +2975,11 @@ test(
     ]);
     expect(strip?.get("limit")).toBe(String(listSessionsParamsLimitMax));
     expect(strip?.has("page_token")).toBe(false);
+    // Only the list names its sessions, so only its read asks for their first prompts.
+    expect([strip?.get("first_prompts"), reads.pages[0]?.has("first_prompts")]).toEqual([
+      "false",
+      false,
+    ]);
     // The page's read names the same filters with the reader's own order.
     expect(reads.pages).toHaveLength(1);
     expect(named(reads.pages[0], "harness")).toEqual(["codex"]);

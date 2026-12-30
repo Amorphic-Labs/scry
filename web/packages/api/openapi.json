@@ -3204,6 +3204,15 @@
             }
           },
           {
+            "name": "first_prompts",
+            "in": "query",
+            "description": "Whether to read the untitled sessions' `first_prompt`: true when absent. A caller that shows no session's name sends false, which leaves each null and reads no message text.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "page_token",
             "in": "query",
             "description": "The previous page's `next_page_token`; absent for the first page. An endpoint whose token\nfixes more of its first page's request says so in its description.",

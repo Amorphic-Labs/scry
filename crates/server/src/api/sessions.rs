@@ -308,12 +308,13 @@ enum ListParam {
     Direction,
     RunningFirst,
     Basis,
+    FirstPrompts,
     PageToken,
     Limit,
 }
 
 impl ListParam {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::From,
         Self::To,
         Self::Harness,
@@ -328,6 +329,7 @@ impl ListParam {
         Self::Direction,
         Self::RunningFirst,
         Self::Basis,
+        Self::FirstPrompts,
         Self::PageToken,
         Self::Limit,
     ];
@@ -348,6 +350,7 @@ impl ListParam {
             Self::Direction => "direction",
             Self::RunningFirst => "running_first",
             Self::Basis => "basis",
+            Self::FirstPrompts => "first_prompts",
             Self::PageToken => "page_token",
             Self::Limit => "limit",
         }
@@ -359,7 +362,8 @@ impl ListParam {
 }
 
 /// A session list request, parsed where it enters: its range ([`RangeParams`]), its filters
-/// ([`SessionFilterParams`]), its order ([`SessionOrderParams`]) and its page ([`PageParams`]). The harness, status, model and cwd
+/// ([`SessionFilterParams`]), its order ([`SessionOrderParams`]), whether it reads first prompts and
+/// its page ([`PageParams`]). The harness, status, model and cwd
 /// sets may repeat; tool and every other scalar key may appear once. Unknown keys are refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionListQuery {
@@ -370,6 +374,8 @@ pub(crate) struct SessionListQuery {
     pub(crate) filters: SessionFilterParams,
     /// The order the sessions are listed in.
     pub(crate) order: SessionOrderParams,
+    /// Whether the untitled sessions' first prompts, which are message text, are read.
+    pub(crate) first_prompts: bool,
     after: Option<RootCursor>,
     size: PageSize,
 }
@@ -382,7 +388,7 @@ impl SessionListQuery {
     pub(crate) fn parse(pairs: Vec<(String, String)>) -> Result<Self, Problem> {
         let (mut from, mut to, mut origin) = (None, None, None);
         let (mut sort, mut direction, mut running_first, mut search) = (None, None, None, None);
-        let mut basis = None;
+        let (mut basis, mut first_prompts) = (None, None);
         let (mut after, mut limit) = (None, None);
         let mut filters = SessionFilterParams::default();
         for (key, value) in pairs {
@@ -415,12 +421,10 @@ impl SessionListQuery {
                     set_once(&mut filters.tool, name, tool)?;
                 }
                 ListParam::RunningFirst => {
-                    let pin = value.parse().map_err(|_| {
-                        invalid(format!(
-                            "`running_first` must be true or false, not `{value}`"
-                        ))
-                    })?;
-                    set_once(&mut running_first, name, pin)?;
+                    set_once(&mut running_first, name, parse_flag(name, &value)?)?;
+                }
+                ListParam::FirstPrompts => {
+                    set_once(&mut first_prompts, name, parse_flag(name, &value)?)?;
                 }
                 ListParam::PageToken => set_once(&mut after, name, parse_root_page_token(&value)?)?,
                 ListParam::Limit => {
@@ -453,6 +457,7 @@ impl SessionListQuery {
             range: after.as_ref().map_or(requested, |cursor| cursor.range),
             filters,
             order,
+            first_prompts: first_prompts.unwrap_or(true),
             after,
             size: PageSize::new(limit),
         })
@@ -472,6 +477,13 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionListQuery {
             .and_then(|Query(pairs)| Self::parse(pairs));
         std::future::ready(query)
     }
+}
+
+/// `value` of the parameter `name` as a boolean.
+fn parse_flag(name: &str, value: &str) -> Result<bool, Problem> {
+    value
+        .parse()
+        .map_err(|_| invalid(format!("`{name}` must be true or false, not `{value}`")))
 }
 
 /// `value` of the parameter `param` as `T`, an enum named in snake or kebab case.
@@ -1760,7 +1772,13 @@ struct PageRows<T> {
     get,
     path = "/api/v0/sessions",
     tag = "sessions",
-    params(RangeParams, SessionFilterParams, SessionOrderParams, PageParams),
+    params(
+        RangeParams,
+        SessionFilterParams,
+        SessionOrderParams,
+        ("first_prompts" = Option<bool>, Query, description = "Whether to read the untitled sessions' `first_prompt`: true when absent. A caller that shows no session's name sends false, which leaves each null and reads no message text."),
+        PageParams,
+    ),
     responses(
         (status = 200, description = "A page of sessions", body = SessionPage),
         (status = 400, description = "A parameter doesn't parse, or the `page_token` was returned for another request", body = Problem, content_type = "application/problem+json"),
@@ -1773,31 +1791,11 @@ pub(crate) async fn list_sessions(
     caller: Caller,
     query: SessionListQuery,
 ) -> Result<Json<SessionPage>, Problem> {
-    session_page(&app, caller, query, FirstPrompts::Read)
-        .await
-        .map(Json)
-}
-
-/// Whether an answer reads its untitled sessions' first prompts, which are message text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FirstPrompts {
-    /// Each untitled session has its first prompt's line.
-    Read,
-    /// None has one, and no message text is read.
-    Omitted,
-}
-
-/// Reads a page of root sessions for `query`, with their first prompts as `first_prompts` says.
-pub(crate) async fn session_page(
-    app: &App,
-    caller: Caller,
-    query: SessionListQuery,
-    first_prompts: FirstPrompts,
-) -> Result<SessionPage, Problem> {
     let SessionListQuery {
         range,
         filters,
         order,
+        first_prompts,
         after,
         size,
     } = query;
@@ -1857,21 +1855,19 @@ pub(crate) async fn session_page(
             if root_ids.is_empty() {
                 return Ok(Trees::default());
             }
-            Trees::read(app, ReaderPool::Shared, tenant, |tenant| {
+            Trees::read(&app, ReaderPool::Shared, tenant, |tenant| {
                 sessions::stored_sessions(tenant, &root_ids)
             })
             .await
         },
         async {
-            match first_prompts {
-                FirstPrompts::Read => {
-                    let ids: Vec<String> = root_ids.iter().map(ToString::to_string).collect();
-                    let titles = roots.iter().map(|root| root.title.as_deref());
-                    let names = ids.iter().map(String::as_str).zip(titles);
-                    first_prompt_lines(app, caller, ReaderPool::Shared, names).await
-                }
-                FirstPrompts::Omitted => Ok(BTreeMap::new()),
+            if !first_prompts {
+                return Ok(BTreeMap::new());
             }
+            let ids: Vec<String> = root_ids.iter().map(ToString::to_string).collect();
+            let titles = roots.iter().map(|root| root.title.as_deref());
+            let names = ids.iter().map(String::as_str).zip(titles);
+            first_prompt_lines(&app, caller, ReaderPool::Shared, names).await
         }
     )?;
     let items = root_ids
@@ -1885,13 +1881,13 @@ pub(crate) async fn session_page(
             })
         })
         .collect();
-    Ok(SessionPage {
+    Ok(Json(SessionPage {
         as_of: page.as_of,
         items,
         next_page_token,
         session_count,
         facets,
-    })
+    }))
 }
 
 /// The most untitled sessions one read finds the first prompts of, a list's largest page.
@@ -2195,6 +2191,8 @@ pub(crate) async fn get_session(
     let nodes = detail.root_tree.iter().flat_map(|tree| &tree.nodes);
     let names = iter::once(&detail.session)
         .chain(nodes.map(|node| &node.session))
+        // The read keeps no subagent's prompt, so a tree's many subagents don't widen it.
+        .filter(|session| session.relation != Some(Relation::Subagent))
         .map(SessionSummary::named);
     let prompts = first_prompt_lines(&app, caller, ReaderPool::Session, names).await?;
     let nodes = detail.root_tree.iter_mut().flat_map(|tree| &mut tree.nodes);
@@ -2924,16 +2922,14 @@ pub(crate) mod tests {
 
     #[test]
     fn the_list_reads_exactly_its_documented_keys() {
-        let documented: Vec<String> = [
-            RangeParams::into_params(|| None),
-            SessionFilterParams::into_params(|| None),
-            SessionOrderParams::into_params(|| None),
-            PageParams::into_params(|| None),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|param| param.name)
-        .collect();
+        let route = <__path_list_sessions as utoipa::Path>::operation();
+        let parameters = serde_json::to_value(route.parameters).expect("serializes");
+        let documented: Vec<&str> = parameters
+            .as_array()
+            .expect("the route documents its parameters")
+            .iter()
+            .filter_map(|param| param["name"].as_str())
+            .collect();
         assert_eq!(documented, ListParam::ALL.map(ListParam::as_str));
     }
 
@@ -3022,6 +3018,7 @@ pub(crate) mod tests {
                     ("cwd", "/work/a"),
                     ("cwd", "/work/b"),
                     ("origin", "background"),
+                    ("first_prompts", "false"),
                     ("limit", "2"),
                     ("page_token", &token),
                 ],
@@ -3044,6 +3041,7 @@ pub(crate) mod tests {
                     ..SessionFilterParams::default()
                 },
                 order: SessionOrderParams::default(),
+                first_prompts: false,
                 after: Some(cursor),
                 size: PageSize(2),
             }
@@ -3146,8 +3144,14 @@ pub(crate) mod tests {
             SessionListQuery::parse(pairs(&[base.as_slice(), &[("search", " \t ")]].concat()))
                 .expect("empty search is absent");
         assert_eq!(empty.filters.search, None);
+        assert!(
+            empty.first_prompts,
+            "read unless the request says otherwise"
+        );
         for extra in [
             vec![("origin", "bad")],
+            vec![("first_prompts", "no")],
+            vec![("first_prompts", "true"), ("first_prompts", "false")],
             vec![("sort", "reported_cost")],
             vec![("direction", "up")],
             vec![("running_first", "yes")],
