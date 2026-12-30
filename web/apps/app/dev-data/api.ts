@@ -908,6 +908,7 @@ function cannedGrid(world: World): unknown {
   sessions.sort((a, b) => b.startMs - a.startMs);
   return {
     columns: [
+      "demo_data",
       "session_id",
       "harness",
       "llm_calls",
@@ -919,6 +920,7 @@ function cannedGrid(world: World): unknown {
     ],
     column_types: [
       "String",
+      "String",
       "LowCardinality(String)",
       "UInt64",
       "Decimal(18, 6)",
@@ -928,6 +930,7 @@ function cannedGrid(world: World): unknown {
       "Map(String, String)",
     ],
     rows: sessions.map((record) => [
+      "sample row, SQL not run",
       record.summary.id,
       record.summary.harness,
       record.summary.llm_call_count,

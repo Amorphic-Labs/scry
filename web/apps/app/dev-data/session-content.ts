@@ -7,7 +7,7 @@ import type {
   ToolContent,
   TurnCostGroup,
 } from "@scry/api/model";
-import { iso, rngFor, sumCosts } from "./world.ts";
+import { BILLING_KINDS, iso, linePrice, rngFor, sumCosts, sumOf } from "./world.ts";
 import type { SessionRecord, World } from "./world.ts";
 
 /** The most turns a session's timeline and transcript show, so a huge session stays quick to build. */
@@ -26,12 +26,10 @@ const LONG_PROMPT_TAIL =
   " While you are there, check every consumer of the ledger's `settled_at` column, including the quarterly export, the auditor's replica, the webhook relay's dead-letter queue, the three dashboards that still read the legacy column names, and the nightly job that backfills the warehouse, and write down which ones would break if the column became nullable.";
 
 /**
- * A session's turns: ids, times and each turn's end as a fraction of the session, the same for its
- * timeline, transcript and turn costs. Turns vary in length, and a turn's cost follows its length.
+ * A session's turns: ids and times, the same for its timeline, transcript and turn costs. Turns vary
+ * in length, and a turn's calls follow its length.
  */
-function turns(
-  record: SessionRecord,
-): Array<{ id: string; startMs: number; endMs: number; endFraction: number }> {
+function turns(record: SessionRecord): Array<{ id: string; startMs: number; endMs: number }> {
   const rng = rngFor(`${record.summary.id}/turns`);
   const weightRng = rngFor(`${record.summary.id}/turn-weights`);
   const count = Math.min(TURN_CAP, record.summary.turn_count);
@@ -47,7 +45,6 @@ function turns(
       id: rng.hex(32),
       startMs: record.startMs + startFraction * spanMs,
       endMs: record.startMs + endFraction * spanMs,
-      endFraction,
     };
   });
 }
@@ -57,11 +54,11 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
   const rng = rngFor(`${record.summary.id}/steps`);
   const { summary } = record;
   const sessionTurns = turns(record);
-  // The calls made by each turn's end, so the turns' calls add up to the summary's.
-  const callsBy = (endFraction: number) =>
-    Math.round(Math.min(summary.llm_call_count, sessionTurns.length * 30) * endFraction);
-  const callCost = (kind: keyof typeof summary.cost_estimated_nano_usd) =>
-    Math.round(summary.cost_estimated_nano_usd[kind] / Math.max(1, summary.llm_call_count));
+  // A longer turn makes more calls, so turns differ in calls and spend, as real ones do.
+  const extraCalls = spread(
+    sessionTurns.map((turn) => turn.endMs - turn.startMs),
+    Math.min(summary.llm_call_count, sessionTurns.length * 30) - sessionTurns.length,
+  );
   const children = [...record.childIds];
   const steps: TimelineStep[] = [];
   // The context climbs to the summary's peak, falls to the compaction's `tokens_after` at its time,
@@ -73,11 +70,7 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
   const compactMs = sessionTurns[compactedAt]?.endMs ?? record.endMs;
   for (const [turnIndex, turn] of sessionTurns.entries()) {
     const isOpen = summary.is_running && turnIndex === sessionTurns.length - 1;
-    // A longer turn makes more calls, so turns differ in calls and spend, as real ones do.
-    const turnCalls = Math.max(
-      1,
-      callsBy(turn.endFraction) - callsBy(sessionTurns[turnIndex - 1]?.endFraction ?? 0),
-    );
+    const turnCalls = 1 + (extraCalls[turnIndex] ?? 0);
     steps.push({
       id: turn.id,
       parent_id: null,
@@ -98,8 +91,6 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
     const stepMs = (turn.endMs - turn.startMs) / (turnCalls * 2 + 1);
     for (let call = 0; call < turnCalls; call += 1) {
       const callStartMs = turn.startMs + (call * 2 + 0.5) * stepMs;
-      // Each call costs around the session's mean, never all alike.
-      const costScale = rng.skewed(1, 0.6);
       const isBefore = compactedAt < 0 || turnIndex <= compactedAt;
       const climb = isBefore
         ? (callStartMs - startMs) / Math.max(1, compactMs - startMs)
@@ -150,12 +141,7 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
             cache_write_unspecified: 0,
             output: rng.int(120, 2_400),
           },
-          cost_estimated_nano_usd: {
-            included: Math.round(callCost("included") * costScale),
-            overflow: Math.round(callCost("overflow") * costScale),
-            metered: Math.round(callCost("metered") * costScale),
-            unknown: Math.round(callCost("unknown") * costScale),
-          },
+          cost_estimated_nano_usd: { included: 0, overflow: 0, metered: 0, unknown: 0 },
           cost_reported_nano_usd: null,
           unpriced_line_count: 0,
         },
@@ -262,16 +248,84 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
       });
     }
   }
-  failCalls(steps, summary.error_count);
+  matchSummary(steps, summary);
   return steps;
 }
 
-/** Marks `count` of the model calls failed, spread over the session, as its summary counts them. */
-function failCalls(steps: TimelineStep[], count: number): void {
-  const calls = steps.filter((step) => step.detail.kind === "llm_call");
-  for (let failed = 0; failed < Math.min(count, calls.length); failed += 1) {
-    const call = calls[Math.floor(((failed + 0.5) * calls.length) / count)];
-    if (call !== undefined) call.status = "error";
+/** `total` in whole parts proportional to `weights`, which add up to it; zeros when no part weighs. */
+function spread(weights: readonly number[], total: number): number[] {
+  const sum = sumOf(weights, (weight) => weight);
+  if (sum === 0) return weights.map(() => 0);
+  let before = 0;
+  return weights.map((weight) => {
+    const from = Math.round(total * (before / sum));
+    before += weight;
+    return Math.round(total * (before / sum)) - from;
+  });
+}
+
+/**
+ * Gives the model calls the summary's failures, tokens and costs, so its figures add up from them.
+ * Cache reads move toward the context peak, never past it.
+ */
+function matchSummary(steps: TimelineStep[], summary: SessionRecord["summary"]): void {
+  const calls = steps.flatMap((step) =>
+    step.detail.kind === "llm_call" ? [{ step, detail: step.detail }] : [],
+  );
+  const failures = Math.min(summary.error_count, calls.length);
+  for (let failed = 0; failed < failures; failed += 1) {
+    const call = calls[Math.floor(((failed + 0.5) * calls.length) / failures)];
+    if (call !== undefined) call.step.status = "error";
+  }
+
+  const contexts = calls.map(
+    ({ detail: { tokens } }) => tokens.input_uncached + tokens.cache_read + tokens.cache_write_5m,
+  );
+  const cacheWrites = calls.map(({ detail }) => detail.tokens.cache_write_5m);
+  const parts = {
+    input_uncached: spread(
+      calls.map(({ detail }) => detail.tokens.input_uncached),
+      summary.tokens.input_uncached,
+    ),
+    cache_write_5m: spread(cacheWrites, summary.tokens.cache_write_5m),
+    cache_write_1h: spread(cacheWrites, summary.tokens.cache_write_1h),
+    output: spread(
+      calls.map(({ detail }) => detail.tokens.output),
+      summary.tokens.output,
+    ),
+  };
+  for (const [index, { detail }] of calls.entries()) {
+    detail.tokens.input_uncached = parts.input_uncached[index] ?? 0;
+    detail.tokens.cache_write_5m = parts.cache_write_5m[index] ?? 0;
+    detail.tokens.cache_write_1h = parts.cache_write_1h[index] ?? 0;
+    detail.tokens.output = parts.output[index] ?? 0;
+    detail.tokens.cache_read = Math.max(
+      0,
+      (contexts[index] ?? 0) -
+        detail.tokens.input_uncached -
+        detail.tokens.cache_write_5m -
+        detail.tokens.cache_write_1h,
+    );
+  }
+  const peak = summary.context_peak_tokens ?? 0;
+  const missing =
+    summary.tokens.cache_read - sumOf(calls, ({ detail }) => detail.tokens.cache_read);
+  const room = calls.map(({ detail }, index) => {
+    const context = contexts[index] ?? 0;
+    if (context === peak) return 0;
+    return missing > 0 ? peak - context : detail.tokens.cache_read;
+  });
+  const most = sumOf(room, (tokens) => tokens);
+  const moves = spread(room, Math.max(-most, Math.min(most, missing)));
+  for (const [index, { detail }] of calls.entries()) detail.tokens.cache_read += moves[index] ?? 0;
+
+  const model = summary.models[0] ?? "";
+  const prices = calls.map(({ detail }) => linePrice(model, detail.tokens));
+  for (const kind of BILLING_KINDS) {
+    const costs = spread(prices, summary.cost_estimated_nano_usd[kind]);
+    for (const [index, { detail }] of calls.entries()) {
+      detail.cost_estimated_nano_usd[kind] = costs[index] ?? 0;
+    }
   }
 }
 
@@ -283,9 +337,9 @@ export function transcript(world: World, record: SessionRecord): Message[] {
   const rng = rngFor(`${record.summary.id}/messages`);
   const steps = timelineSteps(world, record);
   const messages = turns(record).flatMap((turn, turnIndex): UnplacedMessage[] => {
-    const toolCalls = steps
-      .filter((step) => step.turn_id === turn.id && step.detail.kind === "tool_call")
-      .slice(0, 4);
+    const toolCalls = steps.filter(
+      (step) => step.turn_id === turn.id && step.detail.kind === "tool_call",
+    );
     // Codex records no call per message, so its messages name none, as the server's do.
     const modelCalls =
       record.summary.harness === "claude-code"
@@ -337,26 +391,23 @@ export function transcript(world: World, record: SessionRecord): Message[] {
             },
           }
         : message("user", 0, [{ type: "text", text: prompt }]),
-      message(
-        "assistant",
-        4_000,
-        [
-          {
-            type: "thinking",
-            text: "I'll read the relevant module first, then reproduce the failure before changing anything.",
-          },
-          { type: "text", text: "Reading the code paths involved." },
-          ...toolCalls.map((step): ContentBlock => ({
-            type: "tool_use",
-            name: step.detail.kind === "tool_call" ? step.detail.name : "tool",
-            tool_call_id: step.id,
-            input: JSON.stringify(toolInput(step)),
-          })),
-        ],
-        { llmCallId: modelCalls[0]?.id ?? null },
-      ),
-      ...toolCalls.map((step, index) =>
-        message("user", 6_000 + index * 1_000, [
+      // Each model call but the turn's last asks for one tool, whose result the next call reads.
+      ...toolCalls.flatMap((step, index) => [
+        message(
+          "assistant",
+          Date.parse(step.start) - turn.startMs,
+          [
+            ...(index === 0 ? OPENING : []),
+            {
+              type: "tool_use",
+              name: step.detail.kind === "tool_call" ? step.detail.name : "tool",
+              tool_call_id: step.id,
+              input: JSON.stringify(toolInput(record, step)),
+            },
+          ],
+          { llmCallId: modelCalls[index]?.id ?? null },
+        ),
+        message("user", Date.parse(step.end ?? step.start) - turn.startMs, [
           {
             type: "tool_result",
             tool_call_id: step.id,
@@ -364,8 +415,8 @@ export function transcript(world: World, record: SessionRecord): Message[] {
             is_error: step.status === "error",
           },
         ]),
-      ),
-      message("assistant", 12_000, [{ type: "text", text: rng.pick(REPLIES) }], {
+      ]),
+      message("assistant", turn.endMs - turn.startMs, [{ type: "text", text: rng.pick(REPLIES) }], {
         llmCallId: modelCalls.at(-1)?.id ?? null,
       }),
     ];
@@ -378,6 +429,14 @@ export function transcript(world: World, record: SessionRecord): Message[] {
   }));
 }
 
+const OPENING: readonly ContentBlock[] = [
+  {
+    type: "thinking",
+    text: "I'll read the relevant module first, then reproduce the failure before changing anything.",
+  },
+  { type: "text", text: "Reading the code paths involved." },
+];
+
 const REPLIES = [
   "Fixed: the batch boundary used local time. Added a test that spans midnight UTC; the suite passes.",
   "Addressed all four comments and pushed. The retry change needed a new fixture.",
@@ -385,13 +444,13 @@ const REPLIES = [
   "Done. The plan shows two provider upgrades and no resource changes.",
 ];
 
-function toolInput(step: TimelineStep): Record<string, string> {
+function toolInput(record: SessionRecord, step: TimelineStep): Record<string, string> {
   if (step.detail.kind !== "tool_call") return {};
   const stage = step.detail.shell_stages[0];
   if (stage !== undefined)
     return { command: [stage.program, stage.subcommand].filter((part) => part !== null).join(" ") };
   if (step.detail.category === "file_read" || step.detail.category === "file_edit") {
-    return { file_path: "/work/ledgerline/src/settlement/export.rs" };
+    return { file_path: `${record.summary.cwd}/src/settlement/export.rs` };
   }
   return { query: "settlement batch boundary" };
 }
@@ -479,24 +538,20 @@ export function callRequest(
 /** The session's cost per turn and model, its own and its subagents' below the turn that spawned them. */
 export function turnCosts(world: World, record: SessionRecord): SessionTurnCosts {
   const sessionTurns = turns(record);
-  const own = record.summary.cost_estimated_nano_usd;
-  // Each turn takes the whole amounts between its start and end fractions, so the turns add up exactly.
-  const share = (value: number, index: number) =>
-    Math.floor(value * (sessionTurns[index]?.endFraction ?? 1)) -
-    Math.floor(value * (sessionTurns[index - 1]?.endFraction ?? 0));
-  const ownItems = sessionTurns.map((turn, index): TurnCostGroup => ({
-    allocation: { kind: "turn", turn_id: turn.id },
-    model: record.summary.models[0] ?? null,
-    origin: "own",
-    cost_estimated_nano_usd: {
-      included: share(own.included, index),
-      overflow: share(own.overflow, index),
-      metered: share(own.metered, index),
-      unknown: share(own.unknown, index),
-    },
-    priced_line_count: share(record.summary.llm_call_count, index),
-    unpriced_line_count: 0,
-  }));
+  const calls = timelineSteps(world, record).flatMap(({ turn_id, detail }) =>
+    detail.kind === "llm_call" ? [{ turn_id, cost: detail.cost_estimated_nano_usd }] : [],
+  );
+  const ownItems = sessionTurns.map((turn): TurnCostGroup => {
+    const turnCalls = calls.filter((call) => call.turn_id === turn.id);
+    return {
+      allocation: { kind: "turn", turn_id: turn.id },
+      model: record.summary.models[0] ?? null,
+      origin: "own",
+      cost_estimated_nano_usd: sumCosts(turnCalls.map((call) => call.cost)),
+      priced_line_count: turnCalls.length,
+      unpriced_line_count: 0,
+    };
+  });
   const childItems = record.childIds.flatMap((childId, index): TurnCostGroup[] => {
     const child = world.sessions.get(childId);
     if (child === undefined) return [];
@@ -552,7 +607,7 @@ export function toolContent(
       input: {
         kind: "stored",
         source: source("tool_input"),
-        text: JSON.stringify(toolInput(step), null, 2),
+        text: JSON.stringify(toolInput(record, step), null, 2),
       },
       result: { kind: "stored", source: source("tool_result"), text: toolResult(step) },
       shell:
