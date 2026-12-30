@@ -62,6 +62,9 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+      # To sign the record of which commit and workflow run built the archive.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,6 +102,10 @@ jobs:
           target/unpacked/scry up &
           for _ in $(seq 60); do if target/unpacked/scry status >/dev/null; then break; fi; sleep 5; done
           target/unpacked/scry status
+      # `gh attestation verify <archive>` then proves this workflow built it from this commit.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: target/dist/scry-*.tar.gz
       # An artifact, not the cache build-binary hands its build over in: a cache may not reach a
       # runner of the other architecture.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
