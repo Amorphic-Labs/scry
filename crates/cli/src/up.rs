@@ -621,6 +621,7 @@ async fn start_agent(
         connectors: connectors().map(Arc::from).into(),
         roots: roots(site)?,
         receive_limit_bytes: config.agent.receive_limit_bytes,
+        expiry: config.server.delete_sessions_after_days,
         state_disk: Some(scry_agent::free_bytes_on(site.state_dir().to_owned())),
         build: crate::BUILD,
         host_name: host_name(),

@@ -10,7 +10,7 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::AgentCursor;
+use crate::{AgentCursor, SessionExpiry};
 
 /// Something the agent reads records from: a harness's custom surface or a connector.
 #[async_trait]
@@ -89,6 +89,7 @@ pub struct SourceCtx {
     resume: Box<[AgentCursor]>,
     sink: mpsc::Sender<Captured>,
     cancel: CancellationToken,
+    expiry: Option<SessionExpiry>,
 }
 
 /// The agent stopped receiving a source's records.
@@ -107,12 +108,27 @@ impl SourceCtx {
             resume,
             sink,
             cancel,
+            expiry: None,
         }
+    }
+
+    /// Has the source leave out sessions that have expired.
+    #[must_use]
+    pub const fn with_expiry(mut self, expiry: Option<SessionExpiry>) -> Self {
+        self.expiry = expiry;
+        self
     }
 
     /// The acknowledged positions to resume from.
     pub fn resume(&self) -> &[AgentCursor] {
         &self.resume
+    }
+
+    /// When sessions expire; `None` while every session is kept. A source that reads sessions
+    /// from a harness's own files MUST NOT send one with no activity since its cutoff, which the
+    /// server would only delete again.
+    pub const fn expiry(&self) -> Option<SessionExpiry> {
+        self.expiry
     }
 
     /// Sends one record, waiting while the agent's bounded queue is full.

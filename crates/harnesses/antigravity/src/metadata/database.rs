@@ -76,6 +76,17 @@ pub(super) struct Revision {
     wal: Option<SystemTime>,
 }
 
+impl Revision {
+    /// Whether the conversation changed since `cutoff`. The WAL doesn't count: a read of the
+    /// database can create it.
+    fn is_since(&self, cutoff: SystemTime) -> bool {
+        let summary = SystemTime::from(self.summary);
+        self.database
+            .map_or(summary, |database| database.max(summary))
+            >= cutoff
+    }
+}
+
 // The index can commit a change with an earlier timestamp than the last poll.
 // Resume only an identical set of observed revisions. A different hash (including
 // a change to the hash implementation) costs one idempotent rescan.
@@ -331,6 +342,10 @@ impl Source for Database {
                 resume = saved;
                 continue;
             };
+            if let Some(expiry) = ctx.expiry() {
+                let cutoff = expiry.cutoff(now.into());
+                scan.changed.retain(|c| c.revision.is_since(cutoff));
+            }
             resume = None;
             previous = scan.revisions;
             histories.retain(|id, _| previous.contains_key(id));
@@ -470,6 +485,52 @@ mod tests {
                     )
                     .expect("a summary");
                 receiver.recv().await.expect("the source still runs");
+                cancel.cancel();
+                task.await.expect("source joined").expect("read succeeded");
+            });
+    }
+
+    #[test]
+    fn an_expired_conversation_is_not_read() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        Connection::open(root.path().join("conversation_summaries.db"))
+            .expect("index")
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (last_modified_time TEXT, conversation_id TEXT, title TEXT, workspace_uris TEXT);
+                 INSERT INTO conversation_summaries VALUES ('2026-01-01T00:00:00Z', '00000000-0000-4000-8000-000000000001', 'expired', NULL),
+                   ('2026-01-01T00:00:00Z', '00000000-0000-4000-8000-000000000002', 'written just now', NULL);",
+            )
+            .expect("summaries");
+        let folder = root.path().join("conversations");
+        std::fs::create_dir(&folder).expect("conversation directory");
+        std::fs::write(
+            folder.join("00000000-0000-4000-8000-000000000001.db-wal"),
+            "",
+        )
+        .expect("the log a read creates");
+        std::fs::write(
+            folder.join("00000000-0000-4000-8000-000000000002.db"),
+            "unreadable",
+        )
+        .expect("a conversation");
+        let source = Database::new(root.path().to_owned());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+                let cancel = CancellationToken::new();
+                let ctx = SourceCtx::new(Box::default(), sender, cancel.clone())
+                    .with_expiry(Some(1.try_into().expect("a valid expiry")));
+                let task = tokio::spawn(async move { source.run(ctx).await });
+                let read = receiver.recv().await.expect("the source runs");
+                let body: serde_json::Value = serde_json::from_slice(&read.body).expect("JSON");
+                assert_eq!(body["title"], "written just now");
+                tokio::time::timeout(POLL * 2, receiver.recv())
+                    .await
+                    .expect_err("the expired conversation is left out");
                 cancel.cancel();
                 task.await.expect("source joined").expect("read succeeded");
             });

@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
@@ -77,6 +77,15 @@ type Stamp = (u64, u64, i64, i64);
 fn stamp(metadata: &fs::Metadata) -> Stamp {
     let (seconds, nanos) = (metadata.mtime(), metadata.mtime_nsec());
     (metadata.len(), metadata.ino(), seconds, nanos)
+}
+
+/// Whether a commit changed the store since `cutoff`. An empty log doesn't count: the first read of
+/// a closed store creates one.
+fn is_since(revision: &Revision, cutoff: DateTime<Utc>) -> bool {
+    revision
+        .iter()
+        .flatten()
+        .any(|&(len, _, seconds, _)| len > 0 && seconds >= cutoff.timestamp())
 }
 
 #[derive(Default)]
@@ -307,10 +316,18 @@ impl Source for Stores {
                 .await
                 .map_err(SourceError::new)?;
             let mut failed = scan.failed;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "expiry compares the stores' modification times to the clock"
+            )]
+            let cutoff = ctx
+                .expiry()
+                .map(|expiry| DateTime::<Utc>::from(expiry.cutoff(SystemTime::now())));
             let mut ready: VecDeque<_> = scan
                 .stores
                 .into_iter()
                 .filter(|(path, revision)| read.get(path) != Some(revision))
+                .filter(|(_, revision)| cutoff.is_none_or(|cutoff| is_since(revision, cutoff)))
                 .map(|(path, revision)| (path, revision, 1))
                 .collect();
             while let Some((path, revision, batch_number)) = ready.pop_front() {
@@ -627,6 +644,54 @@ mod tests {
                 let writer = Connection::open(&path).expect("database");
                 finish(&writer, "b");
                 assert_eq!(run_of(receiver.recv().await).as_deref(), Some("b"));
+                cancel.cancel();
+                task.await.expect("source joined").expect("read succeeded");
+            });
+    }
+
+    #[test]
+    fn an_expired_store_is_not_read() {
+        let home = tempfile::tempdir().expect("temporary SDK home");
+        for run in ["expired", "kept"] {
+            let dir = home
+                .path()
+                .join(".cursor/projects/test/sdk-agent-store")
+                .join(run);
+            fs::create_dir_all(&dir).expect("store directory");
+            create_index(&dir.join("index.db"))
+                .execute(
+                    "INSERT INTO runs (run_id,finished_at) VALUES (?1,'2026-01-01T00:00:02Z')",
+                    [run],
+                )
+                .expect("one finished run");
+        }
+        let expired = home
+            .path()
+            .join(".cursor/projects/test/sdk-agent-store/expired");
+        fs::write(expired.join("index.db-wal"), "").expect("the log a read creates");
+        fs::File::options()
+            .write(true)
+            .open(expired.join("index.db"))
+            .expect("opens")
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .expect("an old store");
+        let source = source(&Roots::new(home.path().into(), |_| None, None));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+                let cancel = CancellationToken::new();
+                let ctx = SourceCtx::new(Box::default(), sender, cancel.clone())
+                    .with_expiry(Some(1.try_into().expect("a valid expiry")));
+                let task = tokio::spawn(async move { source.run(ctx).await });
+                let run = receiver.recv().await.expect("the source runs");
+                assert!(run.body.starts_with(br#"{"run_id":"kept""#));
+                tokio::time::timeout(POLL * 2, receiver.recv())
+                    .await
+                    .expect_err("the expired store is left out");
                 cancel.cancel();
                 task.await.expect("source joined").expect("read succeeded");
             });
