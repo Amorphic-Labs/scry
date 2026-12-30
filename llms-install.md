@@ -2,6 +2,8 @@
 
 Use the account that runs the coding agents (harnesses). Never expose a scry port to a network. Leave other tools' settings alone. Delete data or backups only on explicit request.
 
+**These steps are for the release after `v0.1.0-alpha.2`.** While `v0.1.0-alpha.2` is the [latest release](https://github.com/Amorphic-Labs/scry/releases/latest), follow [its own steps](https://raw.githubusercontent.com/Amorphic-Labs/scry/v0.1.0-alpha.2/llms-install.md) instead. That release has no login, `scry open` or `scry mcp`.
+
 ## 1. Check the machine before making changes
 
 If scry is already installed, ask whether to [upgrade](#upgrade-or-uninstall).
