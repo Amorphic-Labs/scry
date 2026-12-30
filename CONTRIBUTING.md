@@ -28,6 +28,8 @@ To work on the web app alone, without Docker or Rust, run `vp install` in `web/`
 
 ## Make a change
 
+To find where your change belongs, follow [one Claude Code reply from the session file to the Usage page](docs/architecture.md).
+
 1. Fork the repository and work on a branch, with one change per pull request.
 2. For a small fix, follow the code around it. For anything larger, read `STYLE.md` and the style file of the language you change: `crates/STYLE.md` for Rust, `web/STYLE.md` for TypeScript, and `web/DESIGN.md` for a change people can see in the app. `AGENTS.md` explains the project's vocabulary, its layout and the traps in it.
 3. Add a test that fails without your change.
