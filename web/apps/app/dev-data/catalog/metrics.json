@@ -1,0 +1,3229 @@
+{
+  "metrics": [
+    {
+      "description": "HTTP attempts per model call: a call's own attempt plus the failed ones retried before it, over the calls whose harness records attempts (Claude Code; Codex retries inside its sampling span and records none).",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose call it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` its OTel record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.attempts_per_call",
+      "values": [
+        {
+          "description": "The sum of attempts over the count of calls, as a multiple (1.08).",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "attempts_per_call",
+          "unit": "multiple"
+        },
+        {
+          "description": "The count of failed attempts retried before a call.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "failed_attempt_count",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Model calls, and how many of them report a duration and a time to first token.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose call it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` its OTel record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.coverage",
+      "values": [
+        {
+          "description": "The count of calls.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "call_count",
+          "unit": "count"
+        },
+        {
+          "description": "The count of calls with a duration.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "timed_count",
+          "unit": "count"
+        },
+        {
+          "description": "The count of calls with a time to first token.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "ttft_count",
+          "unit": "count"
+        },
+        {
+          "description": "The calls without a duration, as a share of the calls, 0 to 1.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "untimed_share",
+          "unit": "ratio"
+        }
+      ]
+    },
+    {
+      "description": "Failed model requests, by error class and HTTP status, with their call's attribution.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that wrote the error, from its stream's owner, such as `codex`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The error's class as the harness or provider names it, such as `rate_limit`; null when unknown.",
+          "is_required": false,
+          "name": "class"
+        },
+        {
+          "class": "meta",
+          "description": "The HTTP status of the failed response, such as `429`; null when none.",
+          "is_required": false,
+          "name": "http_status"
+        },
+        {
+          "class": "meta",
+          "description": "The model provider that refused the request; null when unknown.",
+          "is_required": false,
+          "name": "provider"
+        },
+        {
+          "class": "meta",
+          "description": "`true` when the harness retries the request, `false` when it doesn't; null when unknown.",
+          "is_required": false,
+          "name": "is_retryable"
+        },
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known. Null too when the request names no call in the range, as Codex's turn-level failures don't.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown. Null too when the request names no call in the range, as Codex's turn-level failures don't.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown. Null too when the request names no call in the range, as Codex's turn-level failures don't.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it. Null too when the request names no call in the range, as Codex's turn-level failures don't.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose call it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` its OTel record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one. Null too when the request names no call in the range, as Codex's turn-level failures don't.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.errors",
+      "values": [
+        {
+          "description": "The count of failed requests.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "error_count",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Output tokens per second of streaming, from a call's first token to its end, over the calls that report their output, duration and time to first token.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose call it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` its OTel record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.output_tokens_per_s",
+      "values": [
+        {
+          "description": "The sum of output tokens over the sum of streaming seconds.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "tokens_per_s",
+          "unit": "tokens_per_second"
+        }
+      ]
+    },
+    {
+      "description": "Model request duration from Claude Code's OTel `api_request`, Codex's `codex.sampling` span (including HTTP retries and streaming), or Antigravity's planner creation and generation finish. `latency.coverage` counts calls without a duration.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose call it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` its OTel record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.request_ms",
+      "values": [
+        {
+          "description": "p50 of request duration over calls, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of request duration over calls, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p95",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p99 of request duration over calls, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p99",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Timed model calls slower than the p95 of their model's timed calls over the 7 UTC days before their own, where those days hold at least 20; a call of a model with fewer is never slow.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose call it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` its OTel record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.slow_calls",
+      "values": [
+        {
+          "description": "The count of slow calls.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "slow_count",
+          "unit": "count"
+        },
+        {
+          "description": "The slow calls, as a share of the timed calls, 0 to 1.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "slow_share",
+          "unit": "ratio"
+        }
+      ]
+    },
+    {
+      "description": "Time to a model call's first token from Claude Code's OTel `api_request`, Codex's `response.completed` facet or Antigravity's generator metadata, over calls that report it.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose call it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` its OTel record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.ttft_ms",
+      "values": [
+        {
+          "description": "p50 of time to first token over calls, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of time to first token over calls, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p95",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p99 of time to first token over calls, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p99",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Turn duration, from a turn's start to its latest end report, over the turns that started in the range and have ended.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that wrote the turn, from its stream's owner, such as `codex`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose turn it is, as the person's id, which `GET /api/v0/people` names: the person its host maps to; null when no mapping names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.turn_ms",
+      "values": [
+        {
+          "description": "p50 of turn duration over turns, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of turn duration over turns, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p95",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p99 of turn duration over turns, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p99",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Time from a turn's start to the model's first token, as Codex reports it at the turn's end, over the turns that report it; Claude Code reports none per turn, and `latency.ttft_ms` is per call.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that wrote the turn, from its stream's owner, such as `codex`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose turn it is, as the person's id, which `GET /api/v0/people` names: the person its host maps to; null when no mapping names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "latency.turn_ttft_ms",
+      "values": [
+        {
+          "description": "p50 of time to first token over turns, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of time to first token over turns, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p95",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p99 of time to first token over turns, interpolated between the nearest records.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p99",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Distinct secret values an agent tagged since it started, by the rule that matched, the most it had reached in the bucket. An agent counts afresh when it restarts, and two hosts' counts can hold the same value, so the counts don't add up.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The sanitizer rule that matched, such as `generic-api-key`.",
+          "is_required": false,
+          "name": "rule"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.agent_distinct_tagged_values",
+      "values": [
+        {
+          "description": "The most distinct values counted.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "values",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Records an agent or `scry hook` dropped before they reached the collector, so they are lost, by when the agent reported them: its state disk was full (`state_disk_full`), a spool write failed (`spool_write_failed`), a spool file didn't parse (`spool_unreadable`), a hook came for a harness with no hook stream (`no_hook_stream`), or a hook payload was over 16 MiB (`too_large`).",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Why the records were dropped, such as `state_disk_full`.",
+          "is_required": false,
+          "name": "reason"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.agent_dropped_records",
+      "values": [
+        {
+          "description": "The count of records dropped.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Captured records the collector refused for good, by when the agent reported them. The agent holds each where it keeps it, a hook or live record in its spool file and a database record behind its stream's cursor, and sends it again when it restarts, so a record refused on every start counts once per start.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.agent_held_records",
+      "values": [
+        {
+          "description": "The count of records held.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Records an agent refused because the data disk had under 1 GiB free, by when the agent reported them. The harness's exporter was told to retry, so it may send them again, and a record refused twice counts twice; one it gave up on is lost.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The records' OTLP signal: `logs`, `traces` or `metrics`.",
+          "is_required": false,
+          "name": "signal"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.agent_refusals",
+      "values": [
+        {
+          "description": "The count of records refused.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The bytes free on the disk of an agent's state folder and spool, the least its agent read in the bucket. Below 1 GiB the agent spools no telemetry request, and below 64 MiB no hook record; one it can't spool is lost.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.agent_state_disk_free_bytes",
+      "values": [
+        {
+          "description": "The least free space read.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "free_bytes",
+          "unit": "bytes"
+        }
+      ]
+    },
+    {
+      "description": "Matches an agent didn't tag because `agent.ignored_secrets` names their value as not secret, by the rule that matched and by when the agent reported them.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The sanitizer rule that matched, such as `generic-api-key`.",
+          "is_required": false,
+          "name": "rule"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.agent_suppressed_values",
+      "values": [
+        {
+          "description": "The count of values suppressed.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "values",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Secret values an agent tagged, one per match, by the rule that matched and by when the agent reported them. A rule with far more tags than distinct values (`pipeline.agent_distinct_tagged_values`) tags one value again and again. One that isn't secret can go in `agent.ignored_secrets`. A secret in a process's resource, such as its command line or `OTEL_RESOURCE_ATTRIBUTES`, counts on every export: remove it there, don't ignore it.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The sanitizer rule that matched, such as `generic-api-key`.",
+          "is_required": false,
+          "name": "rule"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.agent_tagged_values",
+      "values": [
+        {
+          "description": "The count of values tagged.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "values",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Model calls a harness's transcript or rollout recorded that none of its OTel records reached, by when the call started, so they lack their duration, reported cost and account: the harness's telemetry was off, or its records were lost on the way, such as while scry's agent was down. A Codex call counts only when its session has no Codex OTel record of its model, since no OTel record names its call: a partial loss inside a session that still has records of that model isn't counted.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The harness version the records state, such as `2.1.318`; null where they state none.",
+          "is_required": false,
+          "name": "harness_version"
+        }
+      ],
+      "id": "pipeline.calls_without_otel_facet",
+      "values": [
+        {
+          "description": "The count of calls with no OTel facet.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "calls",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The share of its memory cap ClickHouse used, the most the server read in the bucket: the larger of the memory it tracks and its resident memory, over `max_server_memory_usage`. Near 1, ClickHouse refuses inserts and queries.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.clickhouse_memory_share",
+      "values": [
+        {
+          "description": "The largest share of the cap used.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "share",
+          "unit": "ratio"
+        }
+      ]
+    },
+    {
+      "description": "ClickHouse's active data parts in scry's database and the merges running there, the most the server read in the bucket. Data parts that pile up faster than merges join them slow reads, and ClickHouse refuses inserts past its limit.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.clickhouse_parts",
+      "values": [
+        {
+          "description": "The most active data parts.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "parts",
+          "unit": "count"
+        },
+        {
+          "description": "The most merges running.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "merges",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The most of its patch-part cap that any one table of scry's database used, the most the server read in the bucket: the table's patch parts' uncompressed bytes over `max_uncompressed_bytes_in_patches`. At 1, ClickHouse refuses the lightweight deletes that store each session's steps and call lines anew.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.clickhouse_patch_share",
+      "values": [
+        {
+          "description": "The largest share of the cap used.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "share",
+          "unit": "ratio"
+        }
+      ]
+    },
+    {
+      "description": "Records the collector's exporters failed to send to ClickHouse, by signal, by when the collector reported them.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The records' signal: `logs`, `metrics` or `spans`.",
+          "is_required": false,
+          "name": "signal"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.collector_export_failures",
+      "values": [
+        {
+          "description": "The count of records that failed to export.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The batches waiting in the collector's export queue to ClickHouse, the most it reported in the bucket. Each signal's queue holds 1,000; a full one blocks the collector, which then refuses records.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The signal whose queue it is: `logs`, `traces` or `metrics`.",
+          "is_required": false,
+          "name": "data_type"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.collector_queue_size",
+      "values": [
+        {
+          "description": "The most batches waiting.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "batches",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Claude Code compactions with no OTel record of their summary call since the session's previous compaction, by when the compaction ended: OTel was off or its records were lost, so the calls' tokens and cost are missing. A lower bound, since one compaction can make several calls, and a compaction counts until its call's OTel record lands.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The harness version the records state, such as `2.1.318`; null where they state none.",
+          "is_required": false,
+          "name": "harness_version"
+        }
+      ],
+      "id": "pipeline.compactions_without_otel_call",
+      "values": [
+        {
+          "description": "The count of compactions with no OTel call.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "compactions",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The bytes free on the data disk, which holds the collector's queue and ClickHouse's data, the least an agent read in the bucket. Below 1 GiB the agent stops forwarding records and refuses the ones harnesses send it.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.data_disk_free_bytes",
+      "values": [
+        {
+          "description": "The least free space read.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "free_bytes",
+          "unit": "bytes"
+        }
+      ]
+    },
+    {
+      "description": "How long records took to reach raw: each row's insert time less its record's time, a span's end or any other record's own time. A record an agent reads from a file, hook or database has the time it was read; an OTLP record has the harness's. The server reads the rows inserted every 30 s and reports their median and 95th percentile; a bucket holds the most of any report, and the records behind them.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The stream the records came on.",
+          "is_required": false,
+          "name": "stream"
+        },
+        {
+          "class": "meta",
+          "description": "The raw table the records went to, such as `raw_otel_logs`.",
+          "is_required": false,
+          "name": "table"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.ingest_lag",
+      "values": [
+        {
+          "description": "The most median lag of a report.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p50_ms",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "The most 95th percentile lag of a report.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "p95_ms",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "The count of records the reports read.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The passes of a scan's or link cursor's loop, a linker's settle loop or the replay runner that failed in a row, the most the server reported in the bucket. The server reports only the loops whose latest pass failed. A failing loop's work waits.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The loop: a cursor's consumer, version, table and pass, such as `claude-code.otel v3 raw_otel_logs live` (a harness's scan has no version, as `claude-code/scan raw_otel_logs live`), a linker's settle loop, such as `codex.tier v1 settle`, or `replay`.",
+          "is_required": false,
+          "name": "loop"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.loop_failures",
+      "values": [
+        {
+          "description": "The most failed passes in a row.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "passes",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Records that don't parse, or whose kind can't be read, by their own time, to the hour: raw keeps them, and no page shows them.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The stream the records came on, such as `claude-code.transcript`.",
+          "is_required": false,
+          "name": "stream"
+        },
+        {
+          "class": "meta",
+          "description": "The harness version the records state, such as `2.1.318`; null where they state none.",
+          "is_required": false,
+          "name": "harness_version"
+        },
+        {
+          "class": "meta",
+          "description": "The records' kind in their stream's inventory, such as `assistant`; null where it couldn't be read, as for an oversized placeholder.",
+          "is_required": false,
+          "name": "record_kind"
+        }
+      ],
+      "id": "pipeline.malformed",
+      "values": [
+        {
+          "description": "The count of malformed records.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Claude Code requests less bodies, at least 0. Body starts and request completions can fall in different batches or time buckets even when every body was logged.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "pipeline.missing_request_bodies",
+      "values": [
+        {
+          "description": "The count of requests less the count of bodies, at least 0.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "missing",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Forked sessions whose original session scry never captured, by when the fork started: a known gap, since a fork's copied lines stand in for the original's and are kept only as the fork's session, not an error.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "pipeline.orphan_forks",
+      "values": [
+        {
+          "description": "The count of forked sessions with no original.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "sessions",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The CPU a part of scry used, in cores, the mean of the server's readings in the bucket: each is the cores the part used over the 30 s since the reading before, so 0.25 is a quarter of one core.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The part of scry: `scry` (the agent and the server, one process), `collector`, `clickhouse` or `postgres`.",
+          "is_required": false,
+          "name": "part"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.part_cpu",
+      "values": [
+        {
+          "description": "The mean cores used; 1 is one core.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "cores",
+          "unit": "ratio"
+        }
+      ]
+    },
+    {
+      "description": "The memory a part of scry used, the most the server read in the bucket, and its container's limit: scry's resident set, or a container's memory less its inactive file cache, as `docker stats` counts it.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The part of scry: `scry` (the agent and the server, one process), `collector`, `clickhouse` or `postgres`.",
+          "is_required": false,
+          "name": "part"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.part_memory",
+      "values": [
+        {
+          "description": "The most memory used.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "bytes",
+          "unit": "bytes"
+        },
+        {
+          "description": "The most memory limit read; null for scry, or for a container without a limit.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "limit_bytes",
+          "unit": "bytes"
+        }
+      ]
+    },
+    {
+      "description": "The server's reports, one every 30 s, that couldn't read a part of scry's CPU and memory, by why: its container has no cgroup v2 folder (`no_cgroup`), one of its files failed to read or parse (`unreadable`), or `scry up` found no container of it (`not_running`).",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The part of scry: `scry` (the agent and the server, one process), `collector`, `clickhouse` or `postgres`.",
+          "is_required": false,
+          "name": "part"
+        },
+        {
+          "class": "meta",
+          "description": "Why the part went unread, such as `no_cgroup`.",
+          "is_required": false,
+          "name": "reason"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.part_unread",
+      "values": [
+        {
+          "description": "The count of reports that couldn't read the part.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "reports",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The connections the server's Postgres pool held open and the most it opens, the most the server read in the bucket. A pool at its maximum makes a loop wait for another's connection.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.postgres_pool",
+      "values": [
+        {
+          "description": "The most connections open.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "connections",
+          "unit": "count"
+        },
+        {
+          "description": "The pool's most connections.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "max",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The sessions of turns whose transcript lines the link loop read again by their blocks alone, after the lines their read-time window returned didn't hold every line of their range, by reason and by when the turn's first line was written: `not_contiguous` when a byte of the file was missing, as a clock set back mid-file leaves, or a message's own record wasn't kept and the lines failed the byte check too, `length_unknown` when a line's record didn't tell its length (an oversized line, or one that isn't UTF-8), and `record_mismatch` when the record kept at a message's offset wasn't its own, as another host's line at the same path leaves. Each costs a read, never a line.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Why the window's lines didn't stand: `not_contiguous`, `length_unknown` or `record_mismatch`.",
+          "is_required": false,
+          "name": "reason"
+        }
+      ],
+      "id": "pipeline.raw_line_read_fallbacks",
+      "values": [
+        {
+          "description": "The count of reads taken again without the window.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "reads",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Every record scry received, once each, by what normalizing did with it: mapped, duplicate (every row it wrote was stored already), skipped by a named rule, unmapped (well-formed, and no rule covers it), malformed, or oversized, by its own time, to the hour. Its samples are counted rows, each one kind's records of one session, or of one raw block when they name none, in one hour, per outcome, not records.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The stream the records came on, such as `claude-code.transcript`.",
+          "is_required": false,
+          "name": "stream"
+        },
+        {
+          "class": "meta",
+          "description": "The harness version the records state, such as `2.1.318`; null where they state none.",
+          "is_required": false,
+          "name": "harness_version"
+        },
+        {
+          "class": "meta",
+          "description": "The records' kind in their stream's inventory, such as `assistant`; null where it couldn't be read, as for an oversized placeholder.",
+          "is_required": false,
+          "name": "record_kind"
+        },
+        {
+          "class": "meta",
+          "description": "What normalizing did with the records: `mapped`, `duplicate`, `skipped`, `unmapped`, `malformed` or `oversized`.",
+          "is_required": false,
+          "name": "outcome"
+        },
+        {
+          "class": "meta",
+          "description": "The rule that skipped the records, such as `fork_copy`; null for any other outcome.",
+          "is_required": false,
+          "name": "skip_rule"
+        }
+      ],
+      "id": "pipeline.record_outcomes",
+      "values": [
+        {
+          "description": "The count of records.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Prompts a harness sent with their text redacted, because its setting for prompts is off (Claude Code's `OTEL_LOG_USER_PROMPTS`, Codex's `log_user_prompt`), out of every prompt it sent, by their own time, to the hour.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "pipeline.redacted_prompts",
+      "values": [
+        {
+          "description": "The count of prompts with their text redacted.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Tool results a harness sent without the tool's details, because its setting for them is off (Claude Code's `OTEL_LOG_TOOL_DETAILS`), out of every tool result it sent, by their own time, to the hour.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "pipeline.redacted_tool_details",
+      "values": [
+        {
+          "description": "The count of tool results without the tool's details.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Claude Code requests from sessions with no body records in the query range, the hour before the session's latest request or near a request start inferred from its reported duration. An older batch that could span the cutoff prevents a warning. Counts without a session share one group.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "pipeline.requests_without_body_logging",
+      "values": [
+        {
+          "description": "Requests in sessions with no body logging observed.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "requests",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The bytes a store of scry's takes on disk, the most the server read in the bucket: ClickHouse's active data parts in scry's database by layer, and Postgres's database.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The store: `clickhouse` or `postgres`.",
+          "is_required": false,
+          "name": "store"
+        },
+        {
+          "class": "meta",
+          "description": "ClickHouse's layer: `raw` (`raw_*` tables), `core` (`core_*` but content), `content` (`core_content_*`) or `other`; null for Postgres.",
+          "is_required": false,
+          "name": "layer"
+        },
+        {
+          "class": "meta",
+          "description": "The scry host whose agent, collector or server reported the point; null where none was named.",
+          "is_required": false,
+          "name": "host"
+        }
+      ],
+      "id": "pipeline.store_disk",
+      "values": [
+        {
+          "description": "The most bytes on disk.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "bytes",
+          "unit": "bytes"
+        }
+      ]
+    },
+    {
+      "description": "Rows that should be the child of a link to a parent row and have no current link of that kind, by link kind and by when the row happened: a failed Claude Code attempt no call names, a Codex span or tier facet, a Codex inner command or wait with no tool call, a wait's end with no wait, a compaction's summary call, or a session with no root. Some have no parent to link to, such as an abandoned request's attempt or a flagged Codex span, and rows still waiting for their unit to settle count until the linker links them.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The link kind the row lacks, such as `attempt_of`.",
+          "is_required": false,
+          "name": "kind"
+        }
+      ],
+      "id": "pipeline.unlinked_rows",
+      "values": [
+        {
+          "description": "The count of rows with no current link.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "rows",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Well-formed records no normalizer maps and no rule skips, by their own time, to the hour: raw keeps them, and the fields their kind's columns don't read are kept as extra fields.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that sent the records, from their stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The stream the records came on, such as `claude-code.transcript`.",
+          "is_required": false,
+          "name": "stream"
+        },
+        {
+          "class": "meta",
+          "description": "The harness version the records state, such as `2.1.318`; null where they state none.",
+          "is_required": false,
+          "name": "harness_version"
+        },
+        {
+          "class": "meta",
+          "description": "The records' kind in their stream's inventory, such as `assistant`; null where it couldn't be read, as for an oversized placeholder.",
+          "is_required": false,
+          "name": "record_kind"
+        }
+      ],
+      "id": "pipeline.unmapped",
+      "values": [
+        {
+          "description": "The count of unmapped records.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "records",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Model calls of Claude Code's transcripts whose request Claude Code didn't record, by reason and by when the call started: `no_record` when the call names no request record, as from versions before Claude Code wrote them; `fork` when its session doesn't hold the record it names and is a fork, which Claude Code refuses to write; and `unexplained` when any other session doesn't, which no known cause explains. `fork` and `unexplained` split the request read's `not_written`.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Why Claude Code didn't record the request: `no_record`, `fork` or `unexplained`.",
+          "is_required": false,
+          "name": "reason"
+        },
+        {
+          "class": "meta",
+          "description": "The harness version the records state, such as `2.1.318`; null where they state none.",
+          "is_required": false,
+          "name": "harness_version"
+        }
+      ],
+      "id": "pipeline.unrecorded_requests",
+      "values": [
+        {
+          "description": "The count of calls whose request Claude Code didn't record.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "calls",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The messages Claude Code's request records name by hash (`tail`) that no stored blob or run of transcript lines resolves, by reason and by when the request happened: `pending` while a turn of the session before the request waits for its run hashes, `over_bound` when a line before it passed the run hashes' read bound, and `not_found` otherwise, which a change to Claude Code's hash makes nonzero.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Why no stored row resolves the message: `pending`, `over_bound` or `not_found`.",
+          "is_required": false,
+          "name": "reason"
+        }
+      ],
+      "id": "pipeline.unresolved_tail_hashes",
+      "values": [
+        {
+          "description": "The count of tail hashes no stored row resolves.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "hashes",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The money Claude Code's extra-usage counter shows spent past the plan's windows in the current billing period, at its latest reading in the bucket, in nano-dollars.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness whose login the quota belongs to, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "identity",
+          "description": "The login's account: the sample's own, else, for a Codex rollout sample, its session's OTel call's around it; null when unknown. Quota never sums across accounts.",
+          "is_required": true,
+          "name": "account"
+        },
+        {
+          "class": "identity",
+          "description": "The account's email, from its latest OTel call in the range; null when none names one.",
+          "is_required": false,
+          "name": "email"
+        },
+        {
+          "class": "meta",
+          "description": "Whose quota it is, as the person's id, which `GET /api/v0/people` names: unless the account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "How the money bills: always `overflow`, money past a plan's limit.",
+          "is_required": true,
+          "name": "billing_kind"
+        }
+      ],
+      "id": "quota.extra_usage_spent",
+      "values": [
+        {
+          "description": "The counter at the latest reading.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "spent",
+          "unit": "nano_usd"
+        }
+      ]
+    },
+    {
+      "description": "When a quota window resets, at its latest reading in the bucket; null while the window isn't open.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness whose login the quota belongs to, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "identity",
+          "description": "The login's account: the sample's own, else, for a Codex rollout sample, its session's OTel call's around it; null when unknown. Quota never sums across accounts.",
+          "is_required": true,
+          "name": "account"
+        },
+        {
+          "class": "identity",
+          "description": "The account's email, from its latest OTel call in the range; null when none names one.",
+          "is_required": false,
+          "name": "email"
+        },
+        {
+          "class": "meta",
+          "description": "Whose quota it is, as the person's id, which `GET /api/v0/people` names: unless the account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "The quota window, named by what it covers (`five_hour`, `seven_day`, a name the server adds, or Codex's length in minutes, `minutes_4320`).",
+          "is_required": true,
+          "name": "window"
+        }
+      ],
+      "id": "quota.resets_at",
+      "values": [
+        {
+          "description": "The reset at the latest reading.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "resets_at",
+          "unit": "unix_seconds"
+        }
+      ]
+    },
+    {
+      "description": "Hours from a quota window's latest reading in the bucket until it reaches 100% at the rate over its readings of the same period in the 5 hours before; 0 once used up, null when that rate isn't positive.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness whose login the quota belongs to, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "identity",
+          "description": "The login's account: the sample's own, else, for a Codex rollout sample, its session's OTel call's around it; null when unknown. Quota never sums across accounts.",
+          "is_required": true,
+          "name": "account"
+        },
+        {
+          "class": "identity",
+          "description": "The account's email, from its latest OTel call in the range; null when none names one.",
+          "is_required": false,
+          "name": "email"
+        },
+        {
+          "class": "meta",
+          "description": "Whose quota it is, as the person's id, which `GET /api/v0/people` names: unless the account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "The quota window, named by what it covers (`five_hour`, `seven_day`, a name the server adds, or Codex's length in minutes, `minutes_4320`).",
+          "is_required": true,
+          "name": "window"
+        }
+      ],
+      "id": "quota.runway_hours",
+      "values": [
+        {
+          "description": "The runway at the latest reading.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "runway_hours",
+          "unit": "hours"
+        }
+      ]
+    },
+    {
+      "description": "Seconds from a quota window's reset until it runs out at the current rate, at its latest reading in the bucket: its runway less the time to its reset, negative when it runs out first; null without a runway or a reset.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness whose login the quota belongs to, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "identity",
+          "description": "The login's account: the sample's own, else, for a Codex rollout sample, its session's OTel call's around it; null when unknown. Quota never sums across accounts.",
+          "is_required": true,
+          "name": "account"
+        },
+        {
+          "class": "identity",
+          "description": "The account's email, from its latest OTel call in the range; null when none names one.",
+          "is_required": false,
+          "name": "email"
+        },
+        {
+          "class": "meta",
+          "description": "Whose quota it is, as the person's id, which `GET /api/v0/people` names: unless the account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "The quota window, named by what it covers (`five_hour`, `seven_day`, a name the server adds, or Codex's length in minutes, `minutes_4320`).",
+          "is_required": true,
+          "name": "window"
+        }
+      ],
+      "id": "quota.runway_margin_seconds",
+      "values": [
+        {
+          "description": "The margin at the latest reading.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "margin_seconds",
+          "unit": "seconds"
+        }
+      ]
+    },
+    {
+      "description": "The share of a quota window used, at its latest reading in the bucket.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness whose login the quota belongs to, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "identity",
+          "description": "The login's account: the sample's own, else, for a Codex rollout sample, its session's OTel call's around it; null when unknown. Quota never sums across accounts.",
+          "is_required": true,
+          "name": "account"
+        },
+        {
+          "class": "identity",
+          "description": "The account's email, from its latest OTel call in the range; null when none names one.",
+          "is_required": false,
+          "name": "email"
+        },
+        {
+          "class": "meta",
+          "description": "Whose quota it is, as the person's id, which `GET /api/v0/people` names: unless the account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "The quota window, named by what it covers (`five_hour`, `seven_day`, a name the server adds, or Codex's length in minutes, `minutes_4320`).",
+          "is_required": true,
+          "name": "window"
+        }
+      ],
+      "id": "quota.used_percent",
+      "values": [
+        {
+          "description": "The used share at the latest reading.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "used_percent",
+          "unit": "percent"
+        }
+      ]
+    },
+    {
+      "description": "Model tokens per token bucket, counting each Claude Code iteration at its own model.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The token bucket, one of `input_uncached`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output`, `cache_write_unspecified`.",
+          "is_required": false,
+          "name": "kind"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "meta",
+          "description": "Whether the call cost money: `included` (plan usage, its cost an API-price estimate), `overflow` (past a plan's limit), `metered` (billed per token) or `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": false,
+          "name": "billing_kind"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "scry.tokens",
+      "values": [
+        {
+          "description": "The sum of the tokens over the call lines.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "tokens",
+          "unit": "tokens"
+        }
+      ]
+    },
+    {
+      "description": "Estimated cost of the model calls the harness attributes to a skill, MCP tool, subagent or plugin, per billing kind. Claude Code attributes them; Codex doesn't.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Billing kind: `included`, `overflow`, `metered`, `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": true,
+          "name": "billing_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The model that served the tokens.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The skill the call came from.",
+          "is_required": false,
+          "name": "skill"
+        },
+        {
+          "class": "meta",
+          "description": "The MCP server whose tool the call came from.",
+          "is_required": false,
+          "name": "mcp_server"
+        },
+        {
+          "class": "meta",
+          "description": "The MCP tool the call came from.",
+          "is_required": false,
+          "name": "mcp_tool"
+        },
+        {
+          "class": "meta",
+          "description": "The subagent type the call ran in (Claude Code's `agent.name`).",
+          "is_required": false,
+          "name": "subagent_type"
+        },
+        {
+          "class": "meta",
+          "description": "The plugin the call came from.",
+          "is_required": false,
+          "name": "plugin"
+        },
+        {
+          "class": "meta",
+          "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.attributed_cost",
+      "values": [
+        {
+          "description": "The sum of the lines' estimated cost; a line with no price in force adds nothing.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "cost_estimated",
+          "unit": "nano_usd"
+        },
+        {
+          "description": "The count of distinct model calls.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "llm_call_count",
+          "unit": "count"
+        },
+        {
+          "description": "Attributed usage lines with prices, including zero; multi-iteration calls can add multiple lines.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "priced_line_count",
+          "unit": "count"
+        },
+        {
+          "description": "Attributed usage lines without prices, excluded from cost_estimated; a positive count marks a partial priced subtotal.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "unpriced_line_count",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Tool calls, with their failures, permission denials, durations, run times and result sizes.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Harness-native tool name.",
+          "is_required": false,
+          "name": "tool"
+        },
+        {
+          "class": "meta",
+          "description": "Tool kind: `builtin`, `mcp`, `skill`, `subagent`.",
+          "is_required": false,
+          "name": "kind"
+        },
+        {
+          "class": "meta",
+          "description": "Declared tool category; null if undeclared.",
+          "is_required": false,
+          "name": "category"
+        },
+        {
+          "class": "meta",
+          "description": "MCP server, else null.",
+          "is_required": false,
+          "name": "mcp_server"
+        },
+        {
+          "class": "meta",
+          "description": "Activated Claude Code `Skill` input `skill`, trimmed with one leading `/` and `anthropic-skills:` removed (`pdf`, `plugin:skill`); null otherwise.",
+          "is_required": false,
+          "name": "skill"
+        },
+        {
+          "class": "meta",
+          "description": "Run type: Claude Code result `agentType`, else requested `subagent_type` (Claude Code) or `agent_type` (Codex); null when neither is known (unnamed default or unparsable input).",
+          "is_required": false,
+          "name": "subagent_type"
+        },
+        {
+          "class": "meta",
+          "description": "How the call ended, one of `ok`, `error`, `cancelled`, `denied`, `unknown`; `denied` means a permission check refused it, so it never ran.",
+          "is_required": false,
+          "name": "status"
+        },
+        {
+          "class": "meta",
+          "description": "Claude Code failure class from `tool_result` (`ShellError`, `Error:ENOENT`); null otherwise.",
+          "is_required": false,
+          "name": "error_type"
+        },
+        {
+          "class": "meta",
+          "description": "Reported exit code, else null.",
+          "is_required": false,
+          "name": "exit_code"
+        },
+        {
+          "class": "meta",
+          "description": "Latest native decision: Claude Code `tool_decision` (`accept`, `reject`); Codex declined inner command or configuration-approved call (`approved`, `denied`, `abort`); null otherwise.",
+          "is_required": false,
+          "name": "permission_decision"
+        },
+        {
+          "class": "meta",
+          "description": "Native decision source (`config`, `user_temporary`); null without a decision.",
+          "is_required": false,
+          "name": "decision_source"
+        },
+        {
+          "class": "meta",
+          "description": "Claude Code `claude_code.tool` command class (`vcs`, `file_search`); null otherwise.",
+          "is_required": false,
+          "name": "bash_command_class"
+        },
+        {
+          "class": "meta",
+          "description": "Shell call's lead program: its first stage's that isn't plumbing (`cd`, `tail`, `jq`), else its last known stage's; `unparsed` when no stage names one; null for other calls. One per call, so a shell tool's programs sum to its calls.",
+          "is_required": false,
+          "name": "lead_program"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.calls",
+      "values": [
+        {
+          "description": "The count of calls.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "call_count",
+          "unit": "count"
+        },
+        {
+          "description": "The count of calls with status `error`.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "failure_count",
+          "unit": "count"
+        },
+        {
+          "description": "Calls with status `error` over the calls that ran with a known outcome (`ok`, `error`, `cancelled`).",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "failure_rate",
+          "unit": "ratio"
+        },
+        {
+          "description": "The count of calls a permission check refused (status `denied`).",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "denied_count",
+          "unit": "count"
+        },
+        {
+          "description": "p50 of tool-call duration, including any wait for a permission decision, over the records with a known end.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of tool-call duration, including any wait for a permission decision, over the records with a known end.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p95",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p99 of tool-call duration, including any wait for a permission decision, over the records with a known end.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p99",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p50 of the tool's own run time, without permission waits or hooks (Claude Code's and Codex's OTel `duration_ms`, a Codex item's `duration`), over the calls that report one.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "execution_ms_p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of the tool's own run time, without permission waits or hooks (Claude Code's and Codex's OTel `duration_ms`, a Codex item's `duration`), over the calls that report one.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "execution_ms_p95",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p99 of the tool's own run time, without permission waits or hooks (Claude Code's and Codex's OTel `duration_ms`, a Codex item's `duration`), over the calls that report one.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "execution_ms_p99",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of the result's size in bytes, over the calls whose size is known: from the end, else from a Codex inner command's item.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "result_bytes_p95",
+          "unit": "count"
+        },
+        {
+          "description": "p50 of the time a Claude Code call's permission check took, by a rule, a hook or the person, over the calls whose `claude_code.tool.blocked_on_user` span arrived.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "permission_check_ms_p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of the time a Claude Code call's permission check took, by a rule, a hook or the person, over the calls whose `claude_code.tool.blocked_on_user` span arrived.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "permission_check_ms_p95",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Result-context tokens from the growth of each reading model call's prompt.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Harness-native tool name.",
+          "is_required": false,
+          "name": "tool"
+        },
+        {
+          "class": "meta",
+          "description": "Tool kind: `builtin`, `mcp`, `skill`, `subagent`.",
+          "is_required": false,
+          "name": "kind"
+        },
+        {
+          "class": "meta",
+          "description": "Declared tool category; null if undeclared.",
+          "is_required": false,
+          "name": "category"
+        },
+        {
+          "class": "meta",
+          "description": "MCP server, else null.",
+          "is_required": false,
+          "name": "mcp_server"
+        },
+        {
+          "class": "meta",
+          "description": "Activated Claude Code `Skill` input `skill`, trimmed with one leading `/` and `anthropic-skills:` removed (`pdf`, `plugin:skill`); null otherwise.",
+          "is_required": false,
+          "name": "skill"
+        },
+        {
+          "class": "meta",
+          "description": "Run type: Claude Code result `agentType`, else requested `subagent_type` (Claude Code) or `agent_type` (Codex); null when neither is known (unnamed default or unparsable input).",
+          "is_required": false,
+          "name": "subagent_type"
+        },
+        {
+          "class": "meta",
+          "description": "How the call ended, one of `ok`, `error`, `cancelled`, `denied`, `unknown`; `denied` means a permission check refused it, so it never ran.",
+          "is_required": false,
+          "name": "status"
+        },
+        {
+          "class": "meta",
+          "description": "Claude Code failure class from `tool_result` (`ShellError`, `Error:ENOENT`); null otherwise.",
+          "is_required": false,
+          "name": "error_type"
+        },
+        {
+          "class": "meta",
+          "description": "Reported exit code, else null.",
+          "is_required": false,
+          "name": "exit_code"
+        },
+        {
+          "class": "meta",
+          "description": "Latest native decision: Claude Code `tool_decision` (`accept`, `reject`); Codex declined inner command or configuration-approved call (`approved`, `denied`, `abort`); null otherwise.",
+          "is_required": false,
+          "name": "permission_decision"
+        },
+        {
+          "class": "meta",
+          "description": "Native decision source (`config`, `user_temporary`); null without a decision.",
+          "is_required": false,
+          "name": "decision_source"
+        },
+        {
+          "class": "meta",
+          "description": "Claude Code `claude_code.tool` command class (`vcs`, `file_search`); null otherwise.",
+          "is_required": false,
+          "name": "bash_command_class"
+        },
+        {
+          "class": "meta",
+          "description": "Shell call's lead program: its first stage's that isn't plumbing (`cd`, `tail`, `jq`), else its last known stage's; `unparsed` when no stage names one; null for other calls. One per call, so a shell tool's programs sum to its calls.",
+          "is_required": false,
+          "name": "lead_program"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.context",
+      "values": [
+        {
+          "description": "Result tokens added to the next model prompt; unmeasured calls add zero.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "context_tokens",
+          "unit": "tokens"
+        },
+        {
+          "description": "Calls with result size whose next model matches the prior model and has a prompt at least as large as the prior prompt plus output.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "measured_call_count",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Estimated result-context cost at each reading model's rate: new context on the first read, carried context on later reads, until context shrinks. Excludes argument-output tokens.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Billing kind: `included`, `overflow`, `metered`, `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": true,
+          "name": "billing_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Harness-native tool name.",
+          "is_required": false,
+          "name": "tool"
+        },
+        {
+          "class": "meta",
+          "description": "Tool kind: `builtin`, `mcp`, `skill`, `subagent`.",
+          "is_required": false,
+          "name": "kind"
+        },
+        {
+          "class": "meta",
+          "description": "Declared tool category; null if undeclared.",
+          "is_required": false,
+          "name": "category"
+        },
+        {
+          "class": "meta",
+          "description": "MCP server, else null.",
+          "is_required": false,
+          "name": "mcp_server"
+        },
+        {
+          "class": "meta",
+          "description": "Activated Claude Code `Skill` input `skill`, trimmed with one leading `/` and `anthropic-skills:` removed (`pdf`, `plugin:skill`); null otherwise.",
+          "is_required": false,
+          "name": "skill"
+        },
+        {
+          "class": "meta",
+          "description": "Run type: Claude Code result `agentType`, else requested `subagent_type` (Claude Code) or `agent_type` (Codex); null when neither is known (unnamed default or unparsable input).",
+          "is_required": false,
+          "name": "subagent_type"
+        },
+        {
+          "class": "meta",
+          "description": "How the call ended, one of `ok`, `error`, `cancelled`, `denied`, `unknown`; `denied` means a permission check refused it, so it never ran.",
+          "is_required": false,
+          "name": "status"
+        },
+        {
+          "class": "meta",
+          "description": "Claude Code failure class from `tool_result` (`ShellError`, `Error:ENOENT`); null otherwise.",
+          "is_required": false,
+          "name": "error_type"
+        },
+        {
+          "class": "meta",
+          "description": "Reported exit code, else null.",
+          "is_required": false,
+          "name": "exit_code"
+        },
+        {
+          "class": "meta",
+          "description": "Latest native decision: Claude Code `tool_decision` (`accept`, `reject`); Codex declined inner command or configuration-approved call (`approved`, `denied`, `abort`); null otherwise.",
+          "is_required": false,
+          "name": "permission_decision"
+        },
+        {
+          "class": "meta",
+          "description": "Native decision source (`config`, `user_temporary`); null without a decision.",
+          "is_required": false,
+          "name": "decision_source"
+        },
+        {
+          "class": "meta",
+          "description": "Claude Code `claude_code.tool` command class (`vcs`, `file_search`); null otherwise.",
+          "is_required": false,
+          "name": "bash_command_class"
+        },
+        {
+          "class": "meta",
+          "description": "Shell call's lead program: its first stage's that isn't plumbing (`cd`, `tail`, `jq`), else its last known stage's; `unparsed` when no stage names one; null for other calls. One per call, so a shell tool's programs sum to its calls.",
+          "is_required": false,
+          "name": "lead_program"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.context_cost",
+      "values": [
+        {
+          "description": "Priced result-context subtotal; unpriced calls add zero.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "cost_estimated",
+          "unit": "nano_usd"
+        },
+        {
+          "description": "Calls whose result was read without a price in this billing kind.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "unpriced_call_count",
+          "unit": "count"
+        },
+        {
+          "description": "Distinct calls with measured results per billing kind; empty stored costs use unknown billing.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "measured_call_count",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Hook events fired, with how many hook commands each ran, how they ended and how long they took. Claude Code reports them; Codex doesn't.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The hook event, as the harness names it (`PostToolUse`).",
+          "is_required": false,
+          "name": "event"
+        },
+        {
+          "class": "meta",
+          "description": "What the event's matchers were checked against: the tool of a tool event (`Bash`), the agent type of `SubagentStart`, the source of `SessionStart`; null for an event without one.",
+          "is_required": false,
+          "name": "match_query"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.hook_events",
+      "values": [
+        {
+          "description": "The count of events fired.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "event_count",
+          "unit": "count"
+        },
+        {
+          "description": "The hook commands the events ran.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "hook_count",
+          "unit": "count"
+        },
+        {
+          "description": "The hook commands that blocked the action.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "blocking_count",
+          "unit": "count"
+        },
+        {
+          "description": "The hook commands that failed without blocking.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "non_blocking_error_count",
+          "unit": "count"
+        },
+        {
+          "description": "The hook commands cancelled, by a timeout or an abort.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "cancelled_count",
+          "unit": "count"
+        },
+        {
+          "description": "p50 of the time the event's hooks took together, from the first start to the last finish.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of the time the event's hooks took together, from the first start to the last finish.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p95",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Runs of hook commands, with their failures and run times.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The hook event, as the harness names it (`PreToolUse`).",
+          "is_required": false,
+          "name": "event"
+        },
+        {
+          "class": "identity",
+          "description": "The command the hook ran, when the record names it.",
+          "is_required": false,
+          "name": "command"
+        },
+        {
+          "class": "meta",
+          "description": "How the call ended, one of `ok`, `error`, `cancelled`, `denied`, `unknown`; `denied` means a permission check refused it, so it never ran.",
+          "is_required": false,
+          "name": "status"
+        },
+        {
+          "class": "meta",
+          "description": "Reported exit code, else null.",
+          "is_required": false,
+          "name": "exit_code"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.hook_runs",
+      "values": [
+        {
+          "description": "The count of runs.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "run_count",
+          "unit": "count"
+        },
+        {
+          "description": "The count of runs with status `error`.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "failure_count",
+          "unit": "count"
+        },
+        {
+          "description": "Runs with status `error` over the runs with a known outcome.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "failure_rate",
+          "unit": "ratio"
+        },
+        {
+          "description": "p50 of the hook's run time, over the records with a known end.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of the hook's run time, over the records with a known end.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p95",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Shared measured result-context tokens per parsed program, deduplicated by enclosing call at its own time. Program groups overlap; parsed structure proves neither execution nor exclusive output attribution.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Harness-native tool name.",
+          "is_required": false,
+          "name": "tool"
+        },
+        {
+          "class": "meta",
+          "description": "Program file name without wrappers (`sudo`, `env`, `timeout`); null if unparsed or not a plain name.",
+          "is_required": false,
+          "name": "program"
+        },
+        {
+          "class": "meta",
+          "description": "Word after a program on the declared subcommand list (`git status`, `cargo test`).",
+          "is_required": false,
+          "name": "subcommand"
+        },
+        {
+          "class": "meta",
+          "description": "How the command parsed, one of `clean`, `recovered`, `fatal`, `panicked`.",
+          "is_required": false,
+          "name": "parse_status"
+        },
+        {
+          "class": "meta",
+          "description": "How the call ended, one of `ok`, `error`, `cancelled`, `denied`, `unknown`; `denied` means a permission check refused it, so it never ran.",
+          "is_required": false,
+          "name": "status"
+        },
+        {
+          "class": "meta",
+          "description": "Reported exit code, else null.",
+          "is_required": false,
+          "name": "exit_code"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.shell_context",
+      "values": [
+        {
+          "description": "Distinct enclosing calls' measured result tokens; unmeasured add zero. Overlapping program groups must not be summed.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "context_tokens",
+          "unit": "tokens"
+        },
+        {
+          "description": "Distinct enclosing calls with measured results; zero means no measure, not a measured zero-token result.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "measured_call_count",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Shared result-context cost per parsed program and reader billing kind, deduplicated by enclosing call at its own time, later readers included. Program groups overlap; do not sum groups. Excludes argument-output cost and inherited Codex parent-cell context.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Billing kind: `included`, `overflow`, `metered`, `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": true,
+          "name": "billing_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Harness-native tool name.",
+          "is_required": false,
+          "name": "tool"
+        },
+        {
+          "class": "meta",
+          "description": "Program file name without wrappers (`sudo`, `env`, `timeout`); null if unparsed or not a plain name.",
+          "is_required": false,
+          "name": "program"
+        },
+        {
+          "class": "meta",
+          "description": "Word after a program on the declared subcommand list (`git status`, `cargo test`).",
+          "is_required": false,
+          "name": "subcommand"
+        },
+        {
+          "class": "meta",
+          "description": "How the command parsed, one of `clean`, `recovered`, `fatal`, `panicked`.",
+          "is_required": false,
+          "name": "parse_status"
+        },
+        {
+          "class": "meta",
+          "description": "How the call ended, one of `ok`, `error`, `cancelled`, `denied`, `unknown`; `denied` means a permission check refused it, so it never ran.",
+          "is_required": false,
+          "name": "status"
+        },
+        {
+          "class": "meta",
+          "description": "Reported exit code, else null.",
+          "is_required": false,
+          "name": "exit_code"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.shell_context_cost",
+      "values": [
+        {
+          "description": "Distinct enclosing calls' priced result-context subtotal; missing prices add zero and count as unpriced.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "cost_estimated",
+          "unit": "nano_usd"
+        },
+        {
+          "description": "Distinct enclosing calls with unpriced results in this billing kind.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "unpriced_call_count",
+          "unit": "count"
+        },
+        {
+          "description": "Distinct measured enclosing calls in this billing kind.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "measured_call_count",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Program occurrences parsed from shell commands: one run per simple command, with its enclosing call's outcome and duration. Parsed structure does not prove execution.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Harness-native tool name.",
+          "is_required": false,
+          "name": "tool"
+        },
+        {
+          "class": "meta",
+          "description": "Program file name without wrappers (`sudo`, `env`, `timeout`); null if unparsed or not a plain name.",
+          "is_required": false,
+          "name": "program"
+        },
+        {
+          "class": "meta",
+          "description": "Word after a program on the declared subcommand list (`git status`, `cargo test`).",
+          "is_required": false,
+          "name": "subcommand"
+        },
+        {
+          "class": "meta",
+          "description": "How the command parsed, one of `clean`, `recovered`, `fatal`, `panicked`.",
+          "is_required": false,
+          "name": "parse_status"
+        },
+        {
+          "class": "meta",
+          "description": "How the call ended, one of `ok`, `error`, `cancelled`, `denied`, `unknown`; `denied` means a permission check refused it, so it never ran.",
+          "is_required": false,
+          "name": "status"
+        },
+        {
+          "class": "meta",
+          "description": "Reported exit code, else null.",
+          "is_required": false,
+          "name": "exit_code"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.shell_runs",
+      "values": [
+        {
+          "description": "The count of parsed program occurrences: a repeated program counts twice.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "run_count",
+          "unit": "count"
+        },
+        {
+          "description": "The count of distinct shell calls.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "call_count",
+          "unit": "count"
+        },
+        {
+          "description": "The count of runs whose call has status `error`.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "failure_count",
+          "unit": "count"
+        },
+        {
+          "description": "Runs whose call has status `error` over the runs of calls that ran with a known outcome.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "failure_rate",
+          "unit": "ratio"
+        },
+        {
+          "description": "p50 of the duration of the shell calls, over the records with a known end.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p50",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of the duration of the shell calls, over the records with a known end.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "duration_ms_p95",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Waits on a person: permission prompts and questions, with the tool call each waited for.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "Record's harness.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "What the person was waited on for, one of `permission`, `user_input`.",
+          "is_required": false,
+          "name": "wait_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Harness-native tool name.",
+          "is_required": false,
+          "name": "tool"
+        },
+        {
+          "class": "meta",
+          "description": "Tool kind: `builtin`, `mcp`, `skill`, `subagent`.",
+          "is_required": false,
+          "name": "kind"
+        },
+        {
+          "class": "meta",
+          "description": "MCP server, else null.",
+          "is_required": false,
+          "name": "mcp_server"
+        },
+        {
+          "class": "meta",
+          "description": "The decision that ended the wait, as the harness spells it.",
+          "is_required": false,
+          "name": "permission_decision"
+        },
+        {
+          "class": "meta",
+          "description": "Who made the decision, as the harness spells it.",
+          "is_required": false,
+          "name": "decision_source"
+        },
+        {
+          "class": "meta",
+          "description": "Host's person ID (`GET /api/v0/people`), else null.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "tools.waits",
+      "values": [
+        {
+          "description": "The count of waits.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "wait_count",
+          "unit": "count"
+        },
+        {
+          "description": "The total time waited, over the waits that ended.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "wait_ms",
+          "unit": "milliseconds"
+        },
+        {
+          "description": "p95 of the time waited, over the waits that ended.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "wait_ms_p95",
+          "unit": "milliseconds"
+        }
+      ]
+    },
+    {
+      "description": "Calls that started after their session sat idle past the prompt cache's lifetime (five minutes, or an hour after a one-hour cache write), so their prompt was written again.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "usage.cache_misses_after_idle",
+      "values": [
+        {
+          "description": "The count of calls after an idle gap.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "misses",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The share of input-side tokens (uncached, cache read and cache write) read from cache.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "usage.cache_read_share",
+      "values": [
+        {
+          "description": "The sum of cache reads over the sum of input-side tokens.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "cache_read_share",
+          "unit": "ratio"
+        }
+      ]
+    },
+    {
+      "description": "An upper bound on what rebuilding Claude Code's prompt cache cost: the whole cache-write cost, at API list prices, of each call that started after its session sat idle past the cache's lifetime (`usage.cache_misses_after_idle`), its new content included.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Whether the call cost money: `included` (plan usage, its cost an API-price estimate), `overflow` (past a plan's limit), `metered` (billed per token) or `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": true,
+          "name": "billing_kind"
+        },
+        {
+          "class": "meta",
+          "description": "The session, as 32 lowercase hex digits.",
+          "is_required": false,
+          "name": "session_id"
+        }
+      ],
+      "id": "usage.cache_rebuild_cost",
+      "values": [
+        {
+          "description": "The sum of the calls' cache-write cost.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "cache_rebuild_cost",
+          "unit": "nano_usd"
+        }
+      ]
+    },
+    {
+      "description": "Model calls; a call whose iterations ran on several models counts once under each.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "meta",
+          "description": "Whether the call cost money: `included` (plan usage, its cost an API-price estimate), `overflow` (past a plan's limit), `metered` (billed per token) or `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": false,
+          "name": "billing_kind"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "usage.calls",
+      "values": [
+        {
+          "description": "The count of distinct calls.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "calls",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The largest prompt a call sent, in input-side tokens (uncached input, cache read and cache write; output excluded, as Claude Code's own context figure counts it).",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The session, as 32 lowercase hex digits.",
+          "is_required": false,
+          "name": "session_id"
+        }
+      ],
+      "id": "usage.context_growth",
+      "values": [
+        {
+          "description": "The maximum of the calls' input-side tokens.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "prompt_tokens",
+          "unit": "tokens"
+        }
+      ]
+    },
+    {
+      "description": "The largest share of its model's context window a call's prompt filled.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The session, as 32 lowercase hex digits.",
+          "is_required": false,
+          "name": "session_id"
+        }
+      ],
+      "id": "usage.context_window_share",
+      "values": [
+        {
+          "description": "The maximum of the calls' shares of their context window.",
+          "empty_bucket": "gap",
+          "is_additive": false,
+          "name": "window_share",
+          "unit": "ratio"
+        }
+      ]
+    },
+    {
+      "description": "Estimated cost at API list prices, per billing kind: money spent for `metered` and `overflow`, the API-equivalent value of plan usage for `included`.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's speed, such as `fast`; null when unknown.",
+          "is_required": false,
+          "name": "speed"
+        },
+        {
+          "class": "meta",
+          "description": "Whether the call cost money: `included` (plan usage, its cost an API-price estimate), `overflow` (past a plan's limit), `metered` (billed per token) or `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": true,
+          "name": "billing_kind"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Who started the call's turn, `person` or `harness`; null when the harness doesn't record it.",
+          "is_required": false,
+          "name": "started_by"
+        },
+        {
+          "class": "meta",
+          "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "usage.cost_estimated",
+      "values": [
+        {
+          "description": "The sum of the lines' estimated cost.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "cost_estimated",
+          "unit": "nano_usd"
+        }
+      ]
+    },
+    {
+      "description": "The cost each harness reports, as received: Claude Code's per call, Codex's per turn. Never summed across harnesses.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": true,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "The call's served model, else its requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        }
+      ],
+      "id": "usage.cost_reported",
+      "values": [
+        {
+          "description": "The sum of the reported cost.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "cost_reported",
+          "unit": "nano_usd"
+        }
+      ]
+    },
+    {
+      "description": "Calls with an estimate for every line (`priced`) or a missing estimate (`unpriced`), and aborted requests with no reported cost.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "A call is `unpriced` if any line lacks all token counts or a price for a bucket with tokens. Other calls are `priced`. An `aborted` request failed without a reported cost.",
+          "is_required": false,
+          "name": "status"
+        },
+        {
+          "class": "meta",
+          "description": "For a `priced` call, the served model or, if unknown, the requested model. For an `unpriced` call, the models of the lines without an estimate, separated by commas. Null for an `aborted` request.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "usage.coverage",
+      "values": [
+        {
+          "description": "The count of calls and aborted requests.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "calls",
+          "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "Estimated cost per session and billing kind, over the session's calls in the range.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The session, as 32 lowercase hex digits.",
+          "is_required": false,
+          "name": "session_id"
+        },
+        {
+          "class": "meta",
+          "description": "Whether the call cost money: `included` (plan usage, its cost an API-price estimate), `overflow` (past a plan's limit), `metered` (billed per token) or `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": true,
+          "name": "billing_kind"
+        }
+      ],
+      "id": "usage.session_cost_estimated",
+      "values": [
+        {
+          "description": "The sum of the lines' estimated cost.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "cost_estimated",
+          "unit": "nano_usd"
+        }
+      ]
+    },
+    {
+      "description": "Sessions that made at least one model call.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        },
+        {
+          "class": "meta",
+          "description": "Whether the call cost money: `included` (plan usage, its cost an API-price estimate), `overflow` (past a plan's limit), `metered` (billed per token) or `unknown`. The answer keeps each kind's money apart; their sum is the total at API prices, not money spent.",
+          "is_required": false,
+          "name": "billing_kind"
+        },
+        {
+          "class": "identity",
+          "description": "The account the call ran on, from its OTel record; for a call on no login, its harness install's id; null when unknown.",
+          "is_required": false,
+          "name": "account"
+        },
+        {
+          "class": "meta",
+          "description": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider); null when the account is unknown.",
+          "is_required": false,
+          "name": "account_kind"
+        },
+        {
+          "class": "meta",
+          "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
+          "is_required": false,
+          "name": "person_id"
+        }
+      ],
+      "id": "usage.sessions",
+      "values": [
+        {
+          "description": "The count of distinct sessions.",
+          "empty_bucket": "zero",
+          "is_additive": false,
+          "name": "sessions",
+          "unit": "count"
+        }
+      ]
+    }
+  ],
+  "time_zones": ["UTC", "America/Los_Angeles", "Europe/Lisbon", "Asia/Tokyo"]
+}

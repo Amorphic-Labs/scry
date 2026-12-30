@@ -1,0 +1,173 @@
+[workspace]
+# Listed explicitly: a `crates/*` glob reads crates/harnesses/ itself as a crate.
+members = [
+    "crates/agent",
+    "crates/cli",
+    "crates/pipeline",
+    "crates/platform",
+    "crates/query",
+    "crates/sanitizer",
+    "crates/schema",
+    "crates/server",
+    "crates/store",
+    "crates/connectors/*",
+    "crates/features/*",
+    "crates/harnesses/*",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-alpha.2"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+
+# A dependency is declared here when a crate first uses it: cargo-shear rejects unused entries. A
+# crate adds per-crate features (tokio's, chrono's `clock`) on its own line.
+[workspace.dependencies]
+scry-agent = { path = "crates/agent" }
+scry-connector-scry = { path = "crates/connectors/scry" }
+scry-connector-t3code = { path = "crates/connectors/t3code" }
+scry-feature-attention = { path = "crates/features/attention" }
+scry-feature-changes = { path = "crates/features/changes" }
+scry-feature-latency = { path = "crates/features/latency" }
+scry-feature-pipeline-health = { path = "crates/features/pipeline-health" }
+scry-feature-quota = { path = "crates/features/quota" }
+scry-feature-sessions = { path = "crates/features/sessions" }
+scry-feature-tools = { path = "crates/features/tools" }
+scry-feature-usage-cost = { path = "crates/features/usage-cost" }
+scry-harness-antigravity = { path = "crates/harnesses/antigravity" }
+scry-harness-claude-code = { path = "crates/harnesses/claude-code" }
+scry-harness-codex = { path = "crates/harnesses/codex" }
+scry-harness-grok-build = { path = "crates/harnesses/grok-build" }
+scry-harness-synthetic = { path = "crates/harnesses/synthetic" }
+scry-pipeline = { path = "crates/pipeline" }
+scry-platform = { path = "crates/platform" }
+scry-query = { path = "crates/query" }
+scry-sanitizer = { path = "crates/sanitizer" }
+scry-schema = { path = "crates/schema" }
+scry-server = { path = "crates/server" }
+scry-store = { path = "crates/store" }
+aho-corasick = "1.1.5"
+anyhow = "1.0.104"
+async-compression = { version = "0.4.51", default-features = false, features = ["tokio", "zstd"] }
+async-trait = "0.1.92"
+axum = "0.8.9"
+backon = { version = "1.6.0", default-features = false, features = ["std", "tokio-sleep"] }
+base64 = "0.22.1"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
+clap = { version = "4.6.7", features = ["derive", "env"] }
+clickhouse = { version = "0.15.3", default-features = false, features = ["uuid", "chrono"] }
+flate2 = "1.1.10"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+insta = { version = "1.49.0", features = ["json", "redactions", "glob", "filters"] }
+libc = "0.2.191"
+listenfd = "1.0.2"
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "logs", "trace", "metrics", "with-serde"] }
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+prost = "0.14.4"
+quick-xml = "0.41.0"
+regex = "1.13.1"
+rmcp = { version = "3.8.0", default-features = false }
+# 0.39: the newest on libsqlite3-sys 0.37, which sqlx pins; one crate may link sqlite3.
+rusqlite = { version = "0.39.0", features = ["bundled"] }
+rust-embed = { version = "8.13.0", features = ["mime-guess"] }
+rustc-hash = "2.1.3"
+rustix = { version = "1.1.6", default-features = false, features = ["process"] }
+sd-notify = "0.5.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+# Exact: young, mostly one maintainer, and it parses untrusted text.
+shuck-ast = "=0.2.8"
+shuck-parser = "=0.2.8"
+sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros", "uuid", "chrono"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+# Unprefixed, so SQLite and zstd, which are C, allocate with jemalloc too, not with the C library,
+# whose allocator in glibc keeps freed memory for each thread.
+tikv-jemallocator = { version = "0.8.0", features = ["background_threads", "unprefixed_malloc_on_supported_platforms"] }
+tokio = "1.54.1"
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+toml = "1.1.8"
+tonic = { version = "0.14.9", features = ["gzip"] }
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["decompression-gzip"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.8"
+utoipa = { version = "6.0.0", features = ["chrono", "uuid"] }
+uuid = { version = "1.29.0", features = ["serde"] }
+zstd = { version = "0.14.3", default-features = false }
+
+# One optimization pass over every crate drops code no call reaches and inlines across crates: the
+# running server keeps 8 MiB less of the binary in memory. The build takes twice as long, and only
+# main's binary and an install from source wait for it.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# Cargo's default strips the debug info alone, and zig, which links the release, then strips the
+# symbols too, which name the functions in a panic's backtrace.
+strip = "none"
+
+# Backtraces need only file and line; full debug info nearly doubled target/. Tests inherit this.
+[profile.dev]
+debug = "line-tables-only"
+
+# The sanitizer scans every record in dev runs and tests too, so it and its matchers build
+# optimized: unoptimized, its 8 MiB tests take 20 s or more instead of 4 to 8 s.
+[profile.dev.package.scry-sanitizer]
+opt-level = 3
+
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.insta]
+opt-level = 3
+
+[profile.dev.package.similar]
+opt-level = 3
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "warn"
+unreachable_pub = "warn"
+missing_docs = "warn"
+
+# Groups first, then the allows that loosen them, then single lints. CI denies every warning.
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+similar_names = "allow"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_const_for_fn = "allow"
+option_if_let_else = "allow"
+use_self = "allow"
+or_fun_call = "allow"
+cognitive_complexity = "allow"
+missing_panics_doc = "allow" # the .expect message states the invariant
+redundant_pub_crate = "allow" # contradicts rustc unreachable_pub
+allow_attributes = "warn" # exceptions use #[expect(..., reason = "...")]
+allow_attributes_without_reason = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+error_impl_error = "warn"
+exit = "warn"
+format_push_string = "warn"
+get_unwrap = "warn"
+mod_module_files = "warn" # foo.rs next to foo/, never mod.rs
+print_stderr = "warn"
+print_stdout = "warn"
+redundant_clone = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unused_result_ok = "warn"
+unwrap_used = "warn" # write .expect("why this cannot fail") instead

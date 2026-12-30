@@ -1,0 +1,14 @@
+---
+source: crates/cli/src/status.rs
+expression: report.to_string()
+---
+build       0123abc-dirty
+clickhouse  healthy
+postgres    starting
+collector   unhealthy
+agent       not running
+server      healthy
+disk        12.5 GiB free on /
+backups     25.0 GiB in 2 backups
+alerts      Pipeline loop failing: critical, firing since 2026-11-18 11:06 UTC
+queue       collector queue filling; a request ClickHouse rejects for good may hold it: see https://github.com/Amorphic-Labs/scry/blob/main/deploy/collector-queue/README.md

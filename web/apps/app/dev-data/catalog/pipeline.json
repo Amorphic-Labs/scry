@@ -1,0 +1,1396 @@
+{
+  "cursors": [
+    {
+      "consumer": "antigravity/scan",
+      "pass": "live",
+      "table": "raw_otel_logs",
+      "version": null
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "live",
+      "table": "core_claude_code_api_request",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "backfill",
+      "table": "core_claude_code_api_request",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "live",
+      "table": "core_claude_code_llm_call_end",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "backfill",
+      "table": "core_claude_code_llm_call_end",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "live",
+      "table": "core_llm_call",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "backfill",
+      "table": "core_llm_call",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "live",
+      "table": "core_message",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "backfill",
+      "table": "core_message",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "live",
+      "table": "core_session_end",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.retry",
+      "pass": "backfill",
+      "table": "core_session_end",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.root_session",
+      "pass": "live",
+      "table": "core_session",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.root_session",
+      "pass": "backfill",
+      "table": "core_session",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.root_session",
+      "pass": "live",
+      "table": "core_session_end",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.root_session",
+      "pass": "backfill",
+      "table": "core_session_end",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.run_hash",
+      "pass": "live",
+      "table": "core_message",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.run_hash",
+      "pass": "backfill",
+      "table": "core_message",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.summary",
+      "pass": "live",
+      "table": "core_compaction",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.summary",
+      "pass": "backfill",
+      "table": "core_compaction",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.summary",
+      "pass": "live",
+      "table": "core_llm_call",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.summary",
+      "pass": "backfill",
+      "table": "core_llm_call",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.summary",
+      "pass": "live",
+      "table": "core_session_end",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.summary",
+      "pass": "backfill",
+      "table": "core_session_end",
+      "version": 1
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "live",
+      "table": "core_claude_code_tool_hook",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "backfill",
+      "table": "core_claude_code_tool_hook",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "live",
+      "table": "core_tool_call_decision",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "backfill",
+      "table": "core_tool_call_decision",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "live",
+      "table": "core_tool_call_end",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "backfill",
+      "table": "core_tool_call_end",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "live",
+      "table": "core_turn_end",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "backfill",
+      "table": "core_turn_end",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "live",
+      "table": "core_wait",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "backfill",
+      "table": "core_wait",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "live",
+      "table": "core_wait_end",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code.wait",
+      "pass": "backfill",
+      "table": "core_wait_end",
+      "version": 4
+    },
+    {
+      "consumer": "claude-code/scan",
+      "pass": "live",
+      "table": "raw_otel_logs",
+      "version": null
+    },
+    {
+      "consumer": "claude-code/scan",
+      "pass": "live",
+      "table": "raw_otel_metrics_sum",
+      "version": null
+    },
+    {
+      "consumer": "claude-code/scan",
+      "pass": "live",
+      "table": "raw_otel_traces",
+      "version": null
+    },
+    {
+      "consumer": "codex.root_session",
+      "pass": "live",
+      "table": "core_session",
+      "version": 1
+    },
+    {
+      "consumer": "codex.root_session",
+      "pass": "backfill",
+      "table": "core_session",
+      "version": 1
+    },
+    {
+      "consumer": "codex.root_session",
+      "pass": "live",
+      "table": "core_session_end",
+      "version": 1
+    },
+    {
+      "consumer": "codex.root_session",
+      "pass": "backfill",
+      "table": "core_session_end",
+      "version": 1
+    },
+    {
+      "consumer": "codex.span",
+      "pass": "live",
+      "table": "core_codex_llm_call_span",
+      "version": 4
+    },
+    {
+      "consumer": "codex.span",
+      "pass": "backfill",
+      "table": "core_codex_llm_call_span",
+      "version": 4
+    },
+    {
+      "consumer": "codex.span",
+      "pass": "live",
+      "table": "core_compaction",
+      "version": 4
+    },
+    {
+      "consumer": "codex.span",
+      "pass": "backfill",
+      "table": "core_compaction",
+      "version": 4
+    },
+    {
+      "consumer": "codex.span",
+      "pass": "live",
+      "table": "core_llm_call",
+      "version": 4
+    },
+    {
+      "consumer": "codex.span",
+      "pass": "backfill",
+      "table": "core_llm_call",
+      "version": 4
+    },
+    {
+      "consumer": "codex.span",
+      "pass": "live",
+      "table": "core_turn_end",
+      "version": 4
+    },
+    {
+      "consumer": "codex.span",
+      "pass": "backfill",
+      "table": "core_turn_end",
+      "version": 4
+    },
+    {
+      "consumer": "codex.tier",
+      "pass": "live",
+      "table": "core_llm_call",
+      "version": 2
+    },
+    {
+      "consumer": "codex.tier",
+      "pass": "backfill",
+      "table": "core_llm_call",
+      "version": 2
+    },
+    {
+      "consumer": "codex.tier",
+      "pass": "live",
+      "table": "core_llm_call_otel",
+      "version": 2
+    },
+    {
+      "consumer": "codex.tier",
+      "pass": "backfill",
+      "table": "core_llm_call_otel",
+      "version": 2
+    },
+    {
+      "consumer": "codex.tier",
+      "pass": "live",
+      "table": "core_session_end",
+      "version": 2
+    },
+    {
+      "consumer": "codex.tier",
+      "pass": "backfill",
+      "table": "core_session_end",
+      "version": 2
+    },
+    {
+      "consumer": "codex.tools.inner_commands",
+      "pass": "live",
+      "table": "core_codex_tool_call_cell",
+      "version": 1
+    },
+    {
+      "consumer": "codex.tools.inner_commands",
+      "pass": "backfill",
+      "table": "core_codex_tool_call_cell",
+      "version": 1
+    },
+    {
+      "consumer": "codex.tools.waits",
+      "pass": "live",
+      "table": "core_codex_tool_hook",
+      "version": 7
+    },
+    {
+      "consumer": "codex.tools.waits",
+      "pass": "backfill",
+      "table": "core_codex_tool_hook",
+      "version": 7
+    },
+    {
+      "consumer": "codex.tools.waits",
+      "pass": "live",
+      "table": "core_wait",
+      "version": 7
+    },
+    {
+      "consumer": "codex.tools.waits",
+      "pass": "backfill",
+      "table": "core_wait",
+      "version": 7
+    },
+    {
+      "consumer": "codex.tools.waits",
+      "pass": "live",
+      "table": "core_wait_end",
+      "version": 7
+    },
+    {
+      "consumer": "codex.tools.waits",
+      "pass": "backfill",
+      "table": "core_wait_end",
+      "version": 7
+    },
+    {
+      "consumer": "codex/scan",
+      "pass": "live",
+      "table": "raw_otel_logs",
+      "version": null
+    },
+    {
+      "consumer": "codex/scan",
+      "pass": "live",
+      "table": "raw_otel_metrics_exponential_histogram",
+      "version": null
+    },
+    {
+      "consumer": "codex/scan",
+      "pass": "live",
+      "table": "raw_otel_metrics_gauge",
+      "version": null
+    },
+    {
+      "consumer": "codex/scan",
+      "pass": "live",
+      "table": "raw_otel_metrics_histogram",
+      "version": null
+    },
+    {
+      "consumer": "codex/scan",
+      "pass": "live",
+      "table": "raw_otel_metrics_sum",
+      "version": null
+    },
+    {
+      "consumer": "codex/scan",
+      "pass": "live",
+      "table": "raw_otel_traces",
+      "version": null
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_antigravity_generation",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_antigravity_generation",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_claude_code_api_request",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_claude_code_api_request",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_claude_code_llm_call_end",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_claude_code_llm_call_end",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_claude_code_llm_call_iteration",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_claude_code_llm_call_iteration",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_codex_llm_call_span",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_codex_llm_call_span",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_llm_call",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_llm_call",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_llm_call_otel",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_llm_call_otel",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_quota_sample",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_quota_sample",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_session_billing",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_session_billing",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_session_end",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_session_end",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_turn",
+      "version": 10
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_turn",
+      "version": 10
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_artifact",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_artifact",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_codex_tool_call_cell",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_codex_tool_call_cell",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_codex_tool_call_item",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_codex_tool_call_item",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_codex_turn_cost",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_codex_turn_cost",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_compaction",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_compaction",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_error",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_error",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_hook_run",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_hook_run",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_llm_call",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_llm_call",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_llm_call_otel",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_llm_call_otel",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_message",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_message",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_session",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_session",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_session_billing",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_session_billing",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_session_end",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_session_end",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_session_event",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_session_event",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_session_hook",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_session_hook",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_session_orchestrator",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_session_orchestrator",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_tool_call",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_tool_call",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_tool_call_end",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_tool_call_end",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_tool_call_shell",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_tool_call_shell",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_turn",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_turn",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_wait",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_wait",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "live",
+      "table": "core_wait_end",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_facts",
+      "pass": "backfill",
+      "table": "core_wait_end",
+      "version": 8
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_antigravity_generation",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_antigravity_generation",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_claude_code_llm_call_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_claude_code_llm_call_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_claude_code_span",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_claude_code_span",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_codex_tool_call_cell",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_codex_tool_call_cell",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_codex_tool_call_item",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_codex_tool_call_item",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_compaction",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_compaction",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_hook_run",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_hook_run",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_llm_call",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_llm_call",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_llm_call_otel",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_llm_call_otel",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_session_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_session_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_tool_call",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_tool_call",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_tool_call_decision",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_tool_call_decision",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_tool_call_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_tool_call_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_tool_call_otel",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_tool_call_otel",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_tool_call_shell",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_tool_call_shell",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_turn",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_turn",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_turn_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_turn_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_wait",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_wait",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "live",
+      "table": "core_wait_end",
+      "version": 11
+    },
+    {
+      "consumer": "core.session_steps",
+      "pass": "backfill",
+      "table": "core_wait_end",
+      "version": 11
+    },
+    {
+      "consumer": "grok-build/scan",
+      "pass": "live",
+      "table": "raw_otel_logs",
+      "version": null
+    },
+    {
+      "consumer": "scry/scan",
+      "pass": "live",
+      "table": "raw_otel_metrics_gauge",
+      "version": null
+    },
+    {
+      "consumer": "scry/scan",
+      "pass": "live",
+      "table": "raw_otel_metrics_sum",
+      "version": null
+    },
+    {
+      "consumer": "t3code.delegate",
+      "pass": "live",
+      "table": "core_session_orchestrator",
+      "version": 1
+    },
+    {
+      "consumer": "t3code.delegate",
+      "pass": "backfill",
+      "table": "core_session_orchestrator",
+      "version": 1
+    },
+    {
+      "consumer": "t3code/scan",
+      "pass": "live",
+      "table": "raw_otel_logs",
+      "version": null
+    }
+  ],
+  "normalizer_inputs": [
+    {
+      "id": "antigravity.metadata",
+      "scan_consumer": "antigravity/scan",
+      "scan_version": null,
+      "streams": ["antigravity.metadata"],
+      "table": "raw_otel_logs",
+      "version": 1
+    },
+    {
+      "id": "antigravity.transcript",
+      "scan_consumer": "antigravity/scan",
+      "scan_version": null,
+      "streams": ["antigravity.transcript"],
+      "table": "raw_otel_logs",
+      "version": 3
+    },
+    {
+      "id": "claude-code.conversation.hook",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.hook"],
+      "table": "raw_otel_logs",
+      "version": 4
+    },
+    {
+      "id": "claude-code.conversation.metric",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.otel"],
+      "table": "raw_otel_metrics_sum",
+      "version": 2
+    },
+    {
+      "id": "claude-code.conversation.otel",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.otel"],
+      "table": "raw_otel_logs",
+      "version": 16
+    },
+    {
+      "id": "claude-code.conversation.otel",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.otel"],
+      "table": "raw_otel_traces",
+      "version": 16
+    },
+    {
+      "id": "claude-code.conversation.quota",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.quota"],
+      "table": "raw_otel_logs",
+      "version": 4
+    },
+    {
+      "id": "claude-code.conversation.transcript",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.transcript"],
+      "table": "raw_otel_logs",
+      "version": 16
+    },
+    {
+      "id": "claude-code.tools.hook",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.hook"],
+      "table": "raw_otel_logs",
+      "version": 4
+    },
+    {
+      "id": "claude-code.tools.otel",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.otel"],
+      "table": "raw_otel_logs",
+      "version": 7
+    },
+    {
+      "id": "claude-code.tools.transcript",
+      "scan_consumer": "claude-code/scan",
+      "scan_version": null,
+      "streams": ["claude-code.transcript"],
+      "table": "raw_otel_logs",
+      "version": 13
+    },
+    {
+      "id": "codex.conversation.hook",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.hook"],
+      "table": "raw_otel_logs",
+      "version": 6
+    },
+    {
+      "id": "codex.conversation.otel",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.otel"],
+      "table": "raw_otel_logs",
+      "version": 12
+    },
+    {
+      "id": "codex.conversation.otel",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.otel"],
+      "table": "raw_otel_metrics_exponential_histogram",
+      "version": 12
+    },
+    {
+      "id": "codex.conversation.otel",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.otel"],
+      "table": "raw_otel_metrics_gauge",
+      "version": 12
+    },
+    {
+      "id": "codex.conversation.otel",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.otel"],
+      "table": "raw_otel_metrics_histogram",
+      "version": 12
+    },
+    {
+      "id": "codex.conversation.otel",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.otel"],
+      "table": "raw_otel_metrics_sum",
+      "version": 12
+    },
+    {
+      "id": "codex.conversation.otel",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.otel"],
+      "table": "raw_otel_traces",
+      "version": 12
+    },
+    {
+      "id": "codex.conversation.quota",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.quota"],
+      "table": "raw_otel_logs",
+      "version": 3
+    },
+    {
+      "id": "codex.conversation.rollout",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.rollout"],
+      "table": "raw_otel_logs",
+      "version": 11
+    },
+    {
+      "id": "codex.tools.cell",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.otel"],
+      "table": "raw_otel_traces",
+      "version": 5
+    },
+    {
+      "id": "codex.tools.hook",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.hook"],
+      "table": "raw_otel_logs",
+      "version": 6
+    },
+    {
+      "id": "codex.tools.otel",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.otel"],
+      "table": "raw_otel_logs",
+      "version": 4
+    },
+    {
+      "id": "codex.tools.rollout",
+      "scan_consumer": "codex/scan",
+      "scan_version": null,
+      "streams": ["codex.rollout"],
+      "table": "raw_otel_logs",
+      "version": 15
+    },
+    {
+      "id": "grok-build.otel",
+      "scan_consumer": "grok-build/scan",
+      "scan_version": null,
+      "streams": ["grok-build.otel"],
+      "table": "raw_otel_logs",
+      "version": 1
+    },
+    {
+      "id": "grok-build.sdk",
+      "scan_consumer": "grok-build/scan",
+      "scan_version": null,
+      "streams": ["grok-build.sdk"],
+      "table": "raw_otel_logs",
+      "version": 1
+    },
+    {
+      "id": "grok-build.updates",
+      "scan_consumer": "grok-build/scan",
+      "scan_version": null,
+      "streams": ["grok-build.updates"],
+      "table": "raw_otel_logs",
+      "version": 1
+    },
+    {
+      "id": "scry.metrics",
+      "scan_consumer": "scry/scan",
+      "scan_version": null,
+      "streams": ["scry.agent", "scry.collector", "scry.server"],
+      "table": "raw_otel_metrics_gauge",
+      "version": 2
+    },
+    {
+      "id": "scry.metrics",
+      "scan_consumer": "scry/scan",
+      "scan_version": null,
+      "streams": ["scry.agent", "scry.collector"],
+      "table": "raw_otel_metrics_sum",
+      "version": 2
+    },
+    {
+      "id": "t3code.threads",
+      "scan_consumer": "t3code/scan",
+      "scan_version": null,
+      "streams": ["t3code.state"],
+      "table": "raw_otel_logs",
+      "version": 4
+    }
+  ],
+  "streams": [
+    {
+      "role": "custom",
+      "stream": "antigravity.metadata"
+    },
+    {
+      "role": "session_log",
+      "stream": "antigravity.transcript"
+    },
+    {
+      "role": "hooks",
+      "stream": "claude-code.hook"
+    },
+    {
+      "role": "otel",
+      "stream": "claude-code.otel"
+    },
+    {
+      "role": "custom",
+      "stream": "claude-code.quota"
+    },
+    {
+      "role": "session_log",
+      "stream": "claude-code.transcript"
+    },
+    {
+      "role": "hooks",
+      "stream": "codex.hook"
+    },
+    {
+      "role": "otel",
+      "stream": "codex.otel"
+    },
+    {
+      "role": "custom",
+      "stream": "codex.quota"
+    },
+    {
+      "role": "session_log",
+      "stream": "codex.rollout"
+    },
+    {
+      "role": "otel",
+      "stream": "grok-build.otel"
+    },
+    {
+      "role": "custom",
+      "stream": "grok-build.sdk"
+    },
+    {
+      "role": "session_log",
+      "stream": "grok-build.updates"
+    },
+    {
+      "role": null,
+      "stream": "scry.agent"
+    },
+    {
+      "role": null,
+      "stream": "scry.collector"
+    },
+    {
+      "role": null,
+      "stream": "scry.server"
+    },
+    {
+      "role": null,
+      "stream": "t3code.state"
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+//! The HTTP exchange `scry replay` and `scry purge` have with the running server on loopback:
+//! one HTTP/1.0 request, the whole answer, and the problem a refusal carries.
+
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+
+/// A problem the server answered with: the RFC 9457 `title` and `detail` every problem body
+/// carries.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Problem {
+    pub(crate) title: String,
+    pub(crate) detail: Option<String>,
+}
+
+/// Sends `request`, a whole HTTP/1.0 request, to `port` on loopback and reads the whole answer.
+pub(crate) async fn exchange(port: u16, request: &[u8]) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
+    stream.write_all(request).await?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await?;
+    Ok(response)
+}
+
+/// The status code and body of an HTTP/1 response; `None` when it has no status line or no
+/// blank line before the body.
+pub(crate) fn parse_response(response: &str) -> Option<(u16, &str)> {
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    let status_line = head.lines().next()?;
+    let status = status_line
+        .strip_prefix("HTTP/1.")?
+        .split(' ')
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some((status, body))
+}
+
+/// What a non-202 answer to a request starting `work`, such as `replay`, says: starting it
+/// failed (500), or the server refused it.
+pub(crate) fn failure(work: &str, status: u16, problem: &Problem) -> String {
+    let Problem { title, detail } = problem;
+    let detail = detail.as_deref().unwrap_or("no detail");
+    if status == 500 {
+        format!("the {work} failed to start ({status} {title}): {detail}")
+    } else {
+        format!("the server refused the {work} ({status} {title}): {detail}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn parse_response_never_panics(response in any::<String>()) {
+            let _ = parse_response(&response);
+        }
+    }
+
+    #[test]
+    fn a_failed_start_reads_apart_from_a_refusal() {
+        let problem = |title: &str| Problem {
+            title: title.to_owned(),
+            detail: Some("cannot start the run in database scry: connection reset".into()),
+        };
+        assert!(
+            failure("replay", 500, &problem("Internal error"))
+                .starts_with("the replay failed to start (500")
+        );
+        for (status, title) in [(400, "Invalid request"), (404, "Not found")] {
+            let message = failure("purge", status, &problem(title));
+            assert!(
+                message.starts_with("the server refused the purge"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_response_reads_the_status_and_body() {
+        assert_eq!(
+            parse_response("HTTP/1.0 202 Accepted\r\ncontent-length: 2\r\n\r\n{}"),
+            Some((202, "{}"))
+        );
+        assert_eq!(
+            parse_response("HTTP/1.1 409 Conflict\r\n\r\n"),
+            Some((409, ""))
+        );
+        for broken in [
+            "",
+            "HTTP/1.0 202 Accepted",
+            "SSH-2.0\r\n\r\n",
+            "HTTP/1.0 x\r\n\r\n",
+        ] {
+            assert_eq!(parse_response(broken), None, "{broken:?}");
+        }
+    }
+}

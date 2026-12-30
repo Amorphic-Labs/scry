@@ -1,0 +1,9 @@
+{
+  "$schema": "https://www.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "scry",
+  "description": "Query your own coding-agent telemetry through scry's MCP server",
+  "author": {
+    "name": "Amorphic Labs"
+  },
+  "license": "Apache-2.0"
+}

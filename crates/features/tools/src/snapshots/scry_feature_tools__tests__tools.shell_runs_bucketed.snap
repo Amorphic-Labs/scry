@@ -1,0 +1,62 @@
+---
+source: crates/features/tools/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "WITH (SELECT arraySort(groupArray(DISTINCT toStartOfInterval(`metric.sample`, INTERVAL {bucket_count:UInt32} HOUR, {time_zone:String}))) FROM (SELECT fromUnixTimestamp64Nano(least(toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC')) + number * {grid_step_ns:Int64}, toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')) - 1), 'UTC') AS `metric.sample` FROM numbers(intDiv(toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')) - toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC')) - 1, {grid_step_ns:Int64}) + 2))) AS `metric.grid` SELECT `metric.grid`[`metric.bucket`] AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.run_count`, `value.call_count`, `value.failure_count`, `value.failure_rate`, `value.duration_ms_p50`, `value.duration_ms_p95`) AS `values` FROM (SELECT * FROM (SELECT * FROM (SELECT indexOfAssumeSorted(`metric.grid`, toStartOfInterval(ts, INTERVAL {bucket_count:UInt32} HOUR, {time_zone:String})) AS `metric.bucket`, tuple(`harness`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toFloat64(count())) AS `value.run_count`, (toFloat64(uniqExact(sample))) AS `value.call_count`, (toFloat64(countIf(status = 'error'))) AS `value.failure_count`, (countIf(status = 'error') / nullIf(countIf(status IN ('ok', 'error', 'cancelled')), 0)) AS `value.failure_rate`, (quantileExactInclusiveOrNull(0.5)(toFloat64(duration_ms))) AS `value.duration_ms_p50`, (quantileExactInclusiveOrNull(0.95)(toFloat64(duration_ms))) AS `value.duration_ms_p95`, dense_rank() OVER (ORDER BY `metric.dimensions`) AS `metric.group` FROM (SELECT call.*, CAST(nullIf(toString(stage.program), '') AS Nullable(String)) AS program, CAST(nullIf(toString(stage.subcommand), '') AS Nullable(String)) AS subcommand, CAST(nullIf(toString(call.shell_parse_status), '') AS Nullable(String)) AS parse_status FROM (SELECT call.tenant_id AS tenant_id, call.ts AS ts, call.event_id AS sample, call.session_id AS session_id, CAST(nullIf(toString(splitByChar('.', stream)[1]), '') AS Nullable(String)) AS harness, CAST(nullIf(toString(call.name), '') AS Nullable(String)) AS tool, CAST(nullIf(toString(call.tool_kind), '') AS Nullable(String)) AS kind, CAST(nullIf(toString(call.category), '') AS Nullable(String)) AS category, CAST(nullIf(toString(call.server), '') AS Nullable(String)) AS mcp_server, CAST(nullIf(toString(call.skill_name), '') AS Nullable(String)) AS skill, CAST(nullIf(toString(call.subagent_type), '') AS Nullable(String)) AS subagent_type, CAST(nullIf(toString(call.status), '') AS Nullable(String)) AS status, CAST(nullIf(toString(call.error_type), '') AS Nullable(String)) AS error_type, CAST(nullIf(toString(call.exit_code), '') AS Nullable(String)) AS exit_code, CAST(nullIf(toString(call.permission_decision), '') AS Nullable(String)) AS permission_decision, CAST(nullIf(toString(call.decision_source), '') AS Nullable(String)) AS decision_source, CAST(nullIf(toString(call.bash_command_class), '') AS Nullable(String)) AS bash_command_class, CAST(nullIf(toString(if(call.shell_parse_status IS NULL, NULL, ifNull(call.shell_stages[if(arrayExists(stage -> stage.1 IS NOT NULL AND NOT has(['.', ':', 'cat', 'cd', 'cut', 'date', 'echo', 'export', 'head', 'jq', 'popd', 'printf', 'pushd', 'set', 'sed', 'sleep', 'sort', 'source', 'tail', 'tee', 'tr', 'true', 'uniq', 'wc'], assumeNotNull(stage.1)), call.shell_stages), arrayFirstIndex(stage -> stage.1 IS NOT NULL AND NOT has(['.', ':', 'cat', 'cd', 'cut', 'date', 'echo', 'export', 'head', 'jq', 'popd', 'printf', 'pushd', 'set', 'sed', 'sleep', 'sort', 'source', 'tail', 'tee', 'tr', 'true', 'uniq', 'wc'], assumeNotNull(stage.1)), call.shell_stages), arrayLastIndex(stage -> stage.1 IS NOT NULL, call.shell_stages))].1, 'unparsed'))), '') AS Nullable(String)) AS lead_program, CAST(nullIf(toString(host_person_id), '') AS Nullable(String)) AS person_id, call.permission_check_ms AS permission_check_ms, if(call.end IS NULL OR call.end < call.start, NULL, toUInt64(dateDiff('millisecond', call.start, call.end))) AS duration_ms, call.result_size_bytes AS result_size_bytes, call.shell_stages AS shell_stages, call.shell_parse_status AS shell_parse_status, call.context_tokens AS context_tokens, call.context_costs AS context_costs FROM (SELECT * FROM (SELECT * FROM core_session_step WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND session_id IN (SELECT session_id FROM core_session_step WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND kind = 'tool_call') AND (session_id, linker_version, generation) IN ( SELECT unit, newest.1, newest.2 FROM ( SELECT unit, max((linker_version, generation)) AS newest FROM core_link WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND linker = 'core.session_steps' AND kind = 'batch' AND unit IN (SELECT session_id FROM core_session_step WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND kind = 'tool_call') GROUP BY unit))) WHERE kind = 'tool_call' AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')) AS call LEFT JOIN (SELECT identity AS host_identity, person_id AS host_person_id, is_shared AS is_shared_host FROM core_people WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND identity_kind = 'host') AS host_people ON host_people.host_identity = toString(call.host)) AS call LEFT ARRAY JOIN call.shell_stages AS stage WHERE call.shell_parse_status IS NOT NULL) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND `person_id` IN ({filter_0:String}) GROUP BY `metric.dimensions`, `metric.bucket` HAVING throwIf(`metric.bucket` = 0 AND count() > 0, 'a bucket start is missing from the series grid') = 0) WHERE `metric.group` > {page_offset:UInt64} AND `metric.group` <= {page_offset:UInt64} + {series_max:UInt32} + 1 ORDER BY `metric.dimensions`, `metric.group`, `metric.bucket` WITH FILL FROM 1 TO length(`metric.grid`) + 1) WHERE `metric.group` > 0)",
+            params: [
+                Param {
+                    name: "filter_0",
+                    value: Text(
+                        "x",
+                    ),
+                },
+                Param {
+                    name: "time_zone",
+                    value: Text(
+                        "America/Los_Angeles",
+                    ),
+                },
+                Param {
+                    name: "bucket_count",
+                    value: UInt32(
+                        1,
+                    ),
+                },
+                Param {
+                    name: "grid_step_ns",
+                    value: Int64(
+                        900000000000,
+                    ),
+                },
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

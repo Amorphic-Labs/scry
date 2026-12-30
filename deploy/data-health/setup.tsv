@@ -1,0 +1,16 @@
+# The settings each stream needs, as `GET /api/v0/harnesses` names them: stream (or a stream and
+# the hook event a fact of fact-streams.tsv needs), the settings that must all be on, and why. A
+# stream whose settings aren't all on has no records to send, so its cells with no reading read
+# not graded with the settings that are off. A hook stream needs the hook on the event every
+# session fires. Session log streams need no setting, and detection doesn't report the one quota
+# checks need (`[agent] check_quota`).
+claude-code.hook	hooks.SessionStart	Claude Code runs `scry hook claude-code` only on the events settings.json lists it under
+claude-code.otel events	CLAUDE_CODE_ENABLE_TELEMETRY,OTEL_LOGS_EXPORTER,OTEL_EXPORTER_OTLP_PROTOCOL,OTEL_EXPORTER_OTLP_ENDPOINT	Claude Code exports events only with telemetry on and a logs exporter, to the agent's OTLP/HTTP receiver
+claude-code.otel spans	CLAUDE_CODE_ENABLE_TELEMETRY,CLAUDE_CODE_ENHANCED_TELEMETRY_BETA,OTEL_TRACES_EXPORTER,OTEL_EXPORTER_OTLP_PROTOCOL,OTEL_EXPORTER_OTLP_ENDPOINT	Claude Code exports spans only with telemetry and enhanced telemetry on and a traces exporter
+claude-code.otel metrics	CLAUDE_CODE_ENABLE_TELEMETRY,OTEL_METRICS_EXPORTER,OTEL_EXPORTER_OTLP_PROTOCOL,OTEL_EXPORTER_OTLP_ENDPOINT	Claude Code exports metrics only with telemetry on and a metrics exporter
+claude-code.hook SessionEnd	hooks.SessionEnd	Claude Code sends a session's end only from its `SessionEnd` hook
+codex.hook	hooks.SessionStart	Codex runs `scry hook codex` only on the events config.toml or hooks.json lists it under
+codex.otel events	otel.exporter	Codex sends log events only through `[otel] exporter` (codex:codex-rs/core/src/otel_init.rs:73 at rust-v0.172.0)
+codex.otel spans	otel.trace_exporter	Codex sends spans only through `[otel] trace_exporter` (codex:codex-rs/core/src/otel_init.rs:74 at rust-v0.172.0)
+codex.otel metrics	otel.metrics_exporter	Codex sends metrics only through `[otel] metrics_exporter` (codex:codex-rs/core/src/otel_init.rs:76-83 at rust-v0.172.0)
+codex.hook SessionEnd	hooks.SessionEnd	Codex sends a session's end only from its `SessionEnd` hook

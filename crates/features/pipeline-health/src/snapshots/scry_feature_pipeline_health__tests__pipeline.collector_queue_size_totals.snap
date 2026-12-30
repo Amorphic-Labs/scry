@@ -1,0 +1,38 @@
+---
+source: crates/features/pipeline-health/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "SELECT fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.batches`) AS `values` FROM (SELECT tuple(`data_type`, `host`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toNullable(max(value))) AS `value.batches` FROM (SELECT tenant_id, ts, event_id AS sample, host, nullIf(metric_attributes['data_type'], '') AS data_type, value FROM (SELECT tenant_id, ts, event_id, nullIf(CAST(host, 'String'), '') AS host, metric_attributes, series_start, value FROM core_scry_metric WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND metric = 'otelcol_exporter_queue_size' AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC'))) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY `metric.dimensions` ORDER BY `metric.dimensions` LIMIT {series_max:UInt32} + 1 OFFSET {page_offset:UInt64})",
+            params: [
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

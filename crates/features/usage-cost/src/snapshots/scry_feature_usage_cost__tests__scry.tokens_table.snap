@@ -1,0 +1,38 @@
+---
+source: crates/features/usage-cost/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "SELECT fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.tokens`) AS `values` FROM (SELECT tuple(`model`, `kind`, `harness`, `speed`, `billing_kind`, `account`, `account_kind`, `started_by`, `person_id`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toFloat64(sum(tokens))) AS `value.tokens` FROM (SELECT tenant_id, ts, sample, model, CAST(token_bucket.1 AS Nullable(String)) AS kind, harness, speed, billing_kind, account, account_kind, started_by, person_id, assumeNotNull(token_bucket.2) AS tokens FROM (SELECT tenant_id, ts, llm_call_id AS sample, CAST(nullIf(line_model, '') AS Nullable(String)) AS model, CAST(nullIf(harness, '') AS Nullable(String)) AS harness, CAST(nullIf(speed, '') AS Nullable(String)) AS speed, CAST(nullIf(billing_kind, '') AS Nullable(String)) AS billing_kind, CAST(nullIf(account, '') AS Nullable(String)) AS account, CAST(nullIf(account_kind, '') AS Nullable(String)) AS account_kind, CAST(nullIf(started_by, '') AS Nullable(String)) AS started_by, CAST(nullIf(person_id, '') AS Nullable(String)) AS person_id, input_uncached, cache_read, cache_write_5m, cache_write_1h, output, cache_write_unspecified FROM llm_usage_lines) ARRAY JOIN [('input_uncached', input_uncached), ('cache_read', cache_read), ('cache_write_5m', cache_write_5m), ('cache_write_1h', cache_write_1h), ('output', output), ('cache_write_unspecified', cache_write_unspecified)] AS token_bucket WHERE token_bucket.2 IS NOT NULL) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY `metric.dimensions` ORDER BY `value.tokens` DESC, `metric.dimensions` LIMIT {series_max:UInt32} + 1 OFFSET {page_offset:UInt64})",
+            params: [
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

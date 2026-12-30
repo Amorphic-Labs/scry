@@ -1,0 +1,73 @@
+# The data-health thresholds: metric, direction, green, yellow. `min` grades a share in percent,
+# higher better: green at or above green, yellow at or above yellow, else red. `max` grades a share,
+# lower better. `match` grades how far a share is from 100% either way, lower better. `count` grades
+# the numerator, lower better, with `-` for no red bound. `p95` grades a p95 reading like a count.
+# Under 100 records, a count reads yellow or red at its bounds and otherwise "not graded", and every
+# other direction reads "not graded"; a count or a p95 reads red when nothing was read.
+M1 transcript capture	min	99.9	99
+M1 files absent	count	0	0
+C1 continuity	min	99	90
+C2 logs reach raw	min	100	99
+C2 subagent logs reach raw	min	100	99
+C3 sessions with a log	min	100	99
+reporter alive	min	100	99
+dropped records	count	0	0
+held records	count	0	-
+export failures	count	0	0
+source read failures	count	0	-
+ingest lag p95 s	p95	60	900
+V1 version stamped	min	100	99
+R0 control totals	match	0	0.1
+M3 normalize coverage	min	100	99.9
+M3 kinds never mapped	count	0	0
+M3 torn lines	count	0	-
+M3 incomplete planner calls	count	0	0
+M3 incomplete model calls	count	0	0
+M3 incomplete turn usage	count	0	0
+K1 untested records unmapped	count	0	0
+K2 undeclared fields	count	0	-
+M2 OTel facet	min	99.5	95
+M4 tool calls ended	min	99.5	95
+M4 subagents reached	min	99.5	95
+M4 root turns ended	min	99.5	95
+unlinked attempt_of	max	0.5	5
+unlinked span_of	max	0.5	5
+unlinked tier_of	max	0.5	5
+unlinked parent_tool_call	max	0.5	5
+unlinked end_of	max	0.5	5
+unlinked summary_of	max	0.5	5
+M5 known outcome	min	99.5	95
+M6 sessions ended	min	99.5	90
+M6 sessions titled	min	99.5	90
+M6 sessions with an account	min	99.5	90
+M6 sessions with a folder	min	99.5	90
+M6 sessions billing known	min	99.5	90
+M6 background sessions ended	min	99.5	90
+M6 background sessions titled	min	99.5	90
+M6 background thread titles shown	min	99.5	90
+M6 background sessions with an account	min	99.5	90
+M6 background sessions with a folder	min	99.5	90
+M6 background sessions billing known	min	99.5	90
+D1 calls with a call line	min	99.9	99
+D1 ended sessions billed	min	99.9	99
+D1 metered calls correctly billed	min	99.9	99
+Q1 session read errors	max	0	0.5
+Q1 session read p95 ms	p95	200	-
+Q1 session endpoints always failing	count	0	0
+Q1 usage read errors	max	0	0.5
+Q1 usage read p95 ms	p95	1000	-
+Q1 usage endpoints always failing	count	0	0
+P1 step no end	max	0.5	5
+P1 call no end	max	0.5	5
+P1 wait no end	max	0.5	5
+P1 outcome not recorded	max	0.5	5
+P1 call billing unknown	max	0.5	5
+P1 call billing unknown at quota exhaustion	max	0.5	5
+P1 call billing unknown before a reset	max	0.5	5
+P1 call billing unknown without a rollout	max	0.5	5
+P1 call partly or fully unpriced	max	0	1
+P1 call untimed	max	0.5	5
+P1 tool call permission missing	max	0.5	5
+P1 tool call result size missing	max	0.5	5
+P1 hook run command missing	max	0.5	5
+P1 turn started by missing	max	0.5	5

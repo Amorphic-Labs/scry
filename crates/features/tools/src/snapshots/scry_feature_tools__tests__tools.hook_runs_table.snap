@@ -1,0 +1,38 @@
+---
+source: crates/features/tools/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "SELECT fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.run_count`, `value.failure_count`, `value.failure_rate`, `value.duration_ms_p50`, `value.duration_ms_p95`) AS `values` FROM (SELECT tuple(`harness`, `event`, `command`, `status`, `exit_code`, `person_id`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toFloat64(count())) AS `value.run_count`, (toFloat64(countIf(status = 'error'))) AS `value.failure_count`, (countIf(status = 'error') / nullIf(countIf(status IN ('ok', 'error', 'cancelled')), 0)) AS `value.failure_rate`, (quantileExactInclusiveOrNull(0.5)(toFloat64(duration_ms))) AS `value.duration_ms_p50`, (quantileExactInclusiveOrNull(0.95)(toFloat64(duration_ms))) AS `value.duration_ms_p95` FROM (SELECT run.tenant_id AS tenant_id, run.ts AS ts, run.event_id AS sample, CAST(nullIf(toString(splitByChar('.', stream)[1]), '') AS Nullable(String)) AS harness, CAST(nullIf(toString(run.event), '') AS Nullable(String)) AS event, CAST(nullIf(toString(run.command), '') AS Nullable(String)) AS command, CAST(nullIf(toString(run.status), '') AS Nullable(String)) AS status, CAST(nullIf(toString(run.exit_code), '') AS Nullable(String)) AS exit_code, CAST(nullIf(toString(host_person_id), '') AS Nullable(String)) AS person_id, run.duration_ms AS duration_ms FROM (SELECT tenant_id, event_id, ts, host, stream, event, command, status, exit_code, duration_ms FROM core_hook_run WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')) AS run LEFT JOIN (SELECT identity AS host_identity, person_id AS host_person_id, is_shared AS is_shared_host FROM core_people WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND identity_kind = 'host') AS host_people ON host_people.host_identity = toString(run.host)) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY `metric.dimensions` ORDER BY `value.run_count` DESC, `metric.dimensions` LIMIT {series_max:UInt32} + 1 OFFSET {page_offset:UInt64})",
+            params: [
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

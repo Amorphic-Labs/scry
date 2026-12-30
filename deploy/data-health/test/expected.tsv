@@ -1,0 +1,10 @@
+# The cells rows.tsv should read: one it reads; one of a used harness (one with a session log
+# since the window's start) it reads only grey of; two of a harness with no session log since then,
+# though it has records in the window; one of a harness with none in the 7 days; and one of a stream
+# that isn't set up.
+capture	at green
+raw store	claude-code.hook
+link	codex.rollout
+capture	codex.hook
+capture	grok-build.updates
+capture	claude-code.otel spans

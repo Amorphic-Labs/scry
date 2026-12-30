@@ -1,0 +1,24 @@
+name: Bug report
+description: Something in scry is broken or shows a wrong figure
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. scry's pages, logs and data can hold your prompts, code and secrets, so read what you paste and replace private content with invented text.
+
+        Report a security problem [privately](https://github.com/Amorphic-Labs/scry/security/policy) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Version and status
+      description: The output of `scry --version` and `scry status`.
+      render: text
+    validations:
+      required: true

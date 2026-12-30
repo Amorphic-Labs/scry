@@ -1,0 +1,74 @@
+# The cells that should have a reading whenever their harness wrote a session log since the
+# 24-hour window's start: stage, stream. One with no reading but grey ones reads red, "no
+# records", since a stream that sends nothing returns no rows; it reads not graded when its stream
+# isn't set up (setup.tsv) or its harness wrote no session log since then, and not used when its
+# harness wrote none in the 7 days. Where a poll has nothing to read,
+# its quota cells read red: an install with `[agent] check_quota` off, or a Codex login the poll
+# skips (an API key, or credentials in the OS keyring), reads codex.quota's, as a Claude Code login
+# with no usage cache reads claude-code.quota's.
+# T3 Code state isn't expected, so it is graded only when it sends records.
+# Grok Build's optional SDK and OTLP exporter have no setup signal. Their own
+# records trigger checks; CLI updates alone imply neither source.
+capture	antigravity.transcript
+raw store	antigravity.transcript
+normalize	antigravity.transcript
+derived	antigravity.transcript
+api read	antigravity
+page	antigravity
+capture	claude-code.transcript
+capture	claude-code.hook
+capture	claude-code.otel events
+capture	claude-code.otel spans
+capture	claude-code.otel metrics
+capture	codex.rollout
+capture	codex.hook
+capture	codex.otel events
+capture	codex.otel spans
+capture	grok-build.updates
+capture	scry.agent
+capture	scry.collector
+raw store	claude-code.transcript
+raw store	claude-code.hook
+raw store	claude-code.quota
+raw store	claude-code.otel events
+raw store	claude-code.otel spans
+raw store	claude-code.otel metrics
+raw store	codex.rollout
+raw store	codex.hook
+raw store	codex.quota
+raw store	codex.otel events
+raw store	codex.otel spans
+raw store	codex.otel metrics
+raw store	grok-build.updates
+normalize	claude-code.transcript
+normalize	claude-code.hook
+normalize	claude-code.quota
+normalize	claude-code.otel events
+normalize	claude-code.otel spans
+normalize	claude-code.otel metrics
+normalize	codex.rollout
+normalize	codex.hook
+normalize	codex.quota
+normalize	codex.otel events
+normalize	codex.otel spans
+normalize	codex.otel metrics
+normalize	grok-build.updates
+normalize	scry.agent
+normalize	scry.collector
+normalize	scry.server
+link	claude-code.transcript
+link	claude-code.otel events
+link	claude-code.otel spans
+link	codex.rollout
+link	codex.otel events
+link	grok-build.updates
+derived	claude-code.transcript
+derived	codex.rollout
+derived	grok-build.updates
+api read	claude-code
+api read	codex
+api read	grok-build
+api read	all
+page	claude-code
+page	codex
+page	grok-build

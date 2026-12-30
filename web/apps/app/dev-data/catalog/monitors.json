@@ -1,0 +1,1072 @@
+[
+  {
+    "category": "data_loss",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 1.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "An agent dropped records before they reached the collector, so they are lost: its state disk was full (state_disk_full), a spool write failed (spool_write_failed), a spool file didn't parse (spool_unreadable), a hook came for a harness with no hook stream (no_hook_stream), or a hook payload was over 16 MiB (too_large).",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": ["reason"],
+    "id": "00000000-0000-4000-8000-000000000018",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Agent dropping records",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "install"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.agent_dropped_records",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "kind": "match",
+      "severity": "warning"
+    },
+    "delay_seconds": 60,
+    "description": "A turn called one tool with the same arguments, and it failed, three or more times in the last hour: the agent is repeating a step that doesn't work. A call that waits on an agent, a question, a schedule or a plan's approval isn't counted, nor is a Codex call whose outcome its rollout doesn't record.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": ["session_id", "turn_id", "tool", "arguments_digest"],
+    "id": "00000000-0000-4000-8000-000000000019",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Agent looping",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "parameters": [
+        {
+          "default": "3",
+          "name": "failed_calls_min",
+          "type": "UInt32",
+          "value": "3"
+        }
+      ],
+      "source": "sql",
+      "sql": "SELECT lower(hex(session_id)) AS session_id, lower(hex(assumeNotNull(turn_id))) AS turn_id,\n    harness, tool, assumeNotNull(arguments_digest) AS arguments_digest, count() AS calls,\n    countIf(status = 'error') AS failed_calls, min(ts) AS first_called_at, max(ts) AS last_called_at\nFROM (\n    SELECT session_id, turn_id, harness, tool, arguments_digest, status, ts FROM tool_calls\n    WHERE turn_id IS NOT NULL AND arguments_digest IS NOT NULL\n      AND category NOT IN ('agent_message', 'question', 'schedule', 'plan'))\nGROUP BY session_id, turn_id, harness, tool, arguments_digest\nHAVING failed_calls >= {failed_calls_min:UInt32}"
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "resource",
+    "condition": {
+      "comparison": "at_most",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 1073741824.0
+        },
+        "warning": {
+          "resolve_at": null,
+          "value": 2147483648.0
+        }
+      }
+    },
+    "delay_seconds": 60,
+    "description": "The disk of an agent's state folder and spool has 2 GiB or less free, twice the agent's floor, a warning; at 1 GiB it is critical, and below 1 GiB the agent spools no telemetry request, and below 64 MiB no hook record; one it can't spool is lost.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": ["host"],
+    "id": "00000000-0000-4000-8000-000000000017",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Agent state disk low",
+    "on_no_data": "keep",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "install"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.agent_state_disk_free_bytes",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 300,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "kind": "match",
+      "severity": "critical"
+    },
+    "delay_seconds": 60,
+    "description": "A tool call has run for 30 minutes or more with no result, and its session has made no tool call since: the tool may be hung, or waiting for input nobody sees. A call that waits on an agent, a question, a schedule or a plan's approval isn't counted. The monitor reads the calls of the last 24 hours, so a call hung for longer stops matching.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["session_id", "tool_call_id"],
+    "id": "00000000-0000-4000-8000-00000000001a",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Agent stuck",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "parameters": [
+        {
+          "default": "30",
+          "name": "running_minutes_min",
+          "type": "UInt32",
+          "value": "30"
+        }
+      ],
+      "source": "sql",
+      "sql": "WITH last_tool_calls AS (\n    SELECT session_id, max(ts) AS last_called_at FROM tool_calls GROUP BY session_id)\nSELECT lower(hex(call.session_id)) AS session_id, lower(hex(call.tool_call_id)) AS tool_call_id,\n    call.harness AS harness, call.tool AS tool, call.ts AS started_at,\n    intDiv(dateDiff('second', call.ts, fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')), 60) AS running_minutes\nFROM tool_calls AS call\nINNER JOIN last_tool_calls ON last_tool_calls.session_id = call.session_id\nWHERE call.end_time IS NULL\n  AND call.category NOT IN ('agent_message', 'question', 'schedule', 'plan')\n  AND call.ts = last_tool_calls.last_called_at\n  AND running_minutes >= {running_minutes_min:UInt32}"
+    },
+    "range_seconds": 86400,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "kind": "match",
+      "severity": "warning"
+    },
+    "delay_seconds": 60,
+    "description": "A session sat idle past its prompt cache's lifetime five or more times in the last hour, so each next call wrote the cache again at the write price.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["session_id"],
+    "id": "00000000-0000-4000-8000-00000000001b",
+    "is_enabled": false,
+    "is_per_group": true,
+    "name": "Cache missed after idle",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "parameters": [
+        {
+          "default": "5",
+          "name": "misses_min",
+          "type": "UInt32",
+          "value": "5"
+        }
+      ],
+      "source": "sql",
+      "sql": "SELECT lower(hex(session_id)) AS session_id, harness, count() AS misses,\n    max(idle_seconds) AS idle_seconds_max, max(ts) AS last_missed_at\nFROM llm_call_idle_gaps\nWHERE is_idle_past_cache_ttl\nGROUP BY session_id, harness\nHAVING misses >= {misses_min:UInt32}"
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "setup",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": null,
+        "warning": {
+          "resolve_at": null,
+          "value": 1.0
+        }
+      }
+    },
+    "delay_seconds": 60,
+    "description": "",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-000000000014",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Claude Code prompts not logged",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [
+        {
+          "dimension": "harness",
+          "value": "claude-code"
+        }
+      ],
+      "metric_id": "pipeline.redacted_prompts",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 3600,
+    "setting_key": "OTEL_LOG_USER_PROMPTS",
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "setup",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": null,
+        "warning": {
+          "resolve_at": null,
+          "value": 1.0
+        }
+      }
+    },
+    "delay_seconds": 60,
+    "description": "",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-000000000015",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Claude Code request bodies not logged",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [
+        {
+          "dimension": "harness",
+          "value": "claude-code"
+        }
+      ],
+      "metric_id": "pipeline.requests_without_body_logging",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 3600,
+    "setting_key": "OTEL_LOG_RAW_API_BODIES",
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "setup",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": null,
+        "warning": {
+          "resolve_at": null,
+          "value": 1.0
+        }
+      }
+    },
+    "delay_seconds": 60,
+    "description": "",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-000000000013",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Claude Code tool details redacted",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [
+        {
+          "dimension": "harness",
+          "value": "claude-code"
+        }
+      ],
+      "metric_id": "pipeline.redacted_tool_details",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 3600,
+    "setting_key": "OTEL_LOG_TOOL_DETAILS",
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "resource",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 0.9
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "ClickHouse has used 90% of its memory cap for five minutes, where inserts and queries start to fail.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-00000000000f",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "ClickHouse memory near its cap",
+    "on_no_data": "keep",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "install"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.clickhouse_memory_share",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 120,
+    "setting_key": null,
+    "trigger_after_runs": 5,
+    "trigger_from_runs": 5
+  },
+  {
+    "category": "resource",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 0.9
+        },
+        "warning": {
+          "resolve_at": null,
+          "value": 0.5
+        }
+      }
+    },
+    "delay_seconds": 60,
+    "description": "A table's patch parts hold half of ClickHouse's cap on them (max_uncompressed_bytes_in_patches), a warning; at 90% it is critical, and at the cap ClickHouse refuses the lightweight deletes that store each session's steps and call lines anew, so the timeline and costs stop updating.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-00000000001c",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "ClickHouse patch parts near their cap",
+    "on_no_data": "keep",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "install"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.clickhouse_patch_share",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 300,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "setup",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": null,
+        "warning": {
+          "resolve_at": null,
+          "value": 1.0
+        }
+      }
+    },
+    "delay_seconds": 60,
+    "description": "",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-000000000016",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Codex prompts not logged",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [
+        {
+          "dimension": "harness",
+          "value": "codex"
+        }
+      ],
+      "metric_id": "pipeline.redacted_prompts",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 3600,
+    "setting_key": "otel.log_user_prompt",
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "data_loss",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 800.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "The collector's export queue holds 80% of its 1,000 requests: ClickHouse is slow or down, and a full queue refuses records.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-000000000001",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Collector queue filling",
+    "on_no_data": "keep",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "install"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.collector_queue_size",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 300,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 50000000000.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "Estimated spend of one billing kind over the last 24 hours reached $50.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["billing_kind"],
+    "id": "00000000-0000-4000-8000-000000000008",
+    "is_enabled": false,
+    "is_per_group": true,
+    "name": "Daily spend",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "usage.cost_estimated",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 86400,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "resource",
+    "condition": {
+      "comparison": "at_most",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 2147483648.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "The data disk has 2 GiB or less free, twice the free-space guard's limit.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-000000000010",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Data disk low",
+    "on_no_data": "keep",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "install"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.data_disk_free_bytes",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 300,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 3.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "A hook command failed three or more times in the last hour.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["harness", "command"],
+    "id": "00000000-0000-4000-8000-000000000007",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Hook failing",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "tools.hook_runs",
+      "source": "metric",
+      "value_name": "failure_count"
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "data_loss",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 1.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "Records that don't parse: raw keeps them, and no page shows them.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": ["harness"],
+    "id": "00000000-0000-4000-8000-00000000000d",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Malformed records",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.malformed",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 20,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 0.25
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "An MCP server's tools failed on a quarter or more of their calls in the last hour, over 20 or more calls.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["harness", "mcp_server"],
+    "id": "00000000-0000-4000-8000-000000000006",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "MCP server failing",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [
+        {
+          "dimension": "kind",
+          "value": "mcp"
+        }
+      ],
+      "metric_id": "tools.calls",
+      "source": "metric",
+      "value_name": "failure_rate"
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "data_loss",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 1.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "A scan's or link cursor's loop, a linker's settle loop or the replay runner has failed its passes for five minutes, so its work waits.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": ["loop"],
+    "id": "00000000-0000-4000-8000-00000000000b",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Pipeline loop failing",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "install"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.loop_failures",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 120,
+    "setting_key": null,
+    "trigger_after_runs": 5,
+    "trigger_from_runs": 5
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_most",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 0.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "At the recent rate, a quota window runs out before it resets.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["harness", "account", "window"],
+    "id": "00000000-0000-4000-8000-000000000003",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Quota runs out before it resets",
+    "on_no_data": "keep",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "quota.runway_margin_seconds",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 900,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 90.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "A quota window of one account is 90% used.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["harness", "account", "window"],
+    "id": "00000000-0000-4000-8000-000000000002",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Quota window nearly used",
+    "on_no_data": "keep",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "quota.used_percent",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 900,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 5.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "Five or more rate-limit errors in ten minutes.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": ["harness"],
+    "id": "00000000-0000-4000-8000-000000000004",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Rate-limit burst",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [
+        {
+          "dimension": "class",
+          "value": "rate_limit"
+        }
+      ],
+      "metric_id": "latency.errors",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "data_loss",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 1.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "The agent's free-space guard refused records because the data disk is nearly full.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": [],
+    "id": "00000000-0000-4000-8000-00000000000e",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Records refused for disk space",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "install"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.agent_refusals",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 20000000000.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "One session's estimated spend of one billing kind over the last 24 hours reached $20.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["session_id", "billing_kind"],
+    "id": "00000000-0000-4000-8000-000000000009",
+    "is_enabled": false,
+    "is_per_group": true,
+    "name": "Session spend",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "usage.session_cost_estimated",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 86400,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 20,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 60000.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "A model's p95 request time over the last hour reached a minute, over 20 or more calls.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["model"],
+    "id": "00000000-0000-4000-8000-00000000000a",
+    "is_enabled": false,
+    "is_per_group": true,
+    "name": "Slow model calls",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "latency.request_ms",
+      "source": "metric",
+      "value_name": "p95"
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "behaviour",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 20,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 0.25
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "A tool failed on a quarter or more of its calls in the last hour, over 20 or more calls.",
+    "disabled_until": null,
+    "every_seconds": 300,
+    "group_by": ["tool"],
+    "id": "00000000-0000-4000-8000-000000000005",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Tool failing",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "tools.calls",
+      "source": "metric",
+      "value_name": "failure_rate"
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  },
+  {
+    "category": "data_loss",
+    "condition": {
+      "comparison": "at_least",
+      "kind": "threshold",
+      "min_count": 0,
+      "thresholds": {
+        "critical": {
+          "resolve_at": null,
+          "value": 1.0
+        },
+        "warning": null
+      }
+    },
+    "delay_seconds": 60,
+    "description": "Well-formed records that no normalizer maps: their facts are missing from every page.",
+    "disabled_until": null,
+    "every_seconds": 60,
+    "group_by": ["harness", "stream", "record_kind"],
+    "id": "00000000-0000-4000-8000-00000000000c",
+    "is_enabled": true,
+    "is_per_group": true,
+    "name": "Unmapped records",
+    "on_no_data": "resolve",
+    "origin": {
+      "is_edited": false,
+      "kind": "builtin",
+      "scope": "tenant"
+    },
+    "query": {
+      "filters": [],
+      "metric_id": "pipeline.unmapped",
+      "source": "metric",
+      "value_name": null
+    },
+    "range_seconds": 3600,
+    "setting_key": null,
+    "trigger_after_runs": 1,
+    "trigger_from_runs": 1
+  }
+]

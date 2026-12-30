@@ -1,0 +1,19 @@
+{
+  "model": "opus",
+  "permissions": {
+    "allow": ["Bash(git status)", "Read(./src/**)"],
+    "deny": ["Read(./.env)"]
+  },
+  "env": {
+    "EDITOR": "vim"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "echo checked >> /tmp/user-hook.log" }]
+      }
+    ]
+  },
+  "statusLine": { "type": "command", "command": "date +%H:%M" }
+}

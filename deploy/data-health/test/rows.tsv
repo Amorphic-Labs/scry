@@ -1,0 +1,71 @@
+capture	C1 continuity	at green	99	100	24h
+capture	C1 continuity	at yellow	90	100	24h
+capture	C1 continuity	under yellow	899	1000	24h
+capture	C1 continuity	under the floor	99	99	24h
+capture	C1 continuity	codex.otel metrics	0	0	24h
+link	unlinked tier_of	at green	5	1000	7d
+link	unlinked tier_of	at yellow	50	1000	7d
+link	unlinked tier_of	over yellow	51	1000	7d
+raw store	ingest lag p95 s	at green	60	100	24h
+raw store	ingest lag p95 s	at yellow	900	100	24h
+raw store	ingest lag p95 s	over yellow	901	100	24h
+raw store	ingest lag p95 s	over yellow	1900	100	2026-11-07T08
+raw store	ingest lag p95 s	over yellow	1200	100	2026-11-07T03
+raw store	V1 version stamped	over yellow	99	100	24h
+raw store	ingest lag p95 s	nothing read	0	0	24h
+capture	held records	scry.agent	3	24	24h
+normalize	M3 normalize coverage	a yellow hour	1000	1000	24h
+normalize	M3 normalize coverage	a yellow hour	999	1000	2026-11-07T05
+normalize	M3 normalize coverage	a red hour	2000	2000	24h
+normalize	M3 normalize coverage	a red hour	999	1000	2026-11-07T05
+normalize	M3 normalize coverage	a red hour	500	1000	2026-11-07T06
+normalize	M3 normalize coverage	a small hour	1000	1000	24h
+normalize	M3 normalize coverage	a small hour	1	2	2026-11-07T08
+normalize	M3 normalize coverage	claude-code.transcript	5000	5000	24h
+normalize	K2 undeclared fields	claude-code.transcript	3	5000	7d
+raw store	ingest lag p95 s	claude-code.quota	2	50	24h
+raw store	ingest lag p95 s	under the floor	3	2	24h
+api read	Q1 session read p95 ms	under the floor	150	30	7d
+raw store	ingest lag p95 s	a thin hour	10	5000	24h
+raw store	ingest lag p95 s	a thin hour	1000	1	2026-11-07T05
+normalize	M3 kinds never mapped	a thin hour	0	100	24h
+normalize	M3 kinds never mapped	a thin hour	1	2	2026-11-07T05
+normalize	R0 control totals	counted once	1000	1000	24h
+normalize	R0 control totals	counted a little over	1001	1000	24h
+normalize	R0 control totals	counted twice	2000	1000	24h
+normalize	R0 control totals	counted short	998	1000	24h
+normalize	R0 control totals	counted with no raw	5	0	24h
+normalize	K1 untested records unmapped	a count at the floor	0	100	24h
+normalize	K1 untested records unmapped	a count under the floor	0	99	24h
+capture	dropped records	a defect under the floor	1	4	24h
+normalize	M3 normalize coverage	a small stream	3	4	24h
+normalize	K1 untested records unmapped	a small stream	0	4	24h
+api read	Q1 session read errors	codex	0	102	7d
+page	P1 call billing unknown	codex	0	400	7d
+page	P1 call billing unknown without a rollout	codex	240	600	7d
+use	session logs written	claude-code	3	3	24h
+use	session logs written	codex	0	0	24h
+use	session logs written	codex	2	2	7d
+use	session logs written	grok-build	0	0	24h
+use	session logs written	grok-build	0	0	7d
+normalize	M3 torn lines	a small stream	1	1	24h
+note	M3 torn lines	a small stream	half-written by the harness in rollout-a.jsonl		normalize
+normalize	R0 control totals	codex.otel events	500	500	24h
+setup	not set up: OTEL_TRACES_EXPORTER off	claude-code.otel spans	0	1	24h
+setup	not set up: OTEL_LOGS_EXPORTER off	claude-code.otel events	0	1	24h
+page	P1 call untimed	claude-code	60	500	7d
+page	P1 tool call permission missing	codex	60	500	7d
+derived	M6 sessions ended	codex.rollout	150	200	7d
+setup	not set up: hooks.SessionEnd off	claude-code.hook SessionEnd	0	1	24h
+derived	M6 sessions ended	claude-code.transcript	100	200	7d
+link	unlinked tier_of	broken in the last day	30	20000	7d
+link	unlinked tier_of	broken in the last day	0	90	2026-11-05T05
+link	unlinked tier_of	broken in the last day	12	60	2026-11-07T05
+link	unlinked tier_of	broken in the last day	18	60	2026-11-07T06
+link	unlinked tier_of	too few in the last day	12	20000	7d
+link	unlinked tier_of	too few in the last day	12	60	2026-11-07T05
+capture	C3 sessions with a log	active in many hours	40	40	7d
+capture	C3 sessions with a log	active in many hours	30	30	2026-11-07T00
+capture	C3 sessions with a log	active in many hours	30	30	2026-11-07T01
+capture	C3 sessions with a log	active in many hours	30	30	2026-11-07T02
+capture	C3 sessions with a log	active in many hours	30	30	2026-11-07T03

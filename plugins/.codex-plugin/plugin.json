@@ -1,0 +1,10 @@
+{
+  "name": "scry",
+  "description": "Query your own coding-agent telemetry through scry's MCP server",
+  "mcpServers": {
+    "scry": {
+      "type": "http",
+      "url": "http://127.0.0.1:4320/mcp"
+    }
+  }
+}

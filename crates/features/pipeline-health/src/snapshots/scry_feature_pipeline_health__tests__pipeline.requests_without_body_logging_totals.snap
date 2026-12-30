@@ -1,0 +1,38 @@
+---
+source: crates/features/pipeline-health/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "SELECT fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.requests`) AS `values` FROM (SELECT tuple(`harness`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toFloat64(countIf(NOT has_body))) AS `value.requests` FROM (SELECT tenant_id, ts, concat(event_id, toString(record)) AS sample, nullIf(splitByChar('.', stream)[1], '') AS harness, ifNull(hex(session_id), '') IN (SELECT ifNull(hex(session_id), '') FROM core_pipeline_range WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') - INTERVAL 1 HOUR AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') + INTERVAL 1 HOUR AND stream = 'claude-code.otel' AND record_kind IN ('api_request', 'api_request_body') AND (ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') OR (record_kind = 'api_request_body' AND ifNull(first_ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC'), toStartOfHour(ts) < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND mapped_count + duplicate_count + arraySum(mapValues(skipped_count_by_rule)) + unmapped_count + malformed_count > 1))) GROUP BY session_id HAVING maxIf(toNullable(ts), record_kind = 'api_request_body') >= least(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC'), maxIf(ts, record_kind = 'api_request') - INTERVAL 1 HOUR)) OR ifNull(session_id IN (WITH toInt128(1000000000) AS skew_ns, crossing_requests AS (SELECT session_id, toUnixTimestamp64Nano(ts) - toInt128(duration_ms) * 1000000 AS start_ns FROM core_llm_call_otel WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND stream = 'claude-code.otel' AND start_ns - skew_ns < toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC'))) SELECT request.session_id FROM crossing_requests AS request INNER JOIN (SELECT session_id, ts, ifNull(first_ts, if(mapped_count + duplicate_count + arraySum(mapValues(skipped_count_by_rule)) + unmapped_count + malformed_count > 1, toStartOfHour(ts), ts)) AS first_body FROM core_pipeline_range WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts >= (SELECT ifNull(fromUnixTimestamp64Nano(minOrNull(accurateCastOrNull(start_ns - skew_ns, 'Int64')), 'UTC'), fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC')) FROM crossing_requests) AND stream = 'claude-code.otel' AND record_kind = 'api_request_body' AND session_id IN (SELECT session_id FROM crossing_requests)) AS body ON body.session_id = request.session_id WHERE request.start_ns BETWEEN toUnixTimestamp64Nano(body.first_body) - skew_ns AND toUnixTimestamp64Nano(body.ts) + skew_ns), false) AS has_body FROM core_pipeline_range ARRAY JOIN range(mapped_count + duplicate_count + arraySum(mapValues(skipped_count_by_rule)) + unmapped_count + malformed_count) AS record WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND ((stream = 'claude-code.otel' AND record_kind = 'api_request'))) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY `metric.dimensions` ORDER BY `metric.dimensions` LIMIT {series_max:UInt32} + 1 OFFSET {page_offset:UInt64})",
+            params: [
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

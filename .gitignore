@@ -1,0 +1,21 @@
+# Rust (Cargo writes target/ only at the workspace root)
+/target/
+**/*.rs.bk
+*.pdb
+rustc-ice-*.txt
+
+# Snapshots awaiting review (insta)
+*.snap.new
+*.pending-snap
+
+# Local environment and scratch
+.env*
+!.env.example
+mise.local.toml
+.context/
+
+# Agent tools
+.claude/settings.local.json
+.claude/worktrees/
+# Entire's settings switch on session recording, which a push would publish.
+/.entire/

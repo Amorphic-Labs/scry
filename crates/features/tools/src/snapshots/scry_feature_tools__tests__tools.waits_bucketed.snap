@@ -1,0 +1,62 @@
+---
+source: crates/features/tools/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "WITH (SELECT arraySort(groupArray(DISTINCT toStartOfInterval(`metric.sample`, INTERVAL {bucket_count:UInt32} HOUR, {time_zone:String}))) FROM (SELECT fromUnixTimestamp64Nano(least(toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC')) + number * {grid_step_ns:Int64}, toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')) - 1), 'UTC') AS `metric.sample` FROM numbers(intDiv(toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')) - toUnixTimestamp64Nano(fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC')) - 1, {grid_step_ns:Int64}) + 2))) AS `metric.grid` SELECT `metric.grid`[`metric.bucket`] AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.wait_count`, `value.wait_ms`, `value.wait_ms_p95`) AS `values` FROM (SELECT * FROM (SELECT * FROM (SELECT indexOfAssumeSorted(`metric.grid`, toStartOfInterval(ts, INTERVAL {bucket_count:UInt32} HOUR, {time_zone:String})) AS `metric.bucket`, tuple(`harness`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toFloat64(count())) AS `value.wait_count`, (toFloat64(sum(ifNull(wait_ms, 0)))) AS `value.wait_ms`, (quantileExactInclusiveOrNull(0.95)(toFloat64(wait_ms))) AS `value.wait_ms_p95`, dense_rank() OVER (ORDER BY `metric.dimensions`) AS `metric.group` FROM (WITH (SELECT groupUniqArray(session_id) FROM (SELECT session_id FROM core_session_step WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND kind = 'wait')) AS wait_sessions SELECT wait.tenant_id AS tenant_id, wait.ts AS ts, wait.event_id AS sample, CAST(nullIf(toString(splitByChar('.', stream)[1]), '') AS Nullable(String)) AS harness, CAST(nullIf(toString(wait.wait_kind), '') AS Nullable(String)) AS wait_kind, CAST(nullIf(toString(call.name), '') AS Nullable(String)) AS tool, CAST(nullIf(toString(call.tool_kind), '') AS Nullable(String)) AS kind, CAST(nullIf(toString(call.server), '') AS Nullable(String)) AS mcp_server, CAST(nullIf(toString(wait.permission_decision), '') AS Nullable(String)) AS permission_decision, CAST(nullIf(toString(wait.decision_source), '') AS Nullable(String)) AS decision_source, CAST(nullIf(toString(host_person_id), '') AS Nullable(String)) AS person_id, if(wait.end IS NULL OR wait.end < wait.start, NULL, toUInt64(dateDiff('millisecond', wait.start, wait.end))) AS wait_ms FROM (SELECT * FROM (SELECT * FROM core_session_step WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND session_id IN (SELECT arrayJoin(wait_sessions)) AND (session_id, linker_version, generation) IN ( SELECT unit, newest.1, newest.2 FROM ( SELECT unit, max((linker_version, generation)) AS newest FROM core_link WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND linker = 'core.session_steps' AND kind = 'batch' AND unit IN (SELECT arrayJoin(wait_sessions)) GROUP BY unit))) WHERE kind = 'wait' AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')) AS wait LEFT JOIN (SELECT event_id, name, tool_kind, server FROM (SELECT * FROM (SELECT * FROM core_session_step WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND session_id IN (SELECT arrayJoin(wait_sessions)) AND (session_id, linker_version, generation) IN ( SELECT unit, newest.1, newest.2 FROM ( SELECT unit, max((linker_version, generation)) AS newest FROM core_link WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND linker = 'core.session_steps' AND kind = 'batch' AND unit IN (SELECT arrayJoin(wait_sessions)) GROUP BY unit))) WHERE kind = 'tool_call' AND true)) AS call ON call.event_id = wait.parent_id LEFT JOIN (SELECT identity AS host_identity, person_id AS host_person_id, is_shared AS is_shared_host FROM core_people WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND identity_kind = 'host') AS host_people ON host_people.host_identity = toString(wait.host)) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND `person_id` IN ({filter_0:String}) GROUP BY `metric.dimensions`, `metric.bucket` HAVING throwIf(`metric.bucket` = 0 AND count() > 0, 'a bucket start is missing from the series grid') = 0) WHERE `metric.group` > {page_offset:UInt64} AND `metric.group` <= {page_offset:UInt64} + {series_max:UInt32} + 1 ORDER BY `metric.dimensions`, `metric.group`, `metric.bucket` WITH FILL FROM 1 TO length(`metric.grid`) + 1) WHERE `metric.group` > 0)",
+            params: [
+                Param {
+                    name: "filter_0",
+                    value: Text(
+                        "x",
+                    ),
+                },
+                Param {
+                    name: "time_zone",
+                    value: Text(
+                        "America/Los_Angeles",
+                    ),
+                },
+                Param {
+                    name: "bucket_count",
+                    value: UInt32(
+                        1,
+                    ),
+                },
+                Param {
+                    name: "grid_step_ns",
+                    value: Int64(
+                        900000000000,
+                    ),
+                },
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

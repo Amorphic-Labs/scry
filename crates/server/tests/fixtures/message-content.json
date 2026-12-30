@@ -1,0 +1,33 @@
+[
+  {
+    "kind": "blocks",
+    "blocks": [
+      {
+        "type": "tool_result",
+        "tool_call_id": null,
+        "content": { "kind": "inline", "text": "a" },
+        "is_error": false
+      },
+      {
+        "type": "tool_result",
+        "tool_call_id": null,
+        "content": {
+          "kind": "stored",
+          "row_id": "07070707070707070707070707070707",
+          "text": "b",
+          "revision": { "normalizer_version": 3, "content_hash": "9007199254740993" }
+        },
+        "is_error": false
+      },
+      {
+        "type": "tool_result",
+        "tool_call_id": null,
+        "content": { "kind": "unstored", "row_id": "08080808080808080808080808080808" },
+        "is_error": false
+      }
+    ],
+    "revision": { "normalizer_version": 2, "content_hash": "18446744073709551615" }
+  },
+  { "kind": "unstored" },
+  { "kind": "withheld", "harness": "codex", "setting": "log_user_prompt", "length": null }
+]

@@ -1,0 +1,70 @@
+name: Build binary
+
+# The release `scry` binary, with the web app embedded, that `just install` downloads. Only pushes
+# to main: nothing installs a pull request's build. A workflow of its own, with no concurrency
+# group, so CI's group never holds or cancels a commit's build. Builds are assets of one draft
+# release, which Actions storage doesn't count; a draft makes no tag.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  build-binary:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+        with:
+          install_args: just zig github:rust-cross/cargo-zigbuild github:EmbarkStudios/cargo-about
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          working-directory: web
+          # devEngines.runtime in web/package.json is the one Node pin; Vite+ reads it locally too.
+          node-version-file: package.json
+          cache: true
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - run: just build-release
+      # So a dependency without a licence text, or under a licence deny.toml doesn't accept, fails
+      # here, on the commit that brings it, and not at the next release.
+      - run: just third-party-licenses
+      # Blacksmith serves actions/cache from its own free store, so the hand-off costs no GitHub
+      # storage, and the build's code never holds the publish job's write token.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/x86_64-unknown-linux-musl/release/scry
+          # The run id keeps another job on main from reserving the key before this build saves it.
+          key: scry-binary-${{ github.sha }}-${{ github.run_id }}
+
+  publish:
+    needs: build-binary
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/x86_64-unknown-linux-musl/release/scry
+          key: scry-binary-${{ github.sha }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+      # The draft release must exist before the first run (`gh release create ci-builds --draft`),
+      # so overlapping runs can't each create one. A release holds at most 1,000 assets, so the
+      # newest 500 are kept. An overlapping run may delete the same old asset first, so a failed
+      # delete is no failure.
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cp target/x86_64-unknown-linux-musl/release/scry "scry-$GITHUB_SHA"
+          gh release upload ci-builds "scry-$GITHUB_SHA" --clobber
+          assets="$(gh release view ci-builds --json apiUrl --jq .apiUrl)/assets"
+          gh api --paginate --slurp "$assets?per_page=100" | jq -r 'add | sort_by(.created_at) | reverse | .[500:][] | .url' |
+            xargs -r -n 1 sh -c 'gh api -X DELETE "$1" || true' _

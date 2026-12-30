@@ -1,0 +1,1175 @@
+# scry's price supplement. It holds only what the vendored genai-prices snapshot lacks or prices
+# wrongly, and its models' match rules are tried before the snapshot's. Each model cites the
+# provider's pricing page and the day it was read; a model with no published price stays out, so its
+# calls show as unpriced. Prices are US dollars per million tokens, as decimal strings.
+#
+# A model the snapshot lacks has all its rows here. A model the snapshot has (same id) amends the
+# snapshot's entry: its match rules replace the snapshot's, each of its rows replaces the
+# snapshot's rows of that row's key (bucket, speed, service_tier, region, prompt_tier) on every
+# day, the snapshot's other rows stay as it dates them, and its context window and long-prompt
+# size replace the snapshot's where it gives them.
+#
+# A model's rows: one [[model.price]] per (speed, service_tier, region, prompt_tier) the page
+# prices, from the model's effective_from or the row's own; a bucket the page doesn't price is
+# left out. prompt_tier "long" applies above the model's long_prompt_above_tokens, counting every
+# input token (uncached, cache reads and writes).
+#
+# A model's region_multipliers price each named region at that multiple of every region-less row
+# the model ends with, its snapshot rows included: base and long, every speed and day. The US
+# region's 1.1: "specifying US-only inference through the inference_geo parameter incurs a 1.1x
+# multiplier on all token pricing categories, including input tokens, output tokens, cache writes,
+# and cache reads" (Data residency pricing); "Data residency multipliers apply on top of fast mode
+# pricing" (Fast mode pricing); the page applies it to Claude Haiku 5.5's over-100,000-token
+# prices too. Both sections are on https://platform.claude.com/docs/en/about-claude/pricing.
+
+[[model]]
+# Claude Fable 5.2. Context window from https://platform.claude.com/docs/en/models/fable-5-2/overview.
+id = "claude-fable-5-2"
+equals = ["claude-fable-5-2"]
+starts_with = ["claude-fable-5-2-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-17"
+region_multipliers = { us = "1.1" }
+
+# base prices verbatim from Model pricing
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "8"
+cache_read = "0.20"
+cache_write_5m = "10"
+cache_write_1h = "16"
+output = "40"
+
+# input 16 and output 80 verbatim from Fast mode pricing; cache prices = fast input x the caching multipliers (5m write 1.25x, 1h write 2x, read 0.025x): "Prompt caching multipliers apply on top of fast mode pricing" (Fast mode pricing)
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "16"
+cache_read = "0.4"
+cache_write_5m = "20"
+cache_write_1h = "32"
+output = "80"
+
+[[model]]
+# Claude Mythos 5.2, for verified organizations only. Context window from https://platform.claude.com/docs/en/models/mythos-5-2/overview.
+id = "claude-mythos-5-2"
+equals = ["claude-mythos-5-2"]
+starts_with = ["claude-mythos-5-2-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-19"
+region_multipliers = { us = "1.1" }
+
+# base prices verbatim from Model pricing, Additional models
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "8"
+cache_read = "0.20"
+cache_write_5m = "10"
+cache_write_1h = "16"
+output = "40"
+
+# input 16 and output 80 verbatim from Fast mode pricing; cache prices = fast input x the caching multipliers (5m write 1.25x, 1h write 2x, read 0.025x): "Prompt caching multipliers apply on top of fast mode pricing" (Fast mode pricing)
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "16"
+cache_read = "0.4"
+cache_write_5m = "20"
+cache_write_1h = "32"
+output = "80"
+
+[[model]]
+# Claude Fable 5.1. Context window from https://platform.claude.com/docs/en/models/fable-5-1/overview.
+id = "claude-fable-5-1"
+equals = ["claude-fable-5-1"]
+starts_with = ["claude-fable-5-1-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# base prices verbatim from Model pricing
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "10"
+cache_read = "0.25"
+cache_write_5m = "12.50"
+cache_write_1h = "20"
+output = "50"
+
+[[model]]
+# Claude Mythos 5.1. Context window from https://platform.claude.com/docs/en/models/mythos-5-1/overview.
+# Limited availability (verification programs only); same prices as Claude Fable 5.1.
+id = "claude-mythos-5-1"
+equals = ["claude-mythos-5-1"]
+starts_with = ["claude-mythos-5-1-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# base prices verbatim from Model pricing
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "10"
+cache_read = "0.25"
+cache_write_5m = "12.50"
+cache_write_1h = "20"
+output = "50"
+
+[[model]]
+# Claude Fable 5. Context window from https://platform.claude.com/docs/en/models/fable-5/overview.
+# starts_with empty: "claude-fable-5-" would also match claude-fable-5-1.
+# Base prices from genai-prices, whose rows equal Model pricing's.
+id = "claude-fable-5"
+equals = ["claude-fable-5"]
+starts_with = []
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+[[model]]
+# Claude Mythos 5. Context window from https://platform.claude.com/docs/en/models/mythos-5/overview.
+# Limited availability (verification programs only).
+# starts_with empty: "claude-mythos-5-" would also match claude-mythos-5-1.
+id = "claude-mythos-5"
+equals = ["claude-mythos-5"]
+starts_with = []
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# base prices verbatim from Model pricing
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "10"
+cache_read = "1"
+cache_write_5m = "12.50"
+cache_write_1h = "20"
+output = "50"
+
+[[model]]
+# Claude Opus 5.6. Launch and context window from https://platform.claude.com/docs/en/models/opus-5-6/overview.
+id = "claude-opus-5-6"
+equals = ["claude-opus-5-6"]
+starts_with = ["claude-opus-5-6-"]
+context_window_tokens = 1000000
+effective_from = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-12-22"
+region_multipliers = { us = "1.1" }
+
+# Base prices from Model pricing.
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "4"
+cache_read = "0.20"
+cache_write_5m = "5"
+cache_write_1h = "8"
+output = "20"
+
+# Fast mode pricing doubles the input and output rates. Cache reads cost 0.05x
+# the fast input rate and writes cost 1.25x for five minutes or 2x for one hour.
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "8"
+cache_read = "0.40"
+cache_write_5m = "10"
+cache_write_1h = "16"
+output = "40"
+
+[[model]]
+# Claude Opus 5.5. Context window from https://platform.claude.com/docs/en/models/opus-5-5/overview.
+id = "claude-opus-5-5"
+equals = ["claude-opus-5-5"]
+starts_with = ["claude-opus-5-5-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# base prices verbatim from Model pricing
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "4"
+cache_read = "0.20"
+cache_write_5m = "5"
+cache_write_1h = "8"
+output = "20"
+
+# input 8 and output 40 verbatim from Fast mode pricing; cache prices = fast input x the caching multipliers (5m write 1.25x, 1h write 2x, read 0.05x): "Prompt caching multipliers apply on top of fast mode pricing" (Fast mode pricing)
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "8"
+cache_read = "0.4"
+cache_write_5m = "10"
+cache_write_1h = "16"
+output = "40"
+
+[[model]]
+# Claude Opus 5. Context window from https://platform.claude.com/docs/en/models/opus-5/overview.
+# starts_with empty: "claude-opus-5-" would also match claude-opus-5-5.
+# Fast mode on Claude Opus 5 is in research preview.
+# Base prices from genai-prices, whose rows equal Model pricing's.
+id = "claude-opus-5"
+equals = ["claude-opus-5"]
+starts_with = []
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# input 10 and output 50 verbatim from Fast mode pricing; cache prices = fast input x the caching multipliers (5m write 1.25x, 1h write 2x, read 0.1x): "Prompt caching multipliers apply on top of fast mode pricing" (Fast mode pricing)
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "10"
+cache_read = "1"
+cache_write_5m = "12.5"
+cache_write_1h = "20"
+output = "50"
+
+[[model]]
+# Claude Opus 4.8. Context window from https://platform.claude.com/docs/en/models/opus-4-8/overview.
+# Fast mode on Claude Opus 4.8 is in research preview.
+# Base prices from genai-prices, whose rows equal Model pricing's.
+id = "claude-opus-4-8"
+equals = ["claude-opus-4-8"]
+starts_with = ["claude-opus-4-8-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# input 10 and output 50 verbatim from Fast mode pricing; cache prices = fast input x the caching multipliers (5m write 1.25x, 1h write 2x, read 0.1x): "Prompt caching multipliers apply on top of fast mode pricing" (Fast mode pricing)
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "10"
+cache_read = "1"
+cache_write_5m = "12.5"
+cache_write_1h = "20"
+output = "50"
+
+[[model]]
+# Claude Opus 4.7. Context window from https://platform.claude.com/docs/en/models/opus-4-7/overview.
+# Base prices from genai-prices, whose rows equal Model pricing's.
+id = "claude-opus-4-7"
+equals = ["claude-opus-4-7"]
+starts_with = ["claude-opus-4-7-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+[[model]]
+# Claude Opus 4.6. Context window from https://platform.claude.com/docs/en/models/opus-4-6/overview.
+# Base prices from genai-prices, whose rows equal Model pricing's, dated as it dates them: above 200,000
+# prompt tokens, long-context prices until 2026-03-13. The context window replaces genai-prices'
+# 200,000.
+id = "claude-opus-4-6"
+equals = ["claude-opus-4-6"]
+starts_with = ["claude-opus-4-6-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+[[model]]
+# Claude Sonnet 5.6. Launch and context window from https://platform.claude.com/docs/en/models/sonnet-5-6/overview.
+id = "claude-sonnet-5-6"
+equals = ["claude-sonnet-5-6"]
+starts_with = ["claude-sonnet-5-6-"]
+context_window_tokens = 1000000
+effective_from = "2026-12-21"
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-12-23"
+region_multipliers = { us = "1.1" }
+
+# Base prices from Model pricing.
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "2"
+cache_read = "0.10"
+cache_write_5m = "2.50"
+cache_write_1h = "4"
+output = "10"
+
+[[model]]
+# Claude Sonnet 5.5. Context window from https://platform.claude.com/docs/en/models/sonnet-5-5/overview.
+id = "claude-sonnet-5-5"
+equals = ["claude-sonnet-5-5"]
+starts_with = ["claude-sonnet-5-5-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# base prices verbatim from Model pricing
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "2"
+cache_read = "0.10"
+cache_write_5m = "2.50"
+cache_write_1h = "4"
+output = "10"
+
+[[model]]
+# Claude Sonnet 5. Context window from https://platform.claude.com/docs/en/models/sonnet-5/overview.
+# starts_with empty: "claude-sonnet-5-" would also match claude-sonnet-5-5.
+# Page footnote 3: the $2/$10 introductory price "is now the standard price". The base row
+# replaces genai-prices' rows of its key, which raise it to $3/$15 from 2026-09-01.
+id = "claude-sonnet-5"
+equals = ["claude-sonnet-5"]
+starts_with = []
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# base prices verbatim from Model pricing
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "2"
+cache_read = "0.20"
+cache_write_5m = "2.50"
+cache_write_1h = "4"
+output = "10"
+
+[[model]]
+# Claude Sonnet 4.6. Context window from https://platform.claude.com/docs/en/models/sonnet-4-6/overview.
+# Base prices from genai-prices, whose rows equal Model pricing's, dated as it dates them: above 200,000
+# prompt tokens, long-context prices until 2026-03-13.
+id = "claude-sonnet-4-6"
+equals = ["claude-sonnet-4-6"]
+starts_with = ["claude-sonnet-4-6-"]
+context_window_tokens = 1000000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+[[model]]
+# Claude Sonnet 4.5. Context window from https://platform.claude.com/docs/en/models/sonnet-4-5/overview.
+# Deprecated; retires 2026-11-30 (model page).
+# No region_multipliers: inference_geo returns a 400 error on Claude Sonnet 4.5 (Data residency pricing).
+# Its prices are genai-prices'; only the context window differs, where genai-prices gives 1,000,000.
+id = "claude-sonnet-4-5"
+equals = ["claude-sonnet-4-5", "claude-sonnet-4-5-20250929"]
+starts_with = ["claude-sonnet-4-5-"]
+context_window_tokens = 200000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+
+
+[[model]]
+# Claude Haiku 5.5. Context window from https://platform.claude.com/docs/en/models/haiku-5-5/overview.
+# Long prompt: "a request whose prompt is over 100,000 tokens pays higher prices. A request's prompt length counts all of its input tokens, including cache reads and cache writes." (Long context pricing)
+id = "claude-haiku-5-5"
+equals = ["claude-haiku-5-5"]
+starts_with = ["claude-haiku-5-5-"]
+context_window_tokens = 1000000
+long_prompt_above_tokens = 100000
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+read_on = "2026-11-04"
+region_multipliers = { us = "1.1" }
+
+# verbatim, Model pricing "Claude Haiku 5.5 (for prompts up to 100,000 tokens)"
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "0.10"
+cache_read = "0.01"
+cache_write_5m = "0.125"
+cache_write_1h = "0.20"
+output = "0.50"
+
+# verbatim, Model pricing "Claude Haiku 5.5 (for prompts over 100,000 tokens)"
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "0.50"
+cache_read = "0.05"
+cache_write_5m = "0.625"
+cache_write_1h = "1"
+output = "2.50"
+
+[[model]]
+# GPT-6.3 Astra launched December 11 (https://developers.openai.com/api/docs/changelog).
+# https://developers.openai.com/api/docs/models/gpt-6.3-astra gives the window, threshold
+# and long rates. Fast doubles each rate. Batch discounts don't apply to Flex.
+# Match only the bare id because gpt-6.3-astra-healthcare has its own price schedule.
+# The short and long cache-write buckets represent OpenAI's 30-minute and 12-hour writes.
+id = "gpt-6.3-astra"
+equals = ["gpt-6.3-astra"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-12-16"
+effective_from = "2026-12-11"
+
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "8.00"
+cache_read = "0.40"
+cache_write_5m = "10.00"
+cache_write_1h = "20.00"
+output = "40.00"
+
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "16.00"
+cache_read = "0.80"
+cache_write_5m = "20.00"
+cache_write_1h = "40.00"
+output = "60.00"
+
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "16.00"
+cache_read = "0.80"
+cache_write_5m = "20.00"
+cache_write_1h = "40.00"
+output = "80.00"
+
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "32.00"
+cache_read = "1.60"
+cache_write_5m = "40.00"
+cache_write_1h = "80.00"
+output = "120.00"
+
+[[model]]
+# GPT-6 Astra. Context window from https://developers.openai.com/api/docs/models/gpt-6-astra.
+# starts_with empty: the model page lists the bare id as its only snapshot, and "gpt-6-astra-" would also match gpt-6-astra-law, a separately priced configuration.
+# Short context: "<=272K input tokens. Long context: >272K input tokens." (pricing page, read as 272,000; model pages: "Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request")
+id = "gpt-6-astra"
+equals = ["gpt-6-astra"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-11-04"
+
+# verbatim, "Standard" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "10.00"
+cache_read = "1.00"
+cache_write_5m = "12.50"
+cache_write_1h = "25.00"
+output = "50.00"
+
+# verbatim, "Standard" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "20.00"
+cache_read = "2.00"
+cache_write_5m = "25.00"
+cache_write_1h = "50.00"
+output = "75.00"
+
+# verbatim, "Batch tab, Flex" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+input_uncached = "5.00"
+cache_read = "0.50"
+cache_write_5m = "6.25"
+cache_write_1h = "12.50"
+output = "25.00"
+
+# verbatim, "Batch tab, Flex" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+input_uncached = "10.00"
+cache_read = "1.00"
+cache_write_5m = "12.50"
+cache_write_1h = "25.00"
+output = "37.50"
+
+# verbatim, "Fast" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "20.00"
+cache_read = "2.00"
+cache_write_5m = "25.00"
+cache_write_1h = "50.00"
+output = "100.00"
+
+# verbatim, "Fast" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "40.00"
+cache_read = "4.00"
+cache_write_5m = "50.00"
+cache_write_1h = "100.00"
+output = "150.00"
+
+# verbatim, "Ultrafast" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "60.00"
+cache_read = "6.00"
+cache_write_5m = "75.00"
+cache_write_1h = "150.00"
+output = "300.00"
+
+# verbatim, "Ultrafast" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "120.00"
+cache_read = "12.00"
+cache_write_5m = "150.00"
+cache_write_1h = "300.00"
+output = "450.00"
+
+[[model]]
+# GPT-6.2 Sol. Context window from https://developers.openai.com/api/docs/models/gpt-6.2-sol.
+# starts_with empty: the model page lists the bare id as its only snapshot.
+# Short context: "<=272K input tokens. Long context: >272K input tokens." (pricing page; model page: "For requests with more than 272K input tokens, input and cache rates double" and "output costs 1.5 times the short-context rate for the full request")
+# The pricing page's Flex table has no GPT-6.2 Sol row, so a flex call takes the Standard rows, as a call takes a model's rows that name no tier when none names its own.
+id = "gpt-6.2-sol"
+equals = ["gpt-6.2-sol"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-11-17"
+
+# verbatim, "Standard" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "2.00"
+cache_read = "0.10"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "10.00"
+
+# "Standard" table, long context: the model page's long-context rule on the short row (input and cache rates 2x, output 1.5x); cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "4.00"
+cache_read = "0.20"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "15.00"
+
+# verbatim, "Fast" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "4.00"
+cache_read = "0.20"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "20.00"
+
+# "Fast" table, long context: the model page's long-context rule on the short row (input and cache rates 2x, output 1.5x); cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "8.00"
+cache_read = "0.40"
+cache_write_5m = "10.00"
+cache_write_1h = "20.00"
+output = "30.00"
+
+# verbatim, "Ultrafast promotion" table, short context: "For GPT-6.2 Astra and GPT-6.2 Sol, Ultrafast costs 3 times the Standard rate through February 28, 2027, and 6 times the Standard rate starting March 1, 2027 (Pacific time)."
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "6.00"
+cache_read = "0.30"
+cache_write_5m = "7.50"
+cache_write_1h = "15.00"
+output = "30.00"
+
+# "Ultrafast promotion" table, long context: the model page's long-context rule on the short row (input and cache rates 2x, output 1.5x), which the page's long-context data matches
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "12.00"
+cache_read = "0.60"
+cache_write_5m = "15.00"
+cache_write_1h = "30.00"
+output = "45.00"
+
+# verbatim, "Ultrafast list" table, short context, from the day the promotion ends
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+# the catalog's days are UTC days, so calls from 2027-03-01 00:00 to 08:00 UTC, still February 28 in Pacific time, take the list rate early
+effective_from = "2027-03-01"
+input_uncached = "12.00"
+cache_read = "0.60"
+cache_write_5m = "15.00"
+cache_write_1h = "30.00"
+output = "60.00"
+
+# "Ultrafast list" table, long context, from the day the promotion ends: the model page's long-context rule on the short row (input and cache rates 2x, output 1.5x), which the page's long-context data matches
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+# the catalog's days are UTC days, so calls from 2027-03-01 00:00 to 08:00 UTC, still February 28 in Pacific time, take the list rate early
+effective_from = "2027-03-01"
+input_uncached = "24.00"
+cache_read = "1.20"
+cache_write_5m = "30.00"
+cache_write_1h = "60.00"
+output = "90.00"
+
+[[model]]
+# GPT-6.1 Sol. Context window from https://developers.openai.com/api/docs/models/gpt-6.1-sol.
+# starts_with empty: the model page lists the bare id as its only snapshot.
+# Short context: "<=272K input tokens. Long context: >272K input tokens." (pricing page, read as 272,000; model pages: "Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request")
+id = "gpt-6.1-sol"
+equals = ["gpt-6.1-sol"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-11-04"
+
+# verbatim, "Standard" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "2.00"
+cache_read = "0.10"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "10.00"
+
+# verbatim, "Standard" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "4.00"
+cache_read = "0.20"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "15.00"
+
+# verbatim, "Batch tab, Flex" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+input_uncached = "1.00"
+cache_read = "0.05"
+cache_write_5m = "1.25"
+cache_write_1h = "2.50"
+output = "5.00"
+
+# verbatim, "Batch tab, Flex" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+input_uncached = "2.00"
+cache_read = "0.10"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "7.50"
+
+# verbatim, "Fast" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "4.00"
+cache_read = "0.20"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "20.00"
+
+# verbatim, "Fast" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "8.00"
+cache_read = "0.40"
+cache_write_5m = "10.00"
+cache_write_1h = "20.00"
+output = "30.00"
+
+# verbatim, "Ultrafast" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "12.00"
+cache_read = "0.60"
+cache_write_5m = "15.00"
+cache_write_1h = "30.00"
+output = "60.00"
+
+# verbatim, "Ultrafast" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "24.00"
+cache_read = "1.20"
+cache_write_5m = "30.00"
+cache_write_1h = "60.00"
+output = "90.00"
+
+[[model]]
+# GPT-6.1 Terra. Context window from https://developers.openai.com/api/docs/models/gpt-6.1-terra.
+# starts_with empty: the model page lists the bare id as its only snapshot.
+# Short context: "<=272K input tokens. Long context: >272K input tokens." (pricing page, read as 272,000; model pages: "Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request")
+id = "gpt-6.1-terra"
+equals = ["gpt-6.1-terra"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-11-04"
+
+# verbatim, "Standard" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "1.00"
+cache_read = "0.05"
+cache_write_5m = "1.25"
+cache_write_1h = "2.50"
+output = "5.00"
+
+# verbatim, "Standard" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "2.00"
+cache_read = "0.10"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "7.50"
+
+# verbatim, "Batch tab, Flex" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+input_uncached = "0.50"
+cache_read = "0.025"
+cache_write_5m = "0.625"
+cache_write_1h = "1.25"
+output = "2.50"
+
+# verbatim, "Batch tab, Flex" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+input_uncached = "1.00"
+cache_read = "0.05"
+cache_write_5m = "1.25"
+cache_write_1h = "2.50"
+output = "3.75"
+
+# verbatim, "Fast" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "2.00"
+cache_read = "0.10"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "10.00"
+
+# verbatim, "Fast" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "4.00"
+cache_read = "0.20"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "15.00"
+
+[[model]]
+# GPT-6 Luna. Context window from https://developers.openai.com/api/docs/models/gpt-6-luna.
+# starts_with empty: the model page lists the bare id as its only snapshot.
+# Short context: "<=272K input tokens. Long context: >272K input tokens." (pricing page, read as 272,000; model pages: "Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request")
+id = "gpt-6-luna"
+equals = ["gpt-6-luna"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-11-04"
+
+# verbatim, "Standard" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "0.10"
+cache_read = "0.01"
+cache_write_5m = "0.125"
+cache_write_1h = "0.25"
+output = "0.50"
+
+# verbatim, "Standard" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "0.20"
+cache_read = "0.02"
+cache_write_5m = "0.25"
+cache_write_1h = "0.50"
+output = "0.75"
+
+# verbatim, "Batch tab, Flex" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+input_uncached = "0.05"
+cache_read = "0.005"
+cache_write_5m = "0.0625"
+cache_write_1h = "0.125"
+output = "0.25"
+
+# verbatim, "Batch tab, Flex" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+input_uncached = "0.10"
+cache_read = "0.01"
+cache_write_5m = "0.125"
+cache_write_1h = "0.25"
+output = "0.375"
+
+# verbatim, "Fast" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "0.20"
+cache_read = "0.02"
+cache_write_5m = "0.25"
+cache_write_1h = "0.50"
+output = "1.00"
+
+# verbatim, "Fast" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "0.40"
+cache_read = "0.04"
+cache_write_5m = "0.50"
+cache_write_1h = "1.00"
+output = "1.50"
+
+[[model]]
+# GPT-6 Sol. Context window from https://developers.openai.com/api/docs/models/gpt-6-sol.
+# starts_with empty: the model page lists the bare id as its only snapshot.
+# Short context: "<=272K input tokens. Long context: >272K input tokens." (pricing page, read as 272,000; model pages: "Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request")
+id = "gpt-6-sol"
+equals = ["gpt-6-sol"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-11-04"
+
+# verbatim, "Standard" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "2.00"
+cache_read = "0.20"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "10.00"
+
+# verbatim, "Standard" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "4.00"
+cache_read = "0.40"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "15.00"
+
+# verbatim, "Batch tab, Flex" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+input_uncached = "1.00"
+cache_read = "0.10"
+cache_write_5m = "1.25"
+cache_write_1h = "2.50"
+output = "5.00"
+
+# verbatim, "Batch tab, Flex" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+input_uncached = "2.00"
+cache_read = "0.20"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "7.50"
+
+# verbatim, "Fast" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "4.00"
+cache_read = "0.40"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "20.00"
+
+# verbatim, "Fast" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "8.00"
+cache_read = "0.80"
+cache_write_5m = "10.00"
+cache_write_1h = "20.00"
+output = "30.00"
+
+[[model]]
+# GPT-6 Rosalind (life sciences; trusted-access program only). Only a Standard table is published.
+# No model page, so no context window. The 272K threshold is stated under the flagship tables;
+# the Rosalind table uses the same Short/Long context columns.
+# starts_with empty: no model page lists snapshots, so equals only.
+# Short context: "<=272K input tokens. Long context: >272K input tokens." (pricing page, read as 272,000; model pages: "Prompts with more than 272K input tokens are priced at 2x input and cache rates and 1.5x output for the full request")
+id = "gpt-6-rosalind"
+equals = ["gpt-6-rosalind"]
+starts_with = []
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-11-04"
+
+# verbatim, "Standard" table, short context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "15.00"
+cache_read = "1.50"
+cache_write_5m = "18.75"
+cache_write_1h = "37.50"
+output = "75.00"
+
+# verbatim, "Standard" table, long context; cache_write_5m = 30m write, cache_write_1h = 12h write
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "30.00"
+cache_read = "3.00"
+cache_write_5m = "37.50"
+cache_write_1h = "75.00"
+output = "112.50"
+
+[[model]]
+# Gemini Helium launched December 18 (https://aistudio.google.com/docs/changelog#12-18-2026).
+# Antigravity CLI thinking levels: https://antigravity.google/docs/models/?app=antigravity
+id = "gemini-helium"
+equals = [
+    "gemini-helium",
+    # agy 1.6.1's response_model for the Gemini Helium selection.
+    "gemini-4-helium",
+    "gemini-helium-low",
+    "gemini-helium-medium",
+    "gemini-helium-high",
+    "gemini-helium-xhigh",
+]
+starts_with = []
+source = "https://aistudio.google.com/docs/pricing#gemini-helium"
+read_on = "2026-12-18"
+effective_from = "2026-12-18"
+
+# Standard paid tier. Only implicit cache reads are supported. Output includes thinking.
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "1.50"
+cache_read = "0.075"
+output = "7.50"
+
+[[model]]
+# https://cloud.google.com/blog/products/ai-machine-learning/gemini-4-hydrogen-and-gemini-4-neon-on-google-cloud
+id = "gemini-4-hydrogen"
+equals = [
+    "gemini-4-hydrogen",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+]
+starts_with = []
+source = "https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen"
+read_on = "2026-12-20"
+effective_from = "2026-12-07"
+
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "1.50"
+cache_read = "0.075"
+output = "7.50"

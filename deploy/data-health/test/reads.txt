@@ -1,0 +1,24 @@
+      1 --max-time 30 /api/v0/sessions/cc-1
+      1 --max-time 30 /api/v0/sessions/cc-1/messages limit=1000
+      1 --max-time 30 /api/v0/sessions/cc-1/timeline limit=1000
+      1 --max-time 30 /api/v0/sessions/cc-3
+      1 --max-time 30 /api/v0/sessions/cc-3/messages limit=1000
+      1 --max-time 30 /api/v0/sessions/cc-3/timeline limit=1000
+      1 --max-time 30 /api/v0/sessions/cx-1
+      1 --max-time 30 /api/v0/sessions/cx-1/messages limit=1000
+      1 --max-time 30 /api/v0/sessions/cx-1/timeline limit=1000
+      1 --max-time 30 /api/v0/sessions/cx-2
+      1 --max-time 30 /api/v0/sessions/cx-2/messages limit=1000
+      1 --max-time 30 /api/v0/sessions/cx-2/timeline limit=1000
+      1 --max-time 30 /api/v0/sessions/gb-1
+      1 --max-time 30 /api/v0/sessions/gb-1/messages limit=1000
+      1 --max-time 30 /api/v0/sessions/gb-1/timeline limit=1000
+    100 --max-time 30 /api/v0/usage/figures from=2026-10-31T23:00:00Z&to=2026-11-07T23:00:00Z&bucket=4h
+     25 --max-time 330 /?database=<database>&readonly=2&max_threads=2&max_memory_usage=300000000&max_execution_time=300&join_use_nulls=1
+      1 --max-time 60 /api/v0/harnesses
+      1 --max-time 60 /api/v0/metrics/pipeline.agent_dropped_records from=2026-11-06T23:00:00Z&to=2026-11-07T23:00:00Z
+      1 --max-time 60 /api/v0/metrics/pipeline.agent_held_records from=2026-11-06T23:00:00Z&to=2026-11-07T23:00:00Z
+      1 --max-time 60 /api/v0/metrics/pipeline.collector_export_failures from=2026-11-06T23:00:00Z&to=2026-11-07T23:00:00Z
+      1 --max-time 60 /api/v0/sessions from=2026-10-31T23:00:00Z&to=2026-11-07T23:00:00Z&origin=background&limit=200
+      1 --max-time 60 /api/v0/sessions from=2026-10-31T23:00:00Z&to=2026-11-07T23:00:00Z&origin=person&limit=200
+      1 --max-time 60 /api/v0/sessions from=2026-10-31T23:00:00Z&to=2026-11-07T23:00:00Z&origin=person&limit=200&page_token=p2

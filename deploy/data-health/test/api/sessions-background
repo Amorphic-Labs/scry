@@ -1,0 +1,2 @@
+200 0.100
+{"items":[{"session":{"id":"cx-2","harness":"codex","is_background":true,"status":"ended","title":null,"orchestrator":{"id":"t3code","thread_title":"Fix the parser","worktree":null,"git_branch":null},"accounts":[],"installs":["install-1"],"cwd":null,"llm_call_count":1,"unpriced_line_count":0,"cost_estimated_nano_usd":{"unknown":0},"last_activity_at":"2026-11-07T06:00:00Z"}}]}

@@ -1,0 +1,119 @@
+name: CI
+
+# `rust` runs on every push to a pull request, a draft's included. `stores`, `web` and `browser`
+# run once it is ready for review, and on each push while it stays ready: each carries the draft
+# condition, and a new job that should wait for review needs it too. The jobs' names are the
+# required checks.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+        with:
+          install_args: just prek betterleaks typos cargo-deny github:Boshen/cargo-shear cargo-insta github:nextest-rs/nextest
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - run: just hooks
+      - run: just rust-check
+        env:
+          NEXTEST_PROFILE: ci
+
+  # The tests against ClickHouse and Postgres, and the end-to-end and `scry up` smoke tests,
+  # on the runner's Docker. A job of its own, so `rust` reports first.
+  stores:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Integration tests can take 23 minutes before the restart and replay tests begin.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      NEXTEST_PROFILE: ci
+      # The tests mostly wait on the stores, so twice the runner's 4 CPUs keep them busy.
+      NEXTEST_TEST_THREADS: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+        with:
+          install_args: just github:nextest-rs/nextest
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      # The MCP conformance and Inspector tests run their pinned packages through `npx`, on the
+      # repo's pinned Node.
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          working-directory: web
+          node-version-file: package.json
+          # Only Node is needed, for the MCP tests' pinned npx packages; the web job installs.
+          run-install: false
+      # Every crate's integration tests, in one nextest run that keeps going after a failure.
+      - run: just test-int-all
+      - run: just test-e2e
+        if: ${{ !cancelled() }}
+        env:
+          # Each test runs a full installation. Eight at once can stall API requests during replay.
+          NEXTEST_TEST_THREADS: 4
+      - if: failure()
+        run: just services-report
+
+  web:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+        with:
+          install_args: just
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          working-directory: web
+          # devEngines.runtime in web/package.json is the one Node pin; Vite+ reads it locally too.
+          node-version-file: package.json
+          cache: true
+      - run: just web-check
+
+  # Every route in Chromium on the synthetic data sets, a job of its own so the page checks report
+  # apart from web-check's.
+  browser:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+        with:
+          install_args: just
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          working-directory: web
+          node-version-file: package.json
+          cache: true
+      - run: just web-browser

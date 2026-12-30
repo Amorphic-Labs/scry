@@ -1,0 +1,18 @@
+---
+source: crates/query/src/link_health.rs
+expression: query
+---
+CompiledQuery {
+    sql: "SELECT linker, count() AS units FROM (SELECT linker, unit, uniqExact(unit_version) AS reads FROM core_link WHERE tenant_id = {tenant_id:UUID} AND kind = 'batch' GROUP BY linker, unit, linker_version ORDER BY linker_version DESC LIMIT 1 BY linker, unit) WHERE reads > 1 GROUP BY linker ORDER BY linker",
+    params: [
+        Param {
+            name: "tenant_id",
+            value: Tenant(
+                TenantId(
+                    00000000-0000-0000-0000-000000000001,
+                ),
+            ),
+        },
+    ],
+    range: None,
+}

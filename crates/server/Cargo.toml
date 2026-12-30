@@ -1,0 +1,61 @@
+[package]
+name = "scry-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+opentelemetry-proto.workspace = true
+rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
+rust-embed.workspace = true
+rustc-hash.workspace = true
+rustix = { workspace = true, features = ["time"] }
+scry-feature-attention.workspace = true
+scry-feature-changes.workspace = true
+scry-feature-latency.workspace = true
+scry-feature-pipeline-health.workspace = true
+scry-feature-quota.workspace = true
+scry-feature-sessions.workspace = true
+scry-feature-tools.workspace = true
+scry-feature-usage-cost.workspace = true
+scry-pipeline.workspace = true
+scry-platform.workspace = true
+scry-query.workspace = true
+scry-sanitizer.workspace = true
+scry-schema.workspace = true
+scry-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio-stream.workspace = true
+tokio-util.workspace = true
+tonic.workspace = true
+tower-http = { workspace = true, features = ["compression-br", "compression-gzip", "compression-zstd"] }
+tracing.workspace = true
+utoipa.workspace = true
+uuid = { workspace = true, features = ["v4", "v7"] }
+
+[dev-dependencies]
+clickhouse.workspace = true
+proptest.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+scry-connector-scry.workspace = true
+scry-connector-t3code.workspace = true
+scry-harness-antigravity.workspace = true
+scry-harness-claude-code = { workspace = true, features = ["test-util"] }
+scry-harness-codex.workspace = true
+scry-harness-grok-build.workspace = true
+scry-store = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util"] }
+tower = { workspace = true, features = ["util"] }
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

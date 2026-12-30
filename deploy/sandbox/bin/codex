@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Codex's stand-in: one fixture session, as Codex 0.180.0 runs one. It writes the codex capture
+# fixture's rollouts under CODEX_HOME line by line, exports its OTLP spans and log events when
+# config.toml's [otel] names OTLP/HTTP exporters, and runs config.toml's command hooks on each
+# fixture hook payload. On stderr it prints `otlp codex <signal> <HTTP status>` for each export,
+# 000 when nothing answered, and stand-in.sh's line for each hook.
+set -euo pipefail
+. /usr/local/lib/scry-rehearsal/stand-in.sh
+
+fixture="$HOME/fixtures/codex"
+home="${CODEX_HOME:-$HOME/.codex}"
+config="$home/config.toml"
+
+case "${1-}" in
+    --version) echo "codex-cli 0.180.0"; exit 0 ;;
+    # The quota poll's app-server: the stand-in has no account to read.
+    app-server) echo "codex stand-in: no account" >&2; exit 1 ;;
+esac
+
+mkdir -p "$home"
+copy_line_by_line "$fixture/home" "$home"
+
+settings="{}"
+if [ -f "$config" ]; then
+    settings="$(python3 -c 'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))))' "$config")"
+fi
+setting() { jq -r "$1 // empty" <<< "$settings"; }
+
+# Exports `signal`'s fixture file when config.toml's [otel] `key` names an OTLP/HTTP endpoint.
+export_signal() {
+    local key="$1" signal="$2" endpoint
+    endpoint="$(setting ".otel.$key.\"otlp-http\".endpoint")"
+    [ -n "$endpoint" ] || return 0
+    # As Codex does, a refused export is dropped and the session goes on.
+    echo "otlp codex $signal $(curl -sS -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+        --data-binary "@$fixture/out/$signal.json" "$endpoint" || true)" >&2
+}
+export_signal exporter logs
+export_signal trace_exporter traces
+
+while read -r payload; do
+    event="$(jq -r .hook_event_name <<< "$payload")"
+    setting ".hooks.${event}[]?.hooks[]? | select(.type == \"command\") | \"\(.timeout // 600) \(.command)\"" |
+        run_hooks "$event" "$payload"
+done < "$fixture/out/hooks.jsonl"

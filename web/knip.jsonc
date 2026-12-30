@@ -1,0 +1,5 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // The justfile runs these through `pnpm exec`, and knip doesn't read the justfile.
+  "ignoreDependencies": ["tsrs"],
+}

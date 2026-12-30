@@ -1,0 +1,189 @@
+//! `scry purge`: asks the running server to purge one session, or one secret, through
+//! `POST /api/v0/purges/sessions` or `/secrets` on its API port. The server does the work in the
+//! background; this prints the purge's id. A secret purge first reads every raw record for the
+//! secret's copies, which takes longer the more raw there is, so this waits for the answer as
+//! long as the server takes.
+
+use std::io::Read;
+
+use anyhow::{Context as _, bail};
+use clap::Subcommand;
+use scry_schema::SessionId;
+use scry_server::{Purge, SecretPurgeRequest, SessionPurgeRequest};
+
+use crate::loopback::{exchange, failure, parse_response};
+use crate::print;
+use crate::stdin;
+
+/// How to pipe a secret to `scry purge secret`, which starts each refusal to read it.
+const PIPE_THE_SECRET: &str = "pipe the secret to standard input, such as \
+     `read -rs secret; printf %s \"$secret\" | scry purge secret --rule <rule>` in bash or zsh \
+     (one line only; for a private key, which has several, purge the sessions that hold it)";
+
+/// What `scry purge` removes.
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub(crate) enum PurgeRequest {
+    /// One session: its raw records and every row, link and index entry derived from them.
+    Session {
+        /// The session, by the id the web app and the API show.
+        #[arg(value_name = "ID")]
+        session: SessionId,
+    },
+    /// One secret the sanitizer tagged, read from standard input, masked in the body and attributes
+    /// of every log and span; the content around it stays.
+    ///
+    /// A copy in a record's resource, such as the process's command line, stays: purging its
+    /// session removes it, and nothing removes it from a record of no session, such as a Codex
+    /// metric. Scope and link attributes, status messages and names aren't scanned.
+    Secret {
+        /// The sanitizer rule that tagged it, such as `github-pat`.
+        #[arg(long)]
+        rule: String,
+    },
+}
+
+/// Starts `request`'s purge on the server whose API listens on `port`, reading a secret from
+/// `input`, and prints the purge's id. Fails when the server doesn't answer, finds nothing to
+/// purge, or fails to start it, naming the server's reason.
+pub(crate) async fn purge(
+    port: u16,
+    request: &PurgeRequest,
+    input: stdin::Input<impl Read>,
+) -> anyhow::Result<()> {
+    let sent = match request {
+        PurgeRequest::Session { session } => SessionPurgeRequest {
+            session_id: *session,
+        }
+        .to_http(),
+        PurgeRequest::Secret { rule } => SecretPurgeRequest {
+            rule: rule.clone(),
+            value: stdin::read_value(input, PIPE_THE_SECRET)?,
+        }
+        .to_http(),
+    };
+    let response = exchange(port, &sent).await.with_context(|| {
+        format!("cannot reach the server's port {port}: start it with `scry up`")
+    })?;
+    let Some((status, body)) = parse_response(&response) else {
+        bail!("the server's answer isn't an HTTP response");
+    };
+    if status != 202 {
+        let problem = serde_json::from_str(body).context("the server's problem doesn't parse")?;
+        bail!("{}", failure("purge", status, &problem));
+    }
+    let Purge { id, .. } =
+        serde_json::from_str(body).context("the server's purge doesn't parse")?;
+    print(format_args!(
+        "Purge {id} started. It runs in the background; `GET /api/v0/purges/{id}` shows how far \
+         it has come.\n"
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    fn piped(text: &str) -> stdin::Input<&[u8]> {
+        stdin::Input::Piped(text.as_bytes())
+    }
+
+    /// An answer to a secret purge that started.
+    const STARTED: &str = "HTTP/1.1 202 Accepted\r\n\r\n{\"id\":\"0b6e0000-0000-4000-8000-000000000000\",\
+                           \"requested_by\":\"local\",\"requested_at\":\"2026-11-05T00:00:00Z\",\
+                           \"ended_at\":null,\"steps_done\":0,\"steps_total\":null,\"stall\":null,\
+                           \"target\":{\"kind\":\"secret\",\"rule\":\"github-pat\",\
+                           \"session_count\":0,\"masked_span_count\":1,\"masked\":[]}}";
+
+    /// The request `purge` sends for `request` with `input`, and its result when the server
+    /// answers `response` `delay` after it reads the request.
+    async fn purge_answered_with(
+        request: &PurgeRequest,
+        input: &str,
+        response: &'static str,
+        delay: Duration,
+    ) -> (String, anyhow::Result<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("binds");
+        let port = listener.local_addr().expect("a bound address").port();
+        let server = tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.expect("accepts");
+            let mut sent = vec![0; 4096];
+            let n = connection.read(&mut sent).await.expect("reads the request");
+            tokio::time::sleep(delay).await;
+            connection
+                .write_all(response.as_bytes())
+                .await
+                .expect("answers");
+            String::from_utf8(sent[..n].to_vec()).expect("a text request")
+        });
+        let purged = purge(port, request, piped(input)).await;
+        (server.await.expect("the server task ends"), purged)
+    }
+
+    #[tokio::test]
+    async fn a_secret_purge_sends_the_value_from_stdin_in_the_body_alone() {
+        let request = PurgeRequest::Secret {
+            rule: "github-pat".to_owned(),
+        };
+        let (sent, purged) =
+            purge_answered_with(&request, "s3cr3t-value\n", STARTED, Duration::ZERO).await;
+        purged.expect("a started purge is a success");
+        let (head, body) = sent.split_once("\r\n\r\n").expect("a head and a body");
+        assert!(
+            head.starts_with("POST /api/v0/purges/secrets HTTP/1.0"),
+            "{head}"
+        );
+        assert!(!head.contains("s3cr3t"), "{head}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).expect("JSON"),
+            json!({ "rule": "github-pat", "value": "s3cr3t-value" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_purge_names_the_servers_reason() {
+        let refused = "HTTP/1.1 404 Not Found\r\n\r\n{\"title\":\"Not found\",\
+                       \"detail\":\"the session index holds no record of session ab\"}";
+        let request = PurgeRequest::Session {
+            session: SessionId::from_bytes([0xab; 16]),
+        };
+        let (sent, purged) = purge_answered_with(&request, "", refused, Duration::ZERO).await;
+        assert!(
+            sent.starts_with("POST /api/v0/purges/sessions HTTP/1.0"),
+            "{sent}"
+        );
+        let error = purged.expect_err("a refusal is an error").to_string();
+        assert!(error.contains("no record of session"), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_secret_purge_waits_however_long_the_find_takes() {
+        let request = PurgeRequest::Secret {
+            rule: "github-pat".to_owned(),
+        };
+        // An hour, as a find over a large raw may take before the server answers.
+        let find_time = Duration::from_secs(3600);
+        let (_, purged) = purge_answered_with(&request, "s3cr3t-value", STARTED, find_time).await;
+        purged.expect("a purge started after a long find is a success");
+    }
+
+    #[tokio::test]
+    async fn a_secret_typed_at_a_terminal_is_refused_with_how_to_pipe_it() {
+        let request = PurgeRequest::Secret {
+            rule: "github-pat".to_owned(),
+        };
+        // Refused before any request is sent, so no server listens on the port.
+        let error = purge(0, &request, stdin::Input::<&[u8]>::Terminal)
+            .await
+            .expect_err("a terminal is refused")
+            .to_string();
+        assert!(error.starts_with(PIPE_THE_SECRET), "{error}");
+        assert!(error.contains("| scry purge secret --rule"), "{error}");
+    }
+}

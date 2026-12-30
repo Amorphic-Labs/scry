@@ -1,0 +1,27 @@
+name: Advisories
+
+# A daily `cargo deny check advisories` on main, so a RustSec advisory or a yanked crate published
+# against a locked dependency fails here first, instead of in the next pull request's `rust` job,
+# which runs the same check through `just rust-check`.
+on:
+  schedule:
+    - cron: "41 14 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  advisories:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+        with:
+          install_args: cargo-deny
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - run: cargo deny --locked check advisories

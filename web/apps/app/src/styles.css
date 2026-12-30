@@ -1,0 +1,984 @@
+@import "tailwindcss";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/ibm-plex-sans";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+/* The theme script in __root.tsx sets `dark` on <html> before first paint. */
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * A tab list holds only tabs, so each figure's info button follows
+ * the list and is centred over the room its label row keeps. Both take the figure's anchor name
+ * from `--figure-info`.
+ */
+@utility figure-info-anchor {
+  anchor-name: var(--figure-info);
+}
+
+@utility figure-info-position {
+  position: absolute;
+  position-anchor: var(--figure-info);
+  display: flex;
+  top: calc(anchor(center) - 0.75rem);
+  left: calc(anchor(center) - 0.75rem);
+}
+
+/* Keep the edges of a pressed row aligned with its neighbours, whatever its width. */
+@utility pressable {
+  touch-action: manipulation;
+  &:active:not(:disabled, [data-disabled], [aria-disabled="true"]) {
+    opacity: 0.8;
+  }
+}
+
+@utility split-buttons {
+  display: inline-flex;
+  align-items: stretch;
+  isolation: isolate;
+  & > :first-child {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  & > :last-child {
+    margin-left: -1px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+  & > :focus-visible {
+    z-index: 1;
+  }
+}
+
+/* A tab bar that scrolls sideways fades at its right edge, saying more tabs
+   follow. */
+@utility scroll-fade-end {
+  mask-image: linear-gradient(to right, #000 88%, transparent);
+}
+
+/* A region that scrolls under what follows it fades over its last 24px, saying more is below. */
+@utility scroll-fade-bottom {
+  mask-image: linear-gradient(to bottom, black calc(100% - 1.5rem), transparent);
+}
+
+/* Generated content from the element's `data-text`, such as a hidden bold copy that reserves a
+   label's bold width (use with `after:`). */
+@utility content-data-text {
+  --tw-content: attr(data-text);
+  content: var(--tw-content);
+}
+
+/* An SVG label's halo: its stroke paints under its fill. */
+@utility paint-stroke {
+  paint-order: stroke;
+}
+
+/* On a phone a grid label sits over the marks. Leave the plot visible between its letters. */
+@utility axis-label-halo {
+  @supports (paint-order: stroke) {
+    paint-order: stroke;
+    -webkit-text-stroke: 3px var(--card);
+  }
+}
+
+/* A span with no end, such as a mute until it is lifted, hatched in `fg-3`. */
+@utility hatch-indefinite {
+  background-image: repeating-linear-gradient(135deg, var(--color-fg-3) 0 3px, transparent 3px 5px);
+}
+
+@utility home-axis {
+  --spacing-gutter: 3.25rem;
+}
+
+/* A session trace's label gutter: 60% of the pane under 1100px, else 420px, or 192px in the flame
+   view (`group/trace` with `data-view=flame`). */
+@utility trace-gutter {
+  @media (width <= 1100px) {
+    --spacing-gutter: calc((100% + 1.25rem) * 0.6);
+  }
+  @media (width > 1100px) {
+    --spacing-gutter: 26.25rem;
+    &:is(:where(.group\/trace)[data-view="flame"] *) {
+      --spacing-gutter: 12rem;
+    }
+  }
+}
+
+/* A row's stretched link (`ROW_LINK`) covers its row; the row's own controls and tooltip triggers
+   sit above it and keep their action. In the base layer, so a control's own `absolute` still wins. */
+@layer base {
+  [data-slot="table-row"]
+    :is(
+      a[href],
+      button,
+      input,
+      select,
+      textarea,
+      label,
+      summary,
+      [role="button"],
+      [role="checkbox"],
+      [data-slot="tooltip-trigger"]
+    ):not(.row-link) {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+/* A tooltip trigger lifted above a row's link still opens the row (the row passes its click on), so
+   it takes the pointer over a trigger's own `cursor-default`: unlayered, it wins over utilities. */
+[data-slot="table-row"]:has(.row-link) [data-slot="tooltip-trigger"]:not(.row-link),
+[data-slot="table-row"]:has(.row-link) [data-slot="tooltip-trigger"]:not(.row-link) * {
+  cursor: pointer;
+}
+
+/* A focusable container's focus frame (web/DESIGN.md "Interactions"), drawn on a layer above its
+   children: an outline paints under positioned children (table rows are `relative`), so full-bleed
+   rows, code blocks and charts would cut it. The frame is an inset shadow on `::after`, so it never
+   moves the layout. A container that scrolls marks its scrolling child `data-scroll-frame` and puts
+   this on the non-scrolling parent, where the frame stays put while the content scrolls. */
+@utility focus-frame {
+  position: relative;
+  &:focus-visible,
+  & > [data-scroll-frame]:focus-visible {
+    outline: none;
+  }
+  &:is(:focus-visible, :has(> [data-scroll-frame]:focus-visible))::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    pointer-events: none;
+    box-shadow: inset 0 0 0 2px var(--color-ring);
+  }
+}
+
+/* A stretch the page didn't read (sessions older than the cap), shaded as the charts' coverage
+   bands shade a stretch a source didn't report (`coverageBands` in charts/options.ts): one mark
+   for missing data. The caveat itself sits in the section title row's warning icon. */
+@utility coverage-shade {
+  background-color: color-mix(in oklab, var(--fg-3) 6%, transparent);
+  &:where(.dark *) {
+    background-color: color-mix(in oklab, var(--fg-3) 14%, transparent);
+  }
+}
+
+/* Time spent waiting on the user, hatched so it reads apart from the solid parts,
+   in `line-3` so the stripes keep 3:1. Pair it with an inset `line-3` ring. */
+@utility hatch-waiting {
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--color-line-3) 0 2px,
+    transparent 2px 4px
+  );
+}
+
+/* A trend opens 4px from the plot. Keep its shadow off the row of edge-to-edge sparklines,
+   including when the positioner flips above the trigger. */
+@utility trend-popup {
+  &[data-side="bottom"] {
+    clip-path: inset(-4px -4rem -4rem);
+  }
+  &[data-side="top"] {
+    clip-path: inset(-4rem -4rem -4px);
+  }
+}
+
+/* The card's own percentages keep even a long label inside the viewport without a layout read. */
+@utility pointer-card {
+  max-inline-size: min(20rem, 100dvw - 1rem);
+  translate: clamp(0.5rem, var(--card-x), 100dvw - 100% - 0.5rem)
+    clamp(0.5rem, var(--card-y), 100dvh - 100% - 0.5rem);
+}
+
+@keyframes navigate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+/* Reduced motion leaves a steady accent. */
+@utility navigation-progress {
+  @media (prefers-reduced-motion: no-preference) {
+    width: calc(100% / 3);
+    animation: navigate 1.1s ease-in-out infinite;
+  }
+}
+
+/* A running span breathes: matte, no sheen (web/DESIGN.md "Colour"). */
+@keyframes trace-breathe {
+  50% {
+    opacity: 0.6;
+  }
+}
+
+@utility trace-running {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: trace-breathe 2s ease-in-out infinite;
+  }
+}
+
+/* web/DESIGN.md "Type": the scale sits on Tailwind's own size names, so `cn` merges it unconfigured. */
+@theme {
+  /* The logo's blue, fixed in both themes. */
+  --color-brand: #0131e7;
+  --grid-template-columns-session-tail: 72px 104px 140px minmax(0, 1fr) 72px;
+  --grid-template-columns-session-tail-phone: 64px minmax(0, 1fr) 64px;
+  /* A message's measure: wide enough that a long prompt reads in few lines on a wide screen. */
+  --spacing-reading-measure: 100ch;
+  --spacing-session-rail: calc(100dvh - 100px);
+  --grid-template-columns-query-library-mid: 260px minmax(0, 1fr);
+  --grid-template-columns-setting-row: minmax(0, 1fr) auto;
+  --grid-template-columns-settings: 200px minmax(0, 640px);
+  --grid-template-columns-query-library: 300px minmax(0, 1fr) minmax(0, 1.15fr);
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --text-figure-unit: 15px;
+  --text-session-title: 18px;
+  --text-session-title--line-height: 28px;
+  --text-prompt: 15px;
+  --text-prompt--line-height: 22px;
+  /* The smallest text, on chips, marks and glyph tags inside a row (Query's view-type badge): 11px,
+     the type scale's floor (web/DESIGN.md "Type"), so no label reads below it. */
+  --text-3xs: 11px;
+  --text-3xs--line-height: 1;
+  --text-2xs: 11px;
+  --text-2xs--line-height: 16px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 24px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 32px;
+  --text-3xl--line-height: 40px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  /* A running thing's ring, growing out of its dot and fading. */
+  --animate-live-ping: live-ping 1.8s var(--ease-out) infinite;
+  @keyframes live-ping {
+    from {
+      transform: scale(0.6);
+      opacity: 0.8;
+    }
+    to {
+      transform: scale(1.6);
+      opacity: 0;
+    }
+  }
+  /* A figure's reading, drawn a little tighter than its label. */
+  --tracking-figure: 0;
+  /* The top bar's height, over every page. */
+  --spacing-top-bar: 2.75rem;
+  /* The sidebar on the left of every page (web/DESIGN.md "Shell"), open and collapsed. */
+  --spacing-rail: 15rem;
+  --spacing-rail-collapsed: 3.5rem;
+  /* The label column every timeline on a page keeps, so its spans line up on the page ruler. */
+  --spacing-gutter: 15rem;
+  /* A page that fills the window under the top bar and scrolls its parts in their own boxes. */
+  --spacing-page-fill: calc(100dvh - var(--spacing-top-bar));
+}
+
+/* A layout of sections (web/DESIGN.md "Sections"): they meet edge to edge on 1px seams of the
+   border colour. */
+@utility section-gap {
+  gap: 1px;
+  background-color: var(--border);
+}
+
+/* A page's main: its sections run to the shell's borders, and a rule closes its last row. */
+@utility page-grid {
+  border-bottom: 1px solid var(--border);
+}
+
+/* A section's title row (web/DESIGN.md "Sections"): as tall as the header bar, so its 28px controls
+   have 8px above and below them, its controls inline at the right, a rule under it. */
+@utility section-head {
+  display: flex;
+  min-height: 2.75rem;
+  flex-shrink: 0;
+  align-items: center;
+  column-gap: 0.75rem;
+  /* No vertical padding: every title row is 44px, so the rules of side-by-side sections meet across
+     the seam. */
+  padding: 0 1.25rem;
+  /* A half step off the card, so a section's title reads apart from its content (web/DESIGN.md
+     "Sections"); never a card of its own. */
+  background-color: var(--title-row);
+  box-shadow: inset 0 -1px 0 var(--title-rule);
+  /* A section that is only its title row closes on the grid's seam: one line, not two. */
+  &:last-child,
+  &:has(+ :empty) {
+    box-shadow: none;
+  }
+}
+
+@utility section-title {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  font-weight: 600;
+  color: var(--color-foreground);
+  white-space: nowrap;
+}
+
+/* A section's title inside a side panel, inspector or drawer: a rule above, as much room over its text as `panel-section` leaves under the section's last line. */
+@utility panel-title {
+  border-top: 1px solid var(--line);
+  padding: var(--section-head-gap) 1.25rem;
+  font-size: var(--text-xs);
+  line-height: 1.25rem;
+  font-weight: 500;
+}
+
+/* A panel section's foot, as deep as the room `panel-title` and a title row's `--section-head-gap` keep over a section's first line. */
+@utility panel-section {
+  padding-bottom: var(--section-head-gap);
+}
+
+@utility flex-figure-lead {
+  flex: 1.6;
+}
+
+/* Leave a pixel for subpixel rounding. The final line shares its space between the tiles left. */
+@utility tile-row {
+  & > * {
+    flex: 1 0 calc((100% - 1px) / var(--tile-columns));
+  }
+}
+
+@theme inline {
+  /* A timeline's label gutter, then its track; inline, so a page's own `--spacing-gutter` holds. */
+  --grid-template-columns-gutter: var(--spacing-gutter) minmax(0, 1fr);
+  /* The shell (web/DESIGN.md "Shell"): the sidebar, open or folded, then the page. */
+  --grid-template-columns-shell: var(--spacing-rail) minmax(0, 1fr);
+  --grid-template-columns-shell-collapsed: var(--spacing-rail-collapsed) minmax(0, 1fr);
+  --grid-template-columns-home-share: minmax(0, min(30%, 16rem)) 5rem minmax(0, 1fr) 4rem 7rem;
+  --grid-template-columns-home-share-phone: minmax(0, 1fr) 2.875rem 5.875rem;
+  --grid-template-rows-breakdowns: auto 1fr;
+  --grid-template-columns-breakdown: minmax(0, auto) auto 3.25rem;
+  --grid-template-columns-breakdown-pair: repeat(2, minmax(0, auto) auto 3.25rem);
+  --grid-template-columns-home: minmax(0, 7fr) minmax(0, 5fr);
+  /* Settings' page list beside its page, and on wide screens a spare column after a capped page. */
+  --grid-template-columns-settings-frame: 13rem minmax(0, 1fr);
+  --grid-template-columns-settings-frame-wide: 13rem minmax(0, 64rem) minmax(0, 1fr);
+  /* Query's library on wide screens: a wider list than `query-library`'s. */
+  --grid-template-columns-query-library-wide: 40rem minmax(0, 1fr) minmax(0, 1.15fr);
+  /* Label-value lists: labels as wide as they need, values taking the rest. */
+  --grid-template-columns-key-value: auto minmax(0, 1fr);
+  --grid-template-columns-facts: max-content minmax(0, 1fr);
+  --grid-template-columns-facts-pair: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  /* A session header's facts in one line on wide screens, each as wide as its content. */
+  --grid-template-columns-header-figures: repeat(7, auto);
+  /* A session tail's step row: time, kind, name, detail and duration. */
+  --grid-template-columns-session-tail-row: 3.5rem 4.5rem 11rem minmax(0, 1fr) 3.5rem;
+  /* A legend or key-value list's cap, so no label reads across a gap (web/DESIGN.md "Page layout"). */
+  --spacing-legend-measure: 56ch;
+  /* A tile's spark, edge to edge across the tile's 16px sides. */
+  --spacing-tile-bleed: calc(100% + 2rem);
+  /* A page-filling card less the page's closing rule. */
+  --spacing-page-fill-ruled: calc(var(--spacing-page-fill) - 1px);
+  /* A side panel sticking 88px down, filling the window under it. */
+  --spacing-sticky-panel: calc(100dvh - 5.5rem);
+  /* A 1px line through the centre of a 16px row. */
+  --spacing-row-centre: 7.5px;
+  /* 1px rules drawn as inset shadows, so they take no room: a section's seam above or below, the
+     chart axis and a title row's rule below. */
+  --shadow-seam-top: inset 0 1px 0 var(--border);
+  --shadow-seam-bottom: inset 0 -1px 0 var(--border);
+  --shadow-axis-bottom: inset 0 -1px 0 var(--color-axis);
+  --shadow-title-rule-bottom: inset 0 -1px 0 var(--head-rule);
+  /* web/DESIGN.md "Sections": square layout, sections and chart marks; 4px on interactive
+     controls. */
+  --radius-xs: 0px;
+  --radius-sm: 4px;
+  --radius-md: 4px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --shadow-md: var(--elevation);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-tint: var(--primary-tint);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-title-row: var(--title-row);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--foreground);
+  --color-pop-hover: var(--pop-hover);
+  --color-active: var(--active);
+  --color-row-selected: var(--row-selected);
+  --color-critical: var(--critical);
+  --color-critical-tint: var(--critical-tint);
+  --color-warning: var(--warning);
+  --color-warning-tint: var(--warning-tint);
+  --color-border: var(--border);
+  --color-line: var(--line);
+  --color-input: var(--input);
+  --color-line-3: var(--line-3);
+  --color-scrim: var(--scrim);
+  --color-ring: var(--primary);
+  --color-bg-3: var(--bg-3);
+  --color-fg-1: var(--fg-1);
+  --color-fg-3: var(--fg-3);
+  --color-grid: var(--grid);
+  --color-axis: var(--axis);
+  --color-title-rule: var(--title-rule);
+  --color-claude: var(--claude);
+  --color-codex: var(--codex);
+  --color-antigravity: var(--creator-google);
+  --color-grok-build: var(--creator-xai);
+  --color-rail: var(--rail);
+  --color-rail-hover: var(--rail-hover);
+  --color-rail-active: var(--rail-active);
+  --color-cobalt: var(--cobalt);
+  --color-map-1: var(--map-1);
+  --color-map-2: var(--map-2);
+  --color-map-3: var(--map-3);
+  --color-map-4: var(--map-4);
+  --color-map-5: var(--map-5);
+  --color-map-6: var(--map-6);
+  --color-map-7: var(--map-7);
+  --color-map-ink-light: var(--map-ink-light);
+  --color-map-ink-dark: var(--map-ink-dark);
+  --color-neutral-1: var(--neutral-1);
+  --color-neutral-2: var(--neutral-2);
+  --color-neutral-3: var(--neutral-3);
+  --color-neutral-4: var(--neutral-4);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-cursor: var(--cursor);
+  --color-ok: var(--ok);
+  --color-ok-tint: var(--ok-tint);
+  --color-running: var(--running);
+  --color-heat-1: var(--heat-1);
+  --color-heat-2: var(--heat-2);
+  --color-heat-3: var(--heat-3);
+  --color-heat-4: var(--heat-4);
+  --color-heat-5: var(--heat-5);
+  --color-heat-6: var(--heat-6);
+  --color-heat-7: var(--heat-7);
+  --color-heat-8: var(--heat-8);
+  --color-span-turn: var(--span-turn);
+  --color-span-llm: var(--span-llm);
+  --color-span-tool: var(--span-tool);
+  --color-prompt-band: var(--prompt-band);
+  --color-span-hook: var(--span-hook);
+}
+
+/* web/DESIGN.md "Colour". The page, sections and shell share one neutral surface in both themes.
+   Lightness separates headers, hover, selection and popovers. Grey text carries the hierarchy.
+   Cobalt is the only accent: `cobalt` fills primary buttons, and
+   `primary`, lightened for text on the ground, marks links, focus and selection. State colours
+   (ok, warning, critical) and series colours appear only inside data. Harnesses keep their brand
+   hues: Claude Code clay, Codex monochrome, Grok Build violet. heat-1…8 is one cobalt ramp, low to
+   high. span-* colour a trace's step kinds. The chart kit reads them all (charts/palette.ts). */
+:root {
+  /* Tool kinds in the call map: categorical hues kept 15+ ΔE2000 from the state colours and the
+     accent, each 3:1 or more on the card in both themes (routes/tools/-components/call-map.tsx). */
+  --kind-1: light-dark(#007d84, #06b3b8);
+  --kind-2: light-dark(#8e4fb5, #be73db);
+  --kind-3: light-dark(#a8336f, #c43a82);
+  --kind-4: light-dark(#0b6a9c, #108cbf);
+  --background: #f4f4f4;
+  --card: var(--background);
+  --muted: #f7f7f7;
+  /* Title rows (section heads, table header rows): half a step from the card toward muted. */
+  --title-row: color-mix(in srgb, var(--card) 50%, var(--muted));
+  --bg-3: #ededed;
+  --popover: #ffffff;
+  --accent: #f6f6f6;
+  --pop-hover: #ededed;
+  --active: #efefef;
+  /* Row states keep every mark at 3:1 and text at 4.5:1 (web/DESIGN.md "Colour"). */
+  --row-selected: #fafafa;
+  --row-hover-overlay: rgb(255 255 255 / 0.6);
+  --border: #d4d4d4;
+  --line: #efefef;
+  --input: #e0e0e0;
+  --line-3: #8a8a8a;
+  --scrim: rgb(14 18 28 / 0.36);
+  --foreground: #111111;
+  --fg-1: #4f4f4f;
+  --muted-foreground: #6b6b6b;
+  --fg-3: #707070;
+  /* Light gridlines clear but quiet on the #f4f4f4 ground (1.4:1), the axis a step stronger (1.9:1);
+     dark keeps its own pair. */
+  --grid: #e3e3e3;
+  --axis: #d9d9d9;
+  --title-rule: #dedede;
+  --cobalt: #2343c8;
+  /* The prompt band: 4% cobalt on the card, so muted text on it keeps 4.5:1. */
+  --prompt-band: #ecedf2;
+  --primary: #2343c8;
+  --primary-foreground: #ffffff;
+  --primary-tint: #e6ebfa;
+  --rail: var(--background);
+  --rail-hover: var(--accent);
+  --rail-active: var(--active);
+  --cursor: #2343c8;
+  --running: #2343c8;
+  --ok: #18703f;
+  --ok-tint: #ddf0e5;
+  /* Harness and model colours by their maker (Artificial Analysis's creator colours, read
+     2026-11-15; web/DESIGN.md "Colour"): Anthropic's clay, OpenAI's near-black. */
+  --claude: #cc663f;
+  --codex: #1f1f1f;
+  --warning: #8a5800;
+  --critical: #b5332c;
+  --warning-tint: #fdf5e7;
+  --critical-tint: #fff0ee;
+  --heat-1: #d3daf3;
+  --heat-2: #b4c1ee;
+  --heat-3: #95a8e8;
+  --heat-4: #768fe1;
+  --heat-5: #5876d9;
+  --heat-6: #3e5ece;
+  --heat-7: #2a47b8;
+  --heat-8: #1d3594;
+  --span-turn: #858c9b;
+  --span-llm: #3f5bd0;
+  --span-tool: #23867c;
+  --span-hook: #8063c9;
+  /* Category series never take cobalt, which means the accent and the measure. */
+  --series-1: #6f8a25;
+  --series-2: #23867c;
+  --series-3: #b07a1c;
+  --series-4: #b4557a;
+  /* Light values darkened in their own hue to 3:1 against the ground where the creator colour falls short. */
+  --model-opus: #cc663f;
+  --model-sonnet: #a84b2d;
+  --model-haiku: #793e2c;
+  --model-codex: #181818;
+  --model-gpt: #51545a;
+  --model-openai-3: #898c94;
+  --model-other: #547972;
+  --creator-google: #3186ff;
+  --creator-meta: #0089f4;
+  --creator-deepseek: #5f78ee;
+  --creator-alibaba: #ee5b00;
+  --creator-mistral: #f32e02;
+  --creator-xai: #736cd3;
+  --creator-kimi: #258afe;
+  --creator-zai: #2c8cf9;
+  --creator-minimax: #eb3568;
+  --creator-nvidia: #629a00;
+  --neutral-1: #2c3038;
+  --neutral-2: #565d69;
+  --neutral-3: #6d7480;
+  --neutral-4: #868c97;
+  --map-1: #dbe1f5;
+  --map-2: #c3cdf0;
+  --map-3: #a3b3e9;
+  --map-4: #7e95df;
+  --map-5: #5170ce;
+  --map-6: #3c5bc4;
+  --map-7: #26419f;
+  --map-ink-light: #ffffff;
+  --map-ink-dark: #131826;
+  --bill-metered: var(--neutral-2);
+  --bill-overflow: var(--series-3);
+  --bill-included: var(--neutral-3);
+  --bill-unknown: var(--neutral-4);
+  --tok-read: var(--neutral-3);
+  --tok-write: var(--series-4);
+  --tok-uncached: var(--series-2);
+  --tok-output: var(--series-1);
+  --elevation:
+    0 0 0 1px rgb(0 0 0 / 0.08), 0 10px 28px -6px rgb(0 0 0 / 0.16), 0 2px 6px rgb(0 0 0 / 0.04);
+  color-scheme: light;
+}
+
+.dark {
+  --background: #121212;
+  --card: var(--background);
+  --muted: #222222;
+  --title-row: color-mix(in srgb, var(--card) 50%, var(--muted));
+  --bg-3: #2b2b2b;
+  --popover: #222222;
+  --accent: #1e1e1e;
+  --pop-hover: #2c2c2c;
+  --active: #2c2c2c;
+  --row-selected: #202020;
+  --row-hover-overlay: rgb(0 0 0 / 0.35);
+  --border: #2e2e2e;
+  --line: #232323;
+  --input: #393939;
+  --line-3: #7a7a7a;
+  --scrim: rgb(0 0 0 / 0.62);
+  --foreground: #ededed;
+  --fg-1: #bdbdbd;
+  --muted-foreground: #a6a6a6;
+  --fg-3: #999999;
+  --grid: #202020;
+  --axis: #2a2a2a;
+  --title-rule: #262626;
+  --cobalt: #4563e6;
+  --prompt-band: #1e1e1e;
+  --primary: #8ea3f5;
+  --primary-foreground: #ffffff;
+  --primary-tint: #18203a;
+  --rail: var(--background);
+  --rail-hover: var(--accent);
+  --rail-active: var(--active);
+  --cursor: #8ea3f5;
+  --running: #8ea3f5;
+  --ok: #5ac38b;
+  --ok-tint: #182a21;
+  --claude: #e4815b;
+  --codex: #d9dce2;
+  --warning: #e5b04f;
+  --critical: #f0675f;
+  --warning-tint: #241e10;
+  --critical-tint: #2a1615;
+  --heat-1: #283152;
+  --heat-2: #2f3d6f;
+  --heat-3: #354a8e;
+  --heat-4: #3d58ad;
+  --heat-5: #5470c8;
+  --heat-6: #7088da;
+  --heat-7: #92a5e8;
+  --heat-8: #b9c6f3;
+  --span-turn: #5c6371;
+  --span-llm: #7189ec;
+  --span-tool: #48ab9f;
+  --span-hook: #a48be6;
+  --series-1: #a3bd4f;
+  --series-2: #48ab9f;
+  --series-3: #d4a24c;
+  --series-4: #cf7b9c;
+  --model-opus: #e4815b;
+  --model-sonnet: #e3a68c;
+  --model-haiku: #9c5a42;
+  --model-codex: #ededed;
+  --model-gpt: #a3a7b0;
+  --model-openai-3: #71757e;
+  --model-other: #7ba69e;
+  --creator-google: #3186ff;
+  --creator-meta: #2b9cf6;
+  --creator-deepseek: #8a9ef4;
+  --creator-alibaba: #ff7018;
+  --creator-mistral: #f5502a;
+  --creator-xai: #8c86dc;
+  --creator-kimi: #6cb2fe;
+  --creator-zai: #74b2fb;
+  --creator-minimax: #eb3568;
+  --creator-nvidia: #76b900;
+  --neutral-1: #d5d9e0;
+  --neutral-2: #a8afbb;
+  --neutral-3: #7e8593;
+  --neutral-4: #666d7b;
+  --map-1: #232a3f;
+  --map-2: #29345a;
+  --map-3: #2f3f74;
+  --map-4: #384c90;
+  --map-5: #455cab;
+  --map-6: #647dcb;
+  --map-7: #8096dc;
+  --map-ink-light: #eef1f8;
+  --map-ink-dark: #10141f;
+  --bill-metered: var(--neutral-2);
+  --bill-overflow: var(--series-3);
+  --bill-included: var(--neutral-3);
+  --bill-unknown: var(--neutral-4);
+  --tok-read: var(--neutral-3);
+  --tok-write: var(--series-4);
+  --tok-uncached: var(--series-2);
+  --tok-output: var(--series-1);
+  --elevation:
+    inset 0 1px rgb(255 255 255 / 0.05), 0 0 0 1px #2a2a2a, 0 2px 6px rgb(0 0 0 / 0.32),
+    0 14px 36px -6px rgb(0 0 0 / 0.55);
+  color-scheme: dark;
+}
+
+/* Rules and spacing shared by every section (web/DESIGN.md "Sections"). */
+:root {
+  --row-rule: var(--line);
+  --head-rule: var(--title-rule);
+  /* From a title row's rule to its section's padded content. */
+  --section-head-gap: 0.75rem;
+}
+
+/* A phone stacks each timeline's label over its track, so the shared gutter closes. */
+@media (width < 40rem) {
+  :root {
+    --spacing-gutter: 0px;
+  }
+}
+
+@layer base {
+  /* Every direct part of a layout of sections is opaque, so only the 1px seams show the border
+     colour, and a column's last section grows to its foot. In the base layer, so a nested
+     `section-gap` keeps its seam colour. */
+  .section-gap > * {
+    background-color: var(--background);
+  }
+  /* Only down a column: a row's last section keeps its own width. */
+  .section-gap:not(.grid, [class*="flex-row"]) > :last-child {
+    flex-grow: 1;
+  }
+
+  /* After a jump to Activity, the breakdown under the sticky header can still change height.
+     Let the browser anchor the scroll to the visible chart instead. */
+  .page-grid > :has(+ #activity) {
+    overflow-anchor: none;
+  }
+
+  /* Table columns (web/DESIGN.md "Interactions"): each as wide as its content, its header label
+     included, and one, the column marked `data-fill` or else the first, takes the rest. Zero
+     specificity, so a column's own width class wins; a table a reader resized keeps their widths.
+     A `data-fill` column is matched by position, in the first ten columns only: the cap rules at
+     the end of this file repeat that range, and an eleventh column gets neither. */
+  :where(table:not(.table-fixed, [data-resized]) > thead > tr > th:not([data-fill])) {
+    width: 1px;
+  }
+  :where(
+    table:not(.table-fixed, [data-resized]) > thead > tr:not(:has(> th[data-fill])) > th:first-child
+  ) {
+    width: auto;
+  }
+  /* The fill column's cells add no width of their own (max-width: 0), so it takes what the others
+     leave and cuts its text short, never pushing the table past its section's edge. */
+  :where(
+    table:not(.table-fixed, [data-resized]):not(:has(> thead > tr > th[data-fill]))
+      > tbody
+      > tr
+      > td:first-child:not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(1)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(1):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(2)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(2):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(3)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(3):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(4)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(4):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(5)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(5):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(6)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(6):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(7)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(7):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(8)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(8):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(9)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(9):not([colspan])
+  ),
+  :where(
+    table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(10)[data-fill])
+      > tbody
+      > tr
+      > td:nth-child(10):not([colspan])
+  ) {
+    max-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* A resized table's cells keep to their columns. */
+  :where(table[data-resized] > * > tr > *) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* On a tint, a selected row or a hovered one, the faintest text steps up to muted, so every text
+     keeps 4.5:1 (web/DESIGN.md "Colour"). */
+  .bg-critical-tint,
+  .bg-warning-tint,
+  tr[data-state="selected"],
+  tbody > tr:hover {
+    --fg-3: var(--muted-foreground);
+  }
+
+  /* Row rules (web/DESIGN.md "Sections"), running to both edges of their section: a table cell's
+     bottom rule, a table header's, and a list row's top rule. */
+  .cell-rule,
+  .head-rule {
+    background-image: linear-gradient(var(--row-rule), var(--row-rule));
+    background-repeat: no-repeat;
+    background-position: left bottom;
+    background-size: 100% 1px;
+  }
+  .head-rule {
+    background-image: linear-gradient(var(--head-rule), var(--head-rule));
+  }
+  .row-rule {
+    background-image: linear-gradient(var(--row-rule), var(--row-rule));
+    background-repeat: no-repeat;
+    background-position: center top;
+    background-size: 100% 1px;
+  }
+  /* A list's first row sits under its section's title or edge, which already bounds it. */
+  .row-rule:first-child {
+    background-image: none;
+  }
+
+  * {
+    @apply border-border outline-ring;
+  }
+  /* The scrollbar's room is always kept, so a page growing past the window never shifts sideways. */
+  html {
+    scrollbar-gutter: stable;
+  }
+  body {
+    @apply bg-background font-sans text-sm text-foreground antialiased;
+    /* Every number lines up in columns, in the UI face (web/DESIGN.md "Type"). */
+    font-variant-numeric: tabular-nums;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--input);
+    border: 3px solid transparent;
+    border-radius: 6px;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  * {
+    scrollbar-color: var(--input) transparent;
+    scrollbar-width: thin;
+  }
+  ::selection {
+    color: var(--foreground);
+    background: color-mix(in oklab, var(--primary) 32%, transparent);
+  }
+  /* Lucide draws at a 1.75 stroke, lighter than its default 2. */
+  svg.lucide {
+    stroke-width: 1.75;
+  }
+}
+
+/* Outside the layers, so it holds over a cell's own sizing utilities (web/DESIGN.md "Interactions"):
+   a text fill column's content stops at about 56 characters of title plus room for its mark and
+   badges, so a long title ends in an ellipsis with its badges right after it, and the column's
+   spare width stays as space. A reader's resized widths and drawn or numeric fills are untouched. */
+table:not(.table-fixed, [data-resized]):not(:has(> thead > tr > th[data-fill]))
+  > tbody
+  > tr
+  > td:first-child:not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(1)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(1):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(2)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(2):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(3)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(3):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(4)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(4):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(5)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(5):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(6)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(6):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(7)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(7):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(8)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(8):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(9)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(9):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > *,
+table:not(.table-fixed, [data-resized]):has(> thead > tr > th:nth-child(10)[data-fill])
+  > tbody
+  > tr
+  > td:nth-child(10):not([colspan], [data-variant="chart"], [data-variant="numeric"])
+  > * {
+  width: max-content;
+  min-width: 0;
+  max-width: min(100%, calc(56ch + 10rem));
+}
+
+/* Wide screens (web/DESIGN.md "Page layout"): a section that doesn't need the page's width declares
+   `data-width="half"`, and from a 1,440px content area (1,680px with the sidebar) two such
+   sections sit side by side on the page's seams; narrower, every section stacks. A `pair-grid`
+   does the same inside a section group. Sections pair in the order they come, so a page puts
+   related halves next to each other, and an unpaired one stays full width. */
+@media (width >= 1680px) {
+  :is(.page-grid, .pair-grid):has(> [data-width="half"]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+  }
+  :is(.page-grid, .pair-grid):has(> [data-width="half"]) > * {
+    grid-column: 1 / -1;
+  }
+  :is(.page-grid, .pair-grid):has(> [data-width="half"]) > [data-width="half"] {
+    grid-column: auto;
+  }
+}

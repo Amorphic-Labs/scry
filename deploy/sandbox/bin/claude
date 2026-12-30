@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Claude Code's stand-in: one fixture session, as Claude Code 2.1.358 runs one. It writes the
+# claude-code capture fixture's transcripts under the config folder line by line, exports its
+# OTLP events when settings.json turns telemetry on, and runs settings.json's command hooks on
+# each fixture hook payload. On stderr it prints `otlp claude-code logs <HTTP status>` for the
+# export, 000 when nothing answered, and stand-in.sh's line for each hook.
+set -euo pipefail
+. /usr/local/lib/scry-rehearsal/stand-in.sh
+
+fixture="$HOME/fixtures/claude-code"
+config="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+settings="$config/settings.json"
+
+case "${1-}" in
+    --version) echo "2.1.358 (Claude Code)"; exit 0 ;;
+    # The quota poll's usage process: the stand-in has no account to read.
+    --print) echo "claude stand-in: no account" >&2; exit 1 ;;
+esac
+
+mkdir -p "$config/projects"
+copy_line_by_line "$fixture/config/projects" "$config/projects"
+
+setting() { [ -f "$settings" ] && jq -r "$1 // empty" "$settings"; }
+
+if [ "$(setting '.env.CLAUDE_CODE_ENABLE_TELEMETRY')" = 1 ]; then
+    endpoint="$(setting '.env.OTEL_EXPORTER_OTLP_ENDPOINT')"
+    # As Claude Code does, a refused export is dropped and the session goes on.
+    echo "otlp claude-code logs $(curl -sS -o /dev/null -w '%{http_code}' -H 'content-type: application/json' \
+        --data-binary "@$fixture/otlp-logs.json" "$endpoint/v1/logs" || true)" >&2
+fi
+
+for payload in "$fixture"/hooks/*.json; do
+    event="$(basename "$payload" .json)"
+    event="${event#*-}"
+    setting ".hooks.${event}[]?.hooks[]? | select(.type == \"command\") | \"\(.timeout // 600) \(.command)\"" |
+        run_hooks "$event" "$(cat "$payload")"
+done

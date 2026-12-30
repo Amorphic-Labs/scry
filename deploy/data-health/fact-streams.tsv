@@ -1,0 +1,23 @@
+# Each metric whose fact comes only from a stream setup.tsv lists: stage, metric, stream, the
+# stream (or the stream and hook event) its fact comes from, and why. Where that stream isn't set
+# up the fact can't arrive, so the metric reads not graded with the stream's setup reason; where
+# it is, the metric grades as usual. A metric must be in thresholds.tsv, and a fact stream in
+# setup.tsv. Codex billing isn't here: a rollout call bills from its rate-limit snapshot.
+page	P1 call untimed	claude-code	claude-code.otel events	Claude Code's time to first token is the `api_request` event's `ttft_ms` (`ApiRequest::parse`, crates/harnesses/claude-code/src/normalize/conversation/otel.rs)
+page	P1 call untimed	codex	codex.otel events	Codex's call time to first token is its OTel event's `ttft_ms` (`tier_facet`, crates/harnesses/codex/src/normalize/conversation/otel.rs); the rollout's is a turn's
+page	P1 call no end	claude-code	claude-code.otel events	A Claude Code transcript call has no end of its own; its OTel request's ends it (`steps_sql`, crates/query/src/session_step_sql.rs)
+page	P1 wait no end	claude-code	claude-code.otel events	A permission wait ends at the `tool_decision` event a person's decision sends (`decision_rows`, crates/harnesses/claude-code/src/normalize/tools/otel.rs)
+page	P1 wait no end	codex	codex.otel events	A permission wait ends at the `codex.tool_decision` event (`decision_rows`, crates/harnesses/codex/src/normalize/tools/otel.rs)
+page	P1 tool call permission missing	claude-code	claude-code.otel events	Claude Code's permission decision is the `tool_decision` event's (`decision_rows`, crates/harnesses/claude-code/src/normalize/tools/otel.rs)
+page	P1 tool call permission missing	codex	codex.otel events	Codex's permission decision is the `codex.tool_decision` event's (`decision_rows`, crates/harnesses/codex/src/normalize/tools/otel.rs)
+page	P1 call billing unknown	claude-code	claude-code.otel events	A Claude Code call's account comes from its OTel record, and a call with none bills unknown (`attributed_calls` and `billing_kind_sql`, crates/query/src/call_sql.rs)
+derived	M6 sessions with an account	claude-code.transcript	claude-code.otel events	A session's account is its calls' (`user.account_uuid`, `ApiRequest::parse` in crates/harnesses/claude-code/src/normalize/conversation/otel.rs)
+derived	M6 background sessions with an account	claude-code.transcript	claude-code.otel events	A session's account is its calls' (`user.account_uuid`, `ApiRequest::parse` in crates/harnesses/claude-code/src/normalize/conversation/otel.rs)
+derived	M6 sessions with an account	codex.rollout	codex.otel events	A session's account is its calls', from their OTel records (`attributed_calls`, crates/query/src/call_sql.rs)
+derived	M6 background sessions with an account	codex.rollout	codex.otel events	A session's account is its calls', from their OTel records (`attributed_calls`, crates/query/src/call_sql.rs)
+derived	M6 sessions billing known	claude-code.transcript	claude-code.otel events	A Claude Code call with no account bills unknown (`billing_kind_sql`, crates/query/src/call_sql.rs)
+derived	M6 background sessions billing known	claude-code.transcript	claude-code.otel events	A Claude Code call with no account bills unknown (`billing_kind_sql`, crates/query/src/call_sql.rs)
+derived	M6 sessions ended	claude-code.transcript	claude-code.hook SessionEnd	Claude Code's session end comes only from its `SessionEnd` hook (`HookName::SessionEnd`, crates/harnesses/claude-code/src/normalize/conversation/hook.rs)
+derived	M6 background sessions ended	claude-code.transcript	claude-code.hook SessionEnd	Claude Code's session end comes only from its `SessionEnd` hook (`HookName::SessionEnd`, crates/harnesses/claude-code/src/normalize/conversation/hook.rs)
+derived	M6 sessions ended	codex.rollout	codex.hook SessionEnd	Codex's session end comes only from its `SessionEnd` hook (`READ_HOOKS`, crates/harnesses/codex/src/normalize/conversation/hook.rs)
+derived	M6 background sessions ended	codex.rollout	codex.hook SessionEnd	Codex's session end comes only from its `SessionEnd` hook (`READ_HOOKS`, crates/harnesses/codex/src/normalize/conversation/hook.rs)

@@ -1,0 +1,8 @@
+# These ignored tests read this machine's own agent sessions, so no recipe runs them: run one by
+# hand with `cargo test`, as its file says.
+[profile.default]
+default-filter = "not (test(/real_(rollouts|transcripts|state)/) | binary(request_digest_real))"
+
+# CI: run every test, not stopping at the first failure.
+[profile.ci]
+fail-fast = false

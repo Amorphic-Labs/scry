@@ -1,0 +1,46 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+# Only the pre-commit hook is installed.
+
+[[repos]]
+repo = "builtin"
+hooks = [
+    # Orval's output is committed as generated, so `just web-check` can tell when it is stale.
+    { id = "trailing-whitespace", args = ["--markdown-linebreak-ext=md"], exclude = '^web/packages/api/src/generated/' },
+    { id = "end-of-file-fixer", exclude = '^web/packages/api/src/generated/|^crates/sanitizer/rules/gitleaks\.toml$|^crates/query/prices/genai-prices\.json$' }, # vendored byte for byte
+    { id = "mixed-line-ending", args = ["--fix=lf"] },
+    { id = "check-added-large-files" },
+    { id = "check-merge-conflict" },
+    { id = "check-case-conflict" },
+    { id = "check-toml" },
+    { id = "check-yaml", exclude = '(^|/)pnpm-lock\.yaml$' }, # pnpm 12 lockfiles hold several YAML documents
+    { id = "check-json", exclude = '(^|/)tsconfig[^/]*\.json$|/\.vscode/' }, # JSONC; tsrs parses tsconfigs
+    { id = "detect-private-key" },
+    # Code and config are public: no tailnet hostnames or personal paths.
+    { id = "deny-pattern", name = "no private hostnames or home paths", args = ['\.ts\.net\b', '/home/[A-Za-z_][A-Za-z0-9._-]*', '/Users/[A-Za-z][^/]*'] },
+]
+
+[[repos]]
+repo = "https://github.com/betterleaks/betterleaks"
+rev = "v1.9.0" # v2 is in release candidates and changes the config format
+hooks = [{ id = "betterleaks" }]
+
+[[repos]]
+repo = "https://github.com/zizmorcore/zizmor-pre-commit"
+rev = "v1.31.1"
+hooks = [{ id = "zizmor" }]
+
+[[repos]]
+repo = "https://github.com/crate-ci/typos"
+rev = "v1.51.1"
+# Skipped: the vendored rule and price files.
+hooks = [{ id = "typos", exclude = '^crates/sanitizer/rules/gitleaks\.toml$|^crates/query/prices/genai-prices\.json$' }]
+
+[[repos]]
+repo = "local"
+hooks = [
+    { id = "cargo-fmt", name = "cargo fmt", language = "system", entry = "cargo fmt --all", types = ["rust"], pass_filenames = false },
+    { id = "vp-check", name = "vp check --fix and knip (web)", language = "system", entry = "just fix-web", files = '^web/', pass_filenames = false },
+]

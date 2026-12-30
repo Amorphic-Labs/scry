@@ -1,0 +1,5 @@
+# jemalloc's settings, built into the `scry` binary (crates/cli/src/main.rs): freed memory goes back
+# to the system after a second, two arenas take the place of four per core, and a thread keeps freed
+# blocks of up to 4 KiB for itself, not 32. A `MALLOC_CONF` in the environment overrides them.
+[env]
+JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,lg_tcache_max:12"

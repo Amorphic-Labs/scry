@@ -1,0 +1,265 @@
+capture	C1 continuity	claude-code.hook	2	2	2026-11-07T05
+capture	C1 continuity	claude-code.hook	2	2	7d
+capture	C1 continuity	claude-code.otel events	1	1	2026-11-07T05
+capture	C1 continuity	claude-code.otel events	1	1	7d
+capture	C1 continuity	claude-code.otel metrics	0	1	2026-11-04T13
+capture	C1 continuity	claude-code.otel metrics	1	1	2026-11-04T10
+capture	C1 continuity	claude-code.otel metrics	1	1	2026-11-04T14
+capture	C1 continuity	claude-code.otel metrics	2	2	2026-11-07T05
+capture	C1 continuity	claude-code.otel metrics	4	5	7d
+capture	C1 continuity	claude-code.otel spans	1	1	2026-11-07T05
+capture	C1 continuity	claude-code.otel spans	1	1	7d
+capture	C1 continuity	codex.hook	0	1	2026-11-04T05
+capture	C1 continuity	codex.hook	2	2	2026-11-07T05
+capture	C1 continuity	codex.hook	2	3	7d
+capture	C1 continuity	codex.otel events	0	1	2026-11-04T05
+capture	C1 continuity	codex.otel events	1	1	2026-11-07T05
+capture	C1 continuity	codex.otel events	1	2	7d
+capture	C1 continuity	codex.otel spans	0	1	2026-11-04T05
+capture	C1 continuity	codex.otel spans	0	1	2026-11-07T06
+capture	C1 continuity	codex.otel spans	1	1	2026-11-07T05
+capture	C1 continuity	codex.otel spans	1	3	7d
+capture	C2 logs reach raw	claude-code.transcript	1	1	2026-11-07T05
+capture	C2 logs reach raw	claude-code.transcript	1	1	24h
+capture	C2 logs reach raw	codex.rollout	1	1	2026-11-07T05
+capture	C2 logs reach raw	codex.rollout	1	1	24h
+capture	C2 subagent logs reach raw	claude-code.transcript	1	1	2026-11-07T05
+capture	C2 subagent logs reach raw	claude-code.transcript	1	1	24h
+capture	C2 subagent logs reach raw	codex.rollout	0	1	2026-11-07T05
+capture	C2 subagent logs reach raw	codex.rollout	0	1	24h
+capture	C3 sessions with a log	claude-code.transcript	1	1	2026-11-04T10
+capture	C3 sessions with a log	claude-code.transcript	1	1	2026-11-04T14
+capture	C3 sessions with a log	claude-code.transcript	2	2	2026-11-07T05
+capture	C3 sessions with a log	claude-code.transcript	3	3	7d
+capture	C3 sessions with a log	codex.rollout	0	1	2026-11-07T06
+capture	C3 sessions with a log	codex.rollout	1	1	2026-11-07T05
+capture	C3 sessions with a log	codex.rollout	1	2	7d
+capture	C3 sessions with a log	grok-build.updates	1	1	2026-11-04T10
+capture	C3 sessions with a log	grok-build.updates	1	1	2026-11-07T05
+capture	C3 sessions with a log	grok-build.updates	2	2	7d
+capture	reporter alive	scry.agent	1	144	24h
+capture	reporter alive	scry.collector	1	144	24h
+capture	source read failures	grok-build.sdk	2	2	24h
+derived	D1 calls with a call line	claude-code.otel events	0	1	2026-11-07T05
+derived	D1 calls with a call line	claude-code.otel events	0	1	7d
+derived	D1 calls with a call line	claude-code.transcript	0	1	2026-11-04T10
+derived	D1 calls with a call line	claude-code.transcript	0	1	2026-11-04T13
+derived	D1 calls with a call line	claude-code.transcript	2	5	2026-11-07T05
+derived	D1 calls with a call line	claude-code.transcript	2	7	7d
+derived	D1 calls with a call line	codex.rollout	0	1	2026-11-04T05
+derived	D1 calls with a call line	codex.rollout	0	1	2026-11-07T05
+derived	D1 calls with a call line	codex.rollout	1	1	2026-11-04T06
+derived	D1 calls with a call line	codex.rollout	1	3	7d
+derived	D1 calls with a call line	grok-build.otel events	1	1	2026-11-04T10
+derived	D1 calls with a call line	grok-build.otel events	1	1	2026-11-07T05
+derived	D1 calls with a call line	grok-build.otel events	2	2	7d
+derived	D1 ended sessions billed	claude-code.transcript	1	1	2026-11-07T06
+derived	D1 ended sessions billed	claude-code.transcript	1	1	7d
+derived	D1 ended sessions billed	codex.rollout	0	1	2026-11-07T06
+derived	D1 ended sessions billed	codex.rollout	1	1	2026-11-04T07
+derived	D1 ended sessions billed	codex.rollout	1	2	7d
+derived	D1 metered calls correctly billed	codex.rollout	1	2	2026-11-04T06
+derived	D1 metered calls correctly billed	codex.rollout	1	2	7d
+derived	M5 known outcome	claude-code.transcript	1	1	2026-11-07T05
+derived	M5 known outcome	claude-code.transcript	1	1	7d
+derived	M5 known outcome	codex.rollout	1	1	2026-11-04T05
+derived	M5 known outcome	codex.rollout	3	4	2026-11-07T05
+derived	M5 known outcome	codex.rollout	4	5	7d
+link	M2 OTel facet	claude-code.otel events	0	1	2026-11-04T13
+link	M2 OTel facet	claude-code.otel events	1	1	2026-11-04T10
+link	M2 OTel facet	claude-code.otel events	1	1	2026-11-07T05
+link	M2 OTel facet	claude-code.otel events	2	3	7d
+link	M2 OTel facet	codex.otel events	1	1	2026-11-04T05
+link	M2 OTel facet	codex.otel events	1	1	2026-11-07T05
+link	M2 OTel facet	codex.otel events	2	2	7d
+link	M4 root turns ended	claude-code.transcript	0	1	2026-11-04T10
+link	M4 root turns ended	claude-code.transcript	3	4	2026-11-07T05
+link	M4 root turns ended	claude-code.transcript	3	5	7d
+link	M4 root turns ended	codex.rollout	1	1	2026-11-07T05
+link	M4 root turns ended	codex.rollout	1	1	7d
+link	M4 root turns ended	grok-build.sdk	1	1	2026-11-07T05
+link	M4 root turns ended	grok-build.sdk	1	1	7d
+link	M4 root turns ended	grok-build.updates	1	1	2026-11-07T05
+link	M4 root turns ended	grok-build.updates	1	1	7d
+link	M4 subagents reached	claude-code.transcript	3	4	2026-11-07T05
+link	M4 subagents reached	claude-code.transcript	3	4	7d
+link	M4 subagents reached	codex.rollout	1	1	2026-11-04T05
+link	M4 subagents reached	codex.rollout	1	1	7d
+link	M4 tool calls ended	claude-code.transcript	1	1	2026-11-07T05
+link	M4 tool calls ended	claude-code.transcript	1	1	7d
+link	M4 tool calls ended	codex.rollout	1	1	2026-11-04T05
+link	M4 tool calls ended	codex.rollout	6	6	2026-11-07T05
+link	M4 tool calls ended	codex.rollout	7	7	7d
+link	unlinked attempt_of	claude-code.transcript	2	3	2026-11-07T05
+link	unlinked attempt_of	claude-code.transcript	2	3	7d
+link	unlinked end_of	codex.rollout	1	1	2026-11-07T05
+link	unlinked end_of	codex.rollout	1	1	7d
+link	unlinked parent_tool_call	codex.rollout	2	2	2026-11-07T05
+link	unlinked parent_tool_call	codex.rollout	2	2	7d
+link	unlinked span_of	claude-code.otel spans	1	2	2026-11-04T05
+link	unlinked span_of	claude-code.otel spans	1	2	7d
+link	unlinked span_of	codex.otel spans	1	1	2026-11-07T05
+link	unlinked span_of	codex.otel spans	1	1	7d
+link	unlinked summary_of	claude-code.otel events	1	1	2026-11-07T05
+link	unlinked summary_of	claude-code.otel events	1	1	7d
+link	unlinked tier_of	codex.otel events	0	1	2026-11-07T05
+link	unlinked tier_of	codex.otel events	0	1	7d
+normalize	K1 untested records unmapped	claude-code.hook	1	6	2026-11-07T05
+normalize	K1 untested records unmapped	claude-code.hook	1	6	24h
+normalize	K1 untested records unmapped	claude-code.otel events	0	4	2026-11-07T05
+normalize	K1 untested records unmapped	claude-code.otel events	0	4	24h
+normalize	K1 untested records unmapped	claude-code.otel metrics	0	2	2026-11-07T05
+normalize	K1 untested records unmapped	claude-code.otel metrics	0	2	24h
+normalize	K1 untested records unmapped	claude-code.otel spans	0	1	2026-11-07T05
+normalize	K1 untested records unmapped	claude-code.otel spans	0	1	24h
+normalize	K1 untested records unmapped	claude-code.transcript	0	3	2026-11-07T05
+normalize	K1 untested records unmapped	claude-code.transcript	0	3	24h
+normalize	K1 untested records unmapped	codex.hook	0	3	2026-11-07T05
+normalize	K1 untested records unmapped	codex.hook	0	1	2026-11-07T07
+normalize	K1 untested records unmapped	codex.hook	0	4	24h
+normalize	K1 untested records unmapped	codex.otel events	0	1	2026-11-07T05
+normalize	K1 untested records unmapped	codex.otel events	0	1	24h
+normalize	K1 untested records unmapped	codex.otel spans	0	1	2026-11-07T05
+normalize	K1 untested records unmapped	codex.otel spans	0	1	24h
+normalize	K1 untested records unmapped	codex.rollout	0	4	2026-11-07T08
+normalize	K1 untested records unmapped	codex.rollout	0	4	24h
+normalize	K1 untested records unmapped	grok-build.otel events	0	1	2026-11-07T05
+normalize	K1 untested records unmapped	grok-build.otel events	0	1	24h
+normalize	K1 untested records unmapped	grok-build.sdk	0	1	2026-11-07T06
+normalize	K1 untested records unmapped	grok-build.sdk	0	2	2026-11-07T05
+normalize	K1 untested records unmapped	grok-build.sdk	0	3	24h
+normalize	K1 untested records unmapped	grok-build.updates	0	1	2026-11-07T05
+normalize	K1 untested records unmapped	grok-build.updates	0	1	24h
+normalize	M3 incomplete model calls	grok-build.otel events	0	1	2026-11-07T05
+normalize	M3 incomplete model calls	grok-build.otel events	0	1	24h
+normalize	M3 incomplete turn usage	grok-build.sdk	1	1	2026-11-07T05
+normalize	M3 incomplete turn usage	grok-build.sdk	1	1	24h
+normalize	M3 incomplete turn usage	grok-build.updates	0	1	2026-11-07T05
+normalize	M3 incomplete turn usage	grok-build.updates	0	1	24h
+normalize	M3 kinds never mapped	claude-code.hook	0	6	2026-11-07T05
+normalize	M3 kinds never mapped	claude-code.hook	0	6	24h
+normalize	M3 kinds never mapped	claude-code.otel events	0	4	2026-11-07T05
+normalize	M3 kinds never mapped	claude-code.otel events	0	4	24h
+normalize	M3 kinds never mapped	claude-code.otel metrics	0	2	2026-11-07T05
+normalize	M3 kinds never mapped	claude-code.otel metrics	0	2	24h
+normalize	M3 kinds never mapped	claude-code.otel spans	0	1	2026-11-07T05
+normalize	M3 kinds never mapped	claude-code.otel spans	0	1	24h
+normalize	M3 kinds never mapped	claude-code.transcript	1	3	2026-11-07T05
+normalize	M3 kinds never mapped	claude-code.transcript	1	3	24h
+normalize	M3 kinds never mapped	codex.hook	0	3	2026-11-07T05
+normalize	M3 kinds never mapped	codex.hook	0	1	2026-11-07T07
+normalize	M3 kinds never mapped	codex.hook	0	4	24h
+normalize	M3 kinds never mapped	codex.otel events	0	1	2026-11-07T05
+normalize	M3 kinds never mapped	codex.otel events	0	1	24h
+normalize	M3 kinds never mapped	codex.otel spans	0	1	2026-11-07T05
+normalize	M3 kinds never mapped	codex.otel spans	0	1	24h
+normalize	M3 kinds never mapped	codex.rollout	1	3	2026-11-07T08
+normalize	M3 kinds never mapped	codex.rollout	1	3	24h
+normalize	M3 kinds never mapped	grok-build.otel events	0	1	2026-11-07T05
+normalize	M3 kinds never mapped	grok-build.otel events	0	1	24h
+normalize	M3 kinds never mapped	grok-build.sdk	0	1	2026-11-07T05
+normalize	M3 kinds never mapped	grok-build.sdk	0	1	24h
+normalize	M3 kinds never mapped	grok-build.updates	0	1	2026-11-07T05
+normalize	M3 kinds never mapped	grok-build.updates	0	1	24h
+normalize	M3 normalize coverage	claude-code.hook	5	6	2026-11-07T05
+normalize	M3 normalize coverage	claude-code.hook	5	6	24h
+normalize	M3 normalize coverage	claude-code.otel events	3	4	2026-11-07T05
+normalize	M3 normalize coverage	claude-code.otel events	3	4	24h
+normalize	M3 normalize coverage	claude-code.otel metrics	2	2	2026-11-07T05
+normalize	M3 normalize coverage	claude-code.otel metrics	2	2	24h
+normalize	M3 normalize coverage	claude-code.otel spans	1	1	2026-11-07T05
+normalize	M3 normalize coverage	claude-code.otel spans	1	1	24h
+normalize	M3 normalize coverage	claude-code.transcript	2	3	2026-11-07T05
+normalize	M3 normalize coverage	claude-code.transcript	2	3	24h
+normalize	M3 normalize coverage	codex.hook	3	3	2026-11-07T05
+normalize	M3 normalize coverage	codex.hook	1	1	2026-11-07T07
+normalize	M3 normalize coverage	codex.hook	4	4	24h
+normalize	M3 normalize coverage	codex.otel events	1	1	2026-11-07T05
+normalize	M3 normalize coverage	codex.otel events	1	1	24h
+normalize	M3 normalize coverage	codex.otel spans	1	1	2026-11-07T05
+normalize	M3 normalize coverage	codex.otel spans	1	1	24h
+normalize	M3 normalize coverage	codex.rollout	1	3	2026-11-07T08
+normalize	M3 normalize coverage	codex.rollout	1	3	24h
+normalize	M3 normalize coverage	grok-build.otel events	1	1	2026-11-07T05
+normalize	M3 normalize coverage	grok-build.otel events	1	1	24h
+normalize	M3 normalize coverage	grok-build.sdk	0	0	2026-11-07T06
+normalize	M3 normalize coverage	grok-build.sdk	1	1	2026-11-07T05
+normalize	M3 normalize coverage	grok-build.sdk	1	1	24h
+normalize	M3 normalize coverage	grok-build.updates	1	1	2026-11-07T05
+normalize	M3 normalize coverage	grok-build.updates	1	1	24h
+normalize	M3 torn lines	codex.rollout	1	1	24h
+normalize	R0 control totals	claude-code.hook	6	6	2026-11-07T05
+normalize	R0 control totals	claude-code.hook	6	6	24h
+normalize	R0 control totals	claude-code.otel events	4	1	2026-11-07T05
+normalize	R0 control totals	claude-code.otel events	4	1	24h
+normalize	R0 control totals	claude-code.otel metrics	2	2	2026-11-07T05
+normalize	R0 control totals	claude-code.otel metrics	2	2	24h
+normalize	R0 control totals	claude-code.otel spans	1	1	2026-11-07T05
+normalize	R0 control totals	claude-code.otel spans	1	1	24h
+normalize	R0 control totals	claude-code.transcript	3	3	2026-11-07T05
+normalize	R0 control totals	claude-code.transcript	3	3	24h
+normalize	R0 control totals	codex.hook	3	3	2026-11-07T05
+normalize	R0 control totals	codex.hook	1	0	2026-11-07T07
+normalize	R0 control totals	codex.hook	4	3	24h
+normalize	R0 control totals	codex.otel events	1	1	2026-11-07T05
+normalize	R0 control totals	codex.otel events	1	1	24h
+normalize	R0 control totals	codex.otel spans	1	1	2026-11-07T05
+normalize	R0 control totals	codex.otel spans	1	1	24h
+normalize	R0 control totals	codex.rollout	0	1	2026-11-07T05
+normalize	R0 control totals	codex.rollout	4	4	2026-11-07T08
+normalize	R0 control totals	codex.rollout	4	5	24h
+normalize	R0 control totals	grok-build.otel events	1	1	2026-11-07T05
+normalize	R0 control totals	grok-build.otel events	1	1	24h
+normalize	R0 control totals	grok-build.sdk	1	1	2026-11-07T06
+normalize	R0 control totals	grok-build.sdk	2	2	2026-11-07T05
+normalize	R0 control totals	grok-build.sdk	3	3	24h
+normalize	R0 control totals	grok-build.updates	1	1	2026-11-07T05
+normalize	R0 control totals	grok-build.updates	1	1	24h
+normalize	R0 control totals	scry.agent	0	2	2026-11-07T05
+normalize	R0 control totals	scry.agent	0	2	24h
+normalize	R0 control totals	scry.collector	0	1	2026-11-07T05
+normalize	R0 control totals	scry.collector	0	1	24h
+raw store	V1 version stamped	claude-code.otel events	1	1	2026-11-07T05
+raw store	V1 version stamped	claude-code.otel events	1	1	24h
+raw store	V1 version stamped	claude-code.otel metrics	1	2	2026-11-07T05
+raw store	V1 version stamped	claude-code.otel metrics	1	2	24h
+raw store	V1 version stamped	claude-code.otel spans	1	1	2026-11-07T05
+raw store	V1 version stamped	claude-code.otel spans	1	1	24h
+raw store	V1 version stamped	claude-code.transcript	1	2	2026-11-07T05
+raw store	V1 version stamped	claude-code.transcript	1	2	24h
+raw store	V1 version stamped	codex.otel events	1	1	2026-11-07T05
+raw store	V1 version stamped	codex.otel events	1	1	24h
+raw store	V1 version stamped	codex.otel spans	1	1	2026-11-07T05
+raw store	V1 version stamped	codex.otel spans	1	1	24h
+raw store	V1 version stamped	codex.rollout	1	1	2026-11-07T05
+raw store	V1 version stamped	codex.rollout	4	4	2026-11-07T08
+raw store	V1 version stamped	codex.rollout	5	5	24h
+raw store	V1 version stamped	grok-build.otel events	1	1	2026-11-07T05
+raw store	V1 version stamped	grok-build.otel events	1	1	24h
+raw store	ingest lag p95 s	claude-code.hook	1	6	2026-11-07T05
+raw store	ingest lag p95 s	claude-code.hook	1	6	24h
+raw store	ingest lag p95 s	claude-code.otel events	2	1	2026-11-07T05
+raw store	ingest lag p95 s	claude-code.otel events	2	1	24h
+raw store	ingest lag p95 s	claude-code.otel metrics	95	2	2026-11-07T05
+raw store	ingest lag p95 s	claude-code.otel metrics	95	2	24h
+raw store	ingest lag p95 s	claude-code.otel spans	3	1	2026-11-07T05
+raw store	ingest lag p95 s	claude-code.otel spans	3	1	24h
+raw store	ingest lag p95 s	claude-code.transcript	57	3	2026-11-07T05
+raw store	ingest lag p95 s	claude-code.transcript	57	3	24h
+raw store	ingest lag p95 s	codex.hook	1	3	2026-11-07T05
+raw store	ingest lag p95 s	codex.hook	1	3	24h
+raw store	ingest lag p95 s	codex.otel events	2	1	2026-11-07T05
+raw store	ingest lag p95 s	codex.otel events	2	1	24h
+raw store	ingest lag p95 s	codex.otel spans	3	1	2026-11-07T05
+raw store	ingest lag p95 s	codex.otel spans	3	1	24h
+raw store	ingest lag p95 s	codex.rollout	0	1	2026-11-07T05
+raw store	ingest lag p95 s	codex.rollout	1	4	2026-11-07T08
+raw store	ingest lag p95 s	codex.rollout	1	5	24h
+raw store	ingest lag p95 s	grok-build.otel events	2	1	2026-11-07T05
+raw store	ingest lag p95 s	grok-build.otel events	2	1	24h
+raw store	ingest lag p95 s	grok-build.sdk	1	1	2026-11-07T06
+raw store	ingest lag p95 s	grok-build.sdk	3	2	2026-11-07T05
+raw store	ingest lag p95 s	grok-build.sdk	3	3	24h
+raw store	ingest lag p95 s	grok-build.updates	1	1	2026-11-07T05
+raw store	ingest lag p95 s	grok-build.updates	1	1	24h
+note	M3 torn lines	codex.rollout	half-written by the harness in rollout-2026-11-07T08-00-00-x-3.jsonl		normalize

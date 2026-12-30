@@ -1,0 +1,38 @@
+---
+source: crates/features/pipeline-health/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "SELECT fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.records`) AS `values` FROM (SELECT tuple(`harness`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toFloat64(countIf(is_flagged))) AS `value.records` FROM (SELECT tenant_id, ts, concat(event_id, toString(record)) AS sample, nullIf(splitByChar('.', stream)[1], '') AS harness, record < flagged_count_by_flag['redacted_tool_details'] AS is_flagged FROM core_pipeline_range ARRAY JOIN range(mapped_count + duplicate_count + arraySum(mapValues(skipped_count_by_rule)) + unmapped_count + malformed_count) AS record WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND ((stream = 'claude-code.otel' AND record_kind = 'tool_result'))) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY `metric.dimensions` ORDER BY `value.records` DESC, `metric.dimensions` LIMIT {series_max:UInt32} + 1 OFFSET {page_offset:UInt64})",
+            params: [
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

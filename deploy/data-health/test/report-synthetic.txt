@@ -1,0 +1,312 @@
+colour     stage      stream                     metric                                    numerator  denominator  percent window
+not used   capture    antigravity.transcript     -                                                 -            -        - -  (no antigravity session log in the 7 days)
+not graded capture    claude-code.hook           C1 continuity                                     2            2  100.00% 7d
+    not graded C1 continuity                                                                          2            2  100.00% 7d
+not graded capture    claude-code.otel events    C1 continuity                                     1            1  100.00% 7d
+    not graded C1 continuity                                                                          1            1  100.00% 7d
+not graded capture    claude-code.otel metrics   C1 continuity                                     4            5   80.00% 7d
+    not graded C1 continuity                                                                          4            5   80.00% 7d
+not graded capture    claude-code.otel spans     C1 continuity                                     1            1  100.00% 7d
+    not graded C1 continuity                                                                          1            1  100.00% 7d
+red        capture    claude-code.transcript     M1 files absent                                   1            3        - all
+    not graded C2 logs reach raw                                                                      1            1  100.00% 24h
+    not graded C2 subagent logs reach raw                                                             1            1  100.00% 24h
+    not graded C3 sessions with a log                                                                 3            3  100.00% 7d
+    red        M1 files absent                                                                        1            3        - all
+    not graded M1 transcript capture                                                                 61           93   65.59% all
+not graded capture    codex.hook                 C1 continuity                                     2            3   66.67% 7d
+    not graded C1 continuity                                                                          2            3   66.67% 7d
+not graded capture    codex.otel events          C1 continuity                                     1            2   50.00% 7d
+    not graded C1 continuity                                                                          1            2   50.00% 7d
+grey       capture    codex.otel metrics         C1 continuity                                     -            -        - -  (Codex metric points carry no session or thread key (codex:codex-rs/otel/src/metrics/tags.rs:38-56 at rust-v0.165.0))
+    grey       C1 continuity                                                                          -            -        - -  (Codex metric points carry no session or thread key (codex:codex-rs/otel/src/metrics/tags.rs:38-56 at rust-v0.165.0))
+not graded capture    codex.otel spans           C1 continuity                                     1            3   33.33% 7d
+    not graded C1 continuity                                                                          1            3   33.33% 7d
+not graded capture    codex.rollout              C2 logs reach raw                                 1            1  100.00% 24h
+    not graded C2 logs reach raw                                                                      1            1  100.00% 24h
+    not graded C2 subagent logs reach raw                                                             0            1    0.00% 24h
+    not graded C3 sessions with a log                                                                 1            2   50.00% 7d
+    not graded M1 files absent                                                                        0            1        - all
+    not graded M1 transcript capture                                                                 25           50   50.00% all
+yellow     capture    grok-build.sdk             source read failures                              2            2        - 24h
+    yellow     source read failures                                                                   2            2        - 24h
+green      capture    grok-build.updates         M1 transcript capture                           155          155  100.00% all
+    not graded C3 sessions with a log                                                                 2            2  100.00% 7d
+    not graded M1 files absent                                                                        0            1        - all
+    green      M1 transcript capture                                                                155          155  100.00% all
+red        capture    scry.agent                 reporter alive                                    1          144    0.69% 24h
+    not graded dropped records                                                                        0            1        - 24h
+    yellow     held records                                                                           3            1        - 24h
+    red        reporter alive                                                                         1          144    0.69% 24h
+red        capture    scry.collector             reporter alive                                    1          144    0.69% 24h
+    not graded export failures                                                                        0            1        - 24h
+    red        reporter alive                                                                         1          144    0.69% 24h
+not used   raw store  antigravity.transcript     -                                                 -            -        - -  (no antigravity session log in the 7 days)
+    grey       V1 version stamped                                                                     -            -        - -  (agy 1.5.30 transcript steps carry no writer version)
+not graded raw store  claude-code.hook           ingest lag p95 s                                  1            6        - 24h
+    grey       V1 version stamped                                                                     -            -        - -  (Claude Code 2.1.312's hook input carries no version)
+    not graded ingest lag p95 s                                                                       1            6        - 24h
+not graded raw store  claude-code.otel events    V1 version stamped                                1            1  100.00% 24h
+    not graded V1 version stamped                                                                     1            1  100.00% 24h
+    not graded ingest lag p95 s                                                                       2            1        - 24h
+not graded raw store  claude-code.otel metrics   V1 version stamped                                1            2   50.00% 24h
+    not graded V1 version stamped                                                                     1            2   50.00% 24h
+    not graded ingest lag p95 s                                                                      95            2        - 24h
+not graded raw store  claude-code.otel spans     V1 version stamped                                1            1  100.00% 24h
+    not graded V1 version stamped                                                                     1            1  100.00% 24h
+    not graded ingest lag p95 s                                                                       3            1        - 24h
+red        raw store  claude-code.quota          -                                                 -            -        - -  (no records)
+    grey       V1 version stamped                                                                     -            -        - -  (Claude Code 2.1.312's usage cache sample carries no version)
+not graded raw store  claude-code.transcript     V1 version stamped                                1            2   50.00% 24h
+    not graded V1 version stamped                                                                     1            2   50.00% 24h
+    not graded ingest lag p95 s                                                                      57            3        - 24h
+not graded raw store  codex.hook                 ingest lag p95 s                                  1            3        - 24h
+    grey       V1 version stamped                                                                     -            -        - -  (Codex's hook input carries no version (codex:codex-rs/hooks/src/schema.rs:500-511 at rust-v0.165.0))
+    not graded ingest lag p95 s                                                                       1            3        - 24h
+not graded raw store  codex.otel events          V1 version stamped                                1            1  100.00% 24h
+    not graded V1 version stamped                                                                     1            1  100.00% 24h
+    not graded ingest lag p95 s                                                                       2            1        - 24h
+red        raw store  codex.otel metrics         -                                                 -            -        - -  (no records)
+not graded raw store  codex.otel spans           V1 version stamped                                1            1  100.00% 24h
+    not graded V1 version stamped                                                                     1            1  100.00% 24h
+    not graded ingest lag p95 s                                                                       3            1        - 24h
+red        raw store  codex.quota                -                                                 -            -        - -  (no records)
+not graded raw store  codex.rollout              V1 version stamped                                5            5  100.00% 24h
+    not graded V1 version stamped                                                                     5            5  100.00% 24h
+    not graded ingest lag p95 s                                                                       1            5        - 24h
+not graded raw store  grok-build.otel events     V1 version stamped                                1            1  100.00% 24h
+    not graded V1 version stamped                                                                     1            1  100.00% 24h
+    not graded ingest lag p95 s                                                                       2            1        - 24h
+not graded raw store  grok-build.sdk             ingest lag p95 s                                  3            3        - 24h
+    grey       V1 version stamped                                                                     -            -        - -  (The local Grok Build SDK run ledger carries no writer version)
+    not graded ingest lag p95 s                                                                       3            3        - 24h
+not graded raw store  grok-build.updates         ingest lag p95 s                                  1            1        - 24h
+    grey       V1 version stamped                                                                     -            -        - -  (Grok Build 1.0.45 session/update records carry no writer version)
+    not graded ingest lag p95 s                                                                       1            1        - 24h
+not used   normalize  antigravity.transcript     -                                                 -            -        - -  (no antigravity session log in the 7 days)
+red        normalize  claude-code.hook           K1 untested records unmapped                      1            6        - 24h
+    red        K1 untested records unmapped                                                           1            6        - 24h
+    not graded M3 kinds never mapped                                                                  0            6        - 24h
+    not graded M3 normalize coverage                                                                  5            6   83.33% 24h
+    not graded R0 control totals                                                                      6            6  100.00% 24h
+not graded normalize  claude-code.otel events    K1 untested records unmapped                      0            4        - 24h
+    not graded K1 untested records unmapped                                                           0            4        - 24h
+    not graded M3 kinds never mapped                                                                  0            4        - 24h
+    not graded M3 normalize coverage                                                                  3            4   75.00% 24h
+    not graded R0 control totals                                                                      4            1  400.00% 24h
+not graded normalize  claude-code.otel metrics   K1 untested records unmapped                      0            2        - 24h
+    not graded K1 untested records unmapped                                                           0            2        - 24h
+    not graded M3 kinds never mapped                                                                  0            2        - 24h
+    not graded M3 normalize coverage                                                                  2            2  100.00% 24h
+    not graded R0 control totals                                                                      2            2  100.00% 24h
+not graded normalize  claude-code.otel spans     K1 untested records unmapped                      0            1        - 24h
+    not graded K1 untested records unmapped                                                           0            1        - 24h
+    not graded M3 kinds never mapped                                                                  0            1        - 24h
+    not graded M3 normalize coverage                                                                  1            1  100.00% 24h
+    not graded R0 control totals                                                                      1            1  100.00% 24h
+red        normalize  claude-code.quota          -                                                 -            -        - -  (no records)
+red        normalize  claude-code.transcript     M3 kinds never mapped                             1            3        - 24h
+    not graded K1 untested records unmapped                                                           0            3        - 24h
+    yellow     K2 undeclared fields                                                                   2            4        - 7d
+    red        M3 kinds never mapped                                                                  1            3        - 24h
+    not graded M3 normalize coverage                                                                  2            3   66.67% 24h
+    not graded R0 control totals                                                                      3            3  100.00% 24h
+not graded normalize  codex.hook                 K1 untested records unmapped                      0            4        - 24h
+    not graded K1 untested records unmapped                                                           0            4        - 24h
+    not graded M3 kinds never mapped                                                                  0            4        - 24h
+    not graded M3 normalize coverage                                                                  4            4  100.00% 24h
+    not graded R0 control totals                                                                      4            3  133.33% 24h
+not graded normalize  codex.otel events          K1 untested records unmapped                      0            1        - 24h
+    not graded K1 untested records unmapped                                                           0            1        - 24h
+    not graded M3 kinds never mapped                                                                  0            1        - 24h
+    not graded M3 normalize coverage                                                                  1            1  100.00% 24h
+    not graded R0 control totals                                                                      1            1  100.00% 24h
+red        normalize  codex.otel metrics         -                                                 -            -        - -  (no records)
+not graded normalize  codex.otel spans           K1 untested records unmapped                      0            1        - 24h
+    not graded K1 untested records unmapped                                                           0            1        - 24h
+    not graded M3 kinds never mapped                                                                  0            1        - 24h
+    not graded M3 normalize coverage                                                                  1            1  100.00% 24h
+    not graded R0 control totals                                                                      1            1  100.00% 24h
+red        normalize  codex.quota                -                                                 -            -        - -  (no records)
+red        normalize  codex.rollout              M3 kinds never mapped                             1            3        - 24h
+    not graded K1 untested records unmapped                                                           0            4        - 24h
+    red        M3 kinds never mapped                                                                  1            3        - 24h
+    not graded M3 normalize coverage                                                                  1            3   33.33% 24h
+    yellow     M3 torn lines                                                                          1            1        - 24h  (half-written by the harness in rollout-2026-11-07T08-00-00-x-3.jsonl)
+    not graded R0 control totals                                                                      4            5   80.00% 24h
+not graded normalize  grok-build.otel events     K1 untested records unmapped                      0            1        - 24h
+    not graded K1 untested records unmapped                                                           0            1        - 24h
+    not graded M3 incomplete model calls                                                              0            1        - 24h
+    not graded M3 kinds never mapped                                                                  0            1        - 24h
+    not graded M3 normalize coverage                                                                  1            1  100.00% 24h
+    not graded R0 control totals                                                                      1            1  100.00% 24h
+red        normalize  grok-build.sdk             M3 incomplete turn usage                          1            1        - 24h
+    not graded K1 untested records unmapped                                                           0            3        - 24h
+    red        M3 incomplete turn usage                                                               1            1        - 24h
+    not graded M3 kinds never mapped                                                                  0            1        - 24h
+    not graded M3 normalize coverage                                                                  1            1  100.00% 24h
+    not graded R0 control totals                                                                      3            3  100.00% 24h
+not graded normalize  grok-build.updates         K1 untested records unmapped                      0            1        - 24h
+    not graded K1 untested records unmapped                                                           0            1        - 24h
+    not graded M3 incomplete turn usage                                                               0            1        - 24h
+    not graded M3 kinds never mapped                                                                  0            1        - 24h
+    not graded M3 normalize coverage                                                                  1            1  100.00% 24h
+    not graded R0 control totals                                                                      1            1  100.00% 24h
+not graded normalize  scry.agent                 R0 control totals                                 0            2    0.00% 24h
+    not graded R0 control totals                                                                      0            2    0.00% 24h
+not graded normalize  scry.collector             R0 control totals                                 0            1    0.00% 24h
+    not graded R0 control totals                                                                      0            1    0.00% 24h
+red        normalize  scry.server                -                                                 -            -        - -  (no records)
+grey       link       antigravity.transcript     M4 root turns ended                               -            -        - -  (agy 1.5.30 records step creation, not turn completion)
+    grey       M4 root turns ended                                                                    -            -        - -  (agy 1.5.30 records step creation, not turn completion)
+not graded link       claude-code.otel events    M2 OTel facet                                     2            3   66.67% 7d
+    not graded M2 OTel facet                                                                          2            3   66.67% 7d
+    not graded unlinked summary_of                                                                    1            1  100.00% 7d
+not graded link       claude-code.otel spans     unlinked span_of                                  1            2   50.00% 7d
+    not graded unlinked span_of                                                                       1            2   50.00% 7d
+not graded link       claude-code.transcript     M4 root turns ended                               3            5   60.00% 7d
+    not graded M4 root turns ended                                                                    3            5   60.00% 7d
+    not graded M4 subagents reached                                                                   3            4   75.00% 7d
+    not graded M4 tool calls ended                                                                    1            1  100.00% 7d
+    not graded unlinked attempt_of                                                                    2            3   66.67% 7d
+not graded link       codex.otel events          M2 OTel facet                                     2            2  100.00% 7d
+    not graded M2 OTel facet                                                                          2            2  100.00% 7d
+    not graded unlinked tier_of                                                                       0            1    0.00% 7d
+not graded link       codex.otel spans           unlinked span_of                                  1            1  100.00% 7d
+    not graded unlinked span_of                                                                       1            1  100.00% 7d
+not graded link       codex.rollout              M4 root turns ended                               1            1  100.00% 7d
+    not graded M4 root turns ended                                                                    1            1  100.00% 7d
+    not graded M4 subagents reached                                                                   1            1  100.00% 7d
+    not graded M4 tool calls ended                                                                    7            7  100.00% 7d
+    not graded unlinked end_of                                                                        1            1  100.00% 7d
+    not graded unlinked parent_tool_call                                                              2            2  100.00% 7d
+not graded link       grok-build.sdk             M4 root turns ended                               1            1  100.00% 7d
+    not graded M4 root turns ended                                                                    1            1  100.00% 7d
+not graded link       grok-build.updates         M4 root turns ended                               1            1  100.00% 7d
+    not graded M4 root turns ended                                                                    1            1  100.00% 7d
+not used   derived    antigravity.transcript     -                                                 -            -        - -  (no antigravity session log in the 7 days)
+    grey       M6 background sessions billing known                                                   -            -        - -  (agy 1.5.30 records no billing mode)
+    grey       M6 background sessions ended                                                           -            -        - -  (agy 1.5.30 has no session end step)
+    grey       M6 background sessions with an account                                                 -            -        - -  (agy 1.5.30 records no account id)
+    grey       M6 sessions billing known                                                              -            -        - -  (agy 1.5.30 records no billing mode)
+    grey       M6 sessions ended                                                                      -            -        - -  (agy 1.5.30 has no session end step)
+    grey       M6 sessions with an account                                                            -            -        - -  (agy 1.5.30 records no account id)
+not graded derived    claude-code.otel events    D1 calls with a call line                         0            1    0.00% 7d
+    not graded D1 calls with a call line                                                              0            1    0.00% 7d
+not graded derived    claude-code.transcript     D1 calls with a call line                         2            7   28.57% 7d
+    not graded D1 calls with a call line                                                              2            7   28.57% 7d
+    not graded D1 ended sessions billed                                                               1            1  100.00% 7d
+    not graded M5 known outcome                                                                       1            1  100.00% 7d
+    not graded M6 sessions billing known                                                              1            2   50.00% 7d
+    not graded M6 sessions ended                                                                      2            2  100.00% 7d
+    not graded M6 sessions titled                                                                     2            2  100.00% 7d
+    not graded M6 sessions with a folder                                                              2            2  100.00% 7d
+    not graded M6 sessions with an account                                                            2            2  100.00% 7d
+not graded derived    codex.rollout              D1 calls with a call line                         1            3   33.33% 7d
+    not graded D1 calls with a call line                                                              1            3   33.33% 7d
+    not graded D1 ended sessions billed                                                               1            2   50.00% 7d
+    not graded D1 metered calls correctly billed                                                      1            2   50.00% 7d
+    not graded M5 known outcome                                                                       4            5   80.00% 7d
+    accepted   M6 background sessions billing known                                                   1            1  100.00% 7d  (Codex background runs have no rollout quota snapshot. Metered calls are checked separately.)
+    not graded M6 background sessions ended                                                           1            1  100.00% 7d
+    accepted   M6 background sessions titled                                                          0            1    0.00% 7d  (Codex telemetry supplies no title. Named orchestrator threads are checked separately.)
+    not graded M6 background sessions with a folder                                                   0            1    0.00% 7d
+    not graded M6 background sessions with an account                                                 1            1  100.00% 7d
+    not graded M6 background thread titles shown                                                      0            1    0.00% 7d
+    not graded M6 sessions billing known                                                              0            1    0.00% 7d
+    not graded M6 sessions ended                                                                      0            1    0.00% 7d
+    not graded M6 sessions titled                                                                     0            1    0.00% 7d
+    not graded M6 sessions with a folder                                                              1            1  100.00% 7d
+    not graded M6 sessions with an account                                                            1            1  100.00% 7d
+not graded derived    grok-build.otel events     D1 calls with a call line                         2            2  100.00% 7d
+    not graded D1 calls with a call line                                                              2            2  100.00% 7d
+grey       derived    grok-build.sdk             M6 sessions billing known                         -            -        - -  (The Grok Build SDK run ledger records no billing mode)
+    grey       M6 sessions billing known                                                              -            -        - -  (The Grok Build SDK run ledger records no billing mode)
+    grey       M6 sessions with a folder                                                              -            -        - -  (The Grok Build SDK run ledger records no working directory)
+    grey       M6 sessions with an account                                                            -            -        - -  (The Grok Build SDK run ledger records no account id)
+not graded derived    grok-build.updates         M6 sessions titled                                1            1  100.00% 7d
+    grey       M6 background sessions billing known                                                   -            -        - -  (Grok Build 1.0.45 records no billing mode)
+    grey       M6 background sessions ended                                                           -            -        - -  (Grok Build 1.0.45 records turn ends, not session ends)
+    grey       M6 background sessions with an account                                                 -            -        - -  (Grok Build 1.0.45 records no account id)
+    grey       M6 sessions billing known                                                              0            1    0.00% 7d  (Grok Build 1.0.45 records no billing mode)
+    grey       M6 sessions ended                                                                      0            1    0.00% 7d  (Grok Build 1.0.45 records turn ends, not session ends)
+    not graded M6 sessions titled                                                                     1            1  100.00% 7d
+    not graded M6 sessions with a folder                                                              0            1    0.00% 7d
+    grey       M6 sessions with an account                                                            0            1    0.00% 7d  (Grok Build 1.0.45 records no account id)
+green      api read   all                        Q1 usage endpoints always failing                 0          100        - 7d
+    green      Q1 usage endpoints always failing                                                      0          100        - 7d
+    green      Q1 usage read errors                                                                   0          100    0.00% 7d
+    green      Q1 usage read p95 ms                                                                 900          100        - 7d
+not used   api read   antigravity                -                                                 -            -        - -  (no antigravity session log in the 7 days)
+not graded api read   claude-code                Q1 session endpoints always failing               0            6        - 7d
+    not graded Q1 session endpoints always failing                                                    0            6        - 7d
+    not graded Q1 session read errors                                                                 0            6    0.00% 7d
+    not graded Q1 session read p95 ms                                                               180            6        - 7d
+red        api read   codex                      Q1 session endpoints always failing               1            6        - 7d
+    red        Q1 session endpoints always failing                                                    1            6        - 7d
+    not graded Q1 session read errors                                                                 2            6   33.33% 7d
+    not graded Q1 session read p95 ms                                                               140            4        - 7d
+not graded api read   grok-build                 Q1 session endpoints always failing               0            3        - 7d
+    not graded Q1 session endpoints always failing                                                    0            3        - 7d
+    not graded Q1 session read errors                                                                 0            3    0.00% 7d
+    not graded Q1 session read p95 ms                                                               130            3        - 7d
+not used   page       antigravity                -                                                 -            -        - -  (no antigravity session log in the 7 days)
+    grey       P1 call billing unknown                                                                -            -        - -  (agy 1.5.30 records no billing mode)
+    grey       P1 tool call permission missing                                                        -            -        - -  (agy 1.5.30 tool results carry no structured permission decision)
+not graded page       claude-code                P1 call billing unknown                           1            2   50.00% 7d
+    not graded P1 call billing unknown                                                                1            2   50.00% 7d
+    accepted   P1 call billing unknown at quota exhaustion                                            0            3    0.00% 7d  (The five-hour or weekly limit was reached and extra spending rose between samples. Neither reading shows which calls used extra credit.)
+    accepted   P1 call billing unknown before a reset                                                 1            3   33.33% 7d  (The next quota sample covers a new five-hour period and cannot show whether the previous one reached its limit.)
+    not graded P1 call no end                                                                         0            3    0.00% 7d
+    not graded P1 call partly or fully unpriced                                                       0            3    0.00% 7d
+    not graded P1 call untimed                                                                        0            3    0.00% 7d
+    not graded P1 hook run command missing                                                            1            2   50.00% 7d
+    not graded P1 outcome not recorded                                                                0            7    0.00% 7d
+    not graded P1 step no end                                                                         1            5   20.00% 7d
+    not graded P1 tool call permission missing                                                        0            1    0.00% 7d
+    not graded P1 tool call result size missing                                                       0            1    0.00% 7d
+    not graded P1 turn started by missing                                                             0            1    0.00% 7d
+    not graded P1 wait no end                                                                         0            0        - 7d
+not graded page       codex                      P1 call billing unknown                           1            2   50.00% 7d
+    not graded P1 call billing unknown                                                                1            2   50.00% 7d
+    accepted   P1 call billing unknown without a rollout                                              1            1  100.00% 7d  (OTel-only conversations have no rate-limit snapshot to bill by, and the share left unknown with the Codex quota poll on is not measured yet)
+    not graded P1 call no end                                                                         0            3    0.00% 7d
+    not graded P1 call partly or fully unpriced                                                       1            2   50.00% 7d
+    not graded P1 call untimed                                                                        1            3   33.33% 7d
+    not graded P1 hook run command missing                                                            1            1  100.00% 7d
+    not graded P1 outcome not recorded                                                                2           13   15.38% 7d
+    not graded P1 step no end                                                                         0           11    0.00% 7d
+    not graded P1 tool call permission missing                                                        2            3   66.67% 7d
+    not graded P1 tool call result size missing                                                       3            8   37.50% 7d
+    not graded P1 turn started by missing                                                             0            1    0.00% 7d
+    not graded P1 wait no end                                                                         0            0        - 7d
+not graded page       grok-build                 P1 call no end                                    0            1    0.00% 7d
+    grey       P1 call billing unknown                                                                0            1    0.00% 7d  (Grok Build 1.0.45 OTLP logs report no billing mode)
+    not graded P1 call no end                                                                         0            1    0.00% 7d
+    not graded P1 call partly or fully unpriced                                                       1            1  100.00% 7d
+    grey       P1 call untimed                                                                        1            1  100.00% 7d  (Grok Build 1.0.45 OTLP logs report no time to first token)
+    not graded P1 hook run command missing                                                            0            0        - 7d
+    not graded P1 outcome not recorded                                                                0            3    0.00% 7d
+    not graded P1 step no end                                                                         1            3   33.33% 7d
+    grey       P1 tool call permission missing                                                        2            2  100.00% 7d  (Grok Build 1.0.45 tool updates carry no structured permission decision)
+    not graded P1 tool call result size missing                                                       0            1    0.00% 7d
+    not graded P1 turn started by missing                                                             0            1    0.00% 7d
+    not graded P1 wait no end                                                                         0            0        - 7d
+
+15 red · 1 yellow · 2 green of 18 graded (11% green); 3 grey, 0 accepted, 48 not graded, 6 not used
+reds:
+  capture, claude-code.transcript: M1 files absent 1 of 3
+  capture, scry.agent: reporter alive 1 of 144 (0.69%)
+  capture, scry.collector: reporter alive 1 of 144 (0.69%)
+  raw store, claude-code.quota: no records
+  raw store, codex.otel metrics: no records
+  raw store, codex.quota: no records
+  normalize, claude-code.hook: K1 untested records unmapped 1 of 6
+  normalize, claude-code.quota: no records
+  normalize, claude-code.transcript: M3 kinds never mapped 1 of 3
+  normalize, codex.otel metrics: no records
+  normalize, codex.quota: no records
+  normalize, codex.rollout: M3 kinds never mapped 1 of 3
+  normalize, grok-build.sdk: M3 incomplete turn usage 1 of 1
+  normalize, scry.server: no records
+  api read, codex: Q1 session endpoints always failing 1 of 6

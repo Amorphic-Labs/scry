@@ -1,0 +1,38 @@
+---
+source: crates/features/pipeline-health/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "SELECT fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.calls`) AS `values` FROM (SELECT tuple(`harness`, `harness_version`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toFloat64(count())) AS `value.calls` FROM (SELECT tenant_id, ts, event_id AS sample, nullIf(splitByChar('.', stream)[1], '') AS harness, nullIf(CAST(harness_version, 'String'), '') AS harness_version FROM (WITH calls AS (SELECT tenant_id, event_id, ts, session_id, stream, harness_version, (session_id, ifNull(requested_model, '')) AS codex_key FROM core_llm_call WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')) SELECT * FROM (SELECT call.tenant_id AS tenant_id, call.event_id AS event_id, call.ts AS ts, call.stream AS stream, call.harness_version AS harness_version FROM calls AS call LEFT ANTI JOIN (SELECT event_id FROM core_llm_call_otel WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND event_id IN (SELECT event_id FROM calls)) AS facet ON facet.event_id = call.event_id WHERE startsWith(call.stream, 'claude-code.') UNION ALL SELECT call.tenant_id AS tenant_id, call.event_id AS event_id, call.ts AS ts, call.stream AS stream, call.harness_version AS harness_version FROM calls AS call LEFT ANTI JOIN (SELECT (session_id, ifNull(requested_model, '')) AS codex_key FROM core_llm_call_otel WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND startsWith(stream, 'codex.') AND session_id IN (SELECT session_id FROM calls)) AS facet ON facet.codex_key = call.codex_key WHERE startsWith(call.stream, 'codex.')))) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY `metric.dimensions` ORDER BY `value.calls` DESC, `metric.dimensions` LIMIT {series_max:UInt32} + 1 OFFSET {page_offset:UInt64})",
+            params: [
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

@@ -1,0 +1,108 @@
+# scry: Codex's OpenTelemetry and hook payloads to the scry agent. Merge into any
+# existing [otel] table, and replace any earlier `scry hook codex` handler rather than
+# adding one beside it; [analytics] stays as it is. Codex runs a new hook only once
+# you trust it under /hooks.
+[otel]
+log_user_prompt = true
+
+[otel.exporter.otlp-http]
+endpoint = "http://127.0.0.1:4318/v1/logs"
+protocol = "binary"
+
+[otel.trace_exporter.otlp-http]
+endpoint = "http://127.0.0.1:4318/v1/traces"
+protocol = "binary"
+
+[otel.metrics_exporter.otlp-http]
+endpoint = "http://127.0.0.1:4318/v1/metrics"
+protocol = "binary"
+
+[[hooks.PostModelRequest]]
+[[hooks.PostModelRequest.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.PreToolUse]]
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.PermissionRequest]]
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.PostToolUse]]
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.PreCompact]]
+[[hooks.PreCompact.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.PostCompact]]
+[[hooks.PostCompact.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.SubagentStart]]
+[[hooks.SubagentStart.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.SubagentStop]]
+[[hooks.SubagentStop.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true
+
+[[hooks.Interrupt]]
+[[hooks.Interrupt.hooks]]
+type = "command"
+command = "/srv/rehearsal/.local/bin/scry hook codex --port 4319"
+timeout = 3
+async = true

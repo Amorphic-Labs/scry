@@ -1,0 +1,38 @@
+---
+source: crates/features/latency/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "SELECT fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.p50`, `value.p95`, `value.p99`) AS `values` FROM (SELECT tuple(`harness`, `started_by`, `person_id`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (quantileExactInclusiveOrNull(0.5)(toFloat64(ttft_ms))) AS `value.p50`, (quantileExactInclusiveOrNull(0.95)(toFloat64(ttft_ms))) AS `value.p95`, (quantileExactInclusiveOrNull(0.99)(toFloat64(ttft_ms))) AS `value.p99` FROM (SELECT turn.tenant_id AS tenant_id, turn.ts AS ts, turn.turn_id AS sample, CAST(nullIf(toString(turn.harness), '') AS Nullable(String)) AS harness, CAST(nullIf(toString(turn.started_by), '') AS Nullable(String)) AS started_by, CAST(nullIf(toString(turn.person_id), '') AS Nullable(String)) AS person_id, turn.ttft_ms AS ttft_ms FROM turn_latencies AS turn WHERE turn.ttft_ms IS NOT NULL) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY `metric.dimensions` ORDER BY `metric.dimensions` LIMIT {series_max:UInt32} + 1 OFFSET {page_offset:UInt64})",
+            params: [
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

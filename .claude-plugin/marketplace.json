@@ -1,0 +1,14 @@
+{
+  "$schema": "https://www.schemastore.org/claude-code-marketplace.json",
+  "name": "scry",
+  "description": "Connects Claude Code and Codex to a scry install",
+  "owner": {
+    "name": "Amorphic Labs"
+  },
+  "plugins": [
+    {
+      "name": "scry",
+      "source": "./plugins"
+    }
+  ]
+}

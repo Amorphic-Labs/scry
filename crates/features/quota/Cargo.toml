@@ -1,0 +1,23 @@
+[package]
+name = "scry-feature-quota"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+scry-query.workspace = true
+scry-schema.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+scry-query = { workspace = true, features = ["test-util"] }
+# The integration tests use `test_util`.
+scry-store = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true

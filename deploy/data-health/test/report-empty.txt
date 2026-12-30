@@ -1,0 +1,121 @@
+colour     stage      stream                     metric                                    numerator  denominator  percent window
+not used   capture    antigravity.transcript     -                                                 -            -        - -  (no antigravity session log in the 7 days)
+not used   capture    claude-code.hook           -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   capture    claude-code.otel events    -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   capture    claude-code.otel metrics   -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   capture    claude-code.otel spans     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   capture    claude-code.transcript     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   capture    codex.hook                 -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   capture    codex.otel events          -                                                 -            -        - -  (no codex session log in the 7 days)
+grey       capture    codex.otel metrics         C1 continuity                                     -            -        - -  (Codex metric points carry no session or thread key (codex:codex-rs/otel/src/metrics/tags.rs:38-56 at rust-v0.165.0))
+    grey       C1 continuity                                                                          -            -        - -  (Codex metric points carry no session or thread key (codex:codex-rs/otel/src/metrics/tags.rs:38-56 at rust-v0.165.0))
+not used   capture    codex.otel spans           -                                                 -            -        - -  (no codex session log in the 7 days)
+red        capture    codex.rollout              M1 files absent                                   1            1        - all
+    red        M1 files absent                                                                        1            1        - all
+    not graded M1 transcript capture                                                                  0           24    0.00% all
+not used   capture    grok-build.updates         -                                                 -            -        - -  (no grok-build session log in the 7 days)
+red        capture    scry.agent                 dropped records                                   0            0        - 24h
+    red        dropped records                                                                        0            0        - 24h
+    red        held records                                                                           0            0        - 24h
+    red        reporter alive                                                                         0          144    0.00% 24h
+red        capture    scry.collector             export failures                                   0            0        - 24h
+    red        export failures                                                                        0            0        - 24h
+    red        reporter alive                                                                         0          144    0.00% 24h
+not used   raw store  antigravity.transcript     -                                                 -            -        - -  (no antigravity session log in the 7 days)
+    grey       V1 version stamped                                                                     -            -        - -  (agy 1.5.30 transcript steps carry no writer version)
+not used   raw store  claude-code.hook           -                                                 -            -        - -  (no claude-code session log in the 7 days)
+    grey       V1 version stamped                                                                     -            -        - -  (Claude Code 2.1.312's hook input carries no version)
+not used   raw store  claude-code.otel events    -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   raw store  claude-code.otel metrics   -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   raw store  claude-code.otel spans     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   raw store  claude-code.quota          -                                                 -            -        - -  (no claude-code session log in the 7 days)
+    grey       V1 version stamped                                                                     -            -        - -  (Claude Code 2.1.312's usage cache sample carries no version)
+not used   raw store  claude-code.transcript     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   raw store  codex.hook                 -                                                 -            -        - -  (no codex session log in the 7 days)
+    grey       V1 version stamped                                                                     -            -        - -  (Codex's hook input carries no version (codex:codex-rs/hooks/src/schema.rs:500-511 at rust-v0.165.0))
+not used   raw store  codex.otel events          -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   raw store  codex.otel metrics         -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   raw store  codex.otel spans           -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   raw store  codex.quota                -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   raw store  codex.rollout              -                                                 -            -        - -  (no codex session log in the 7 days)
+grey       raw store  grok-build.sdk             V1 version stamped                                -            -        - -  (The local Grok Build SDK run ledger carries no writer version)
+    grey       V1 version stamped                                                                     -            -        - -  (The local Grok Build SDK run ledger carries no writer version)
+not used   raw store  grok-build.updates         -                                                 -            -        - -  (no grok-build session log in the 7 days)
+    grey       V1 version stamped                                                                     -            -        - -  (Grok Build 1.0.45 session/update records carry no writer version)
+not used   normalize  antigravity.transcript     -                                                 -            -        - -  (no antigravity session log in the 7 days)
+not used   normalize  claude-code.hook           -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   normalize  claude-code.otel events    -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   normalize  claude-code.otel metrics   -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   normalize  claude-code.otel spans     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   normalize  claude-code.quota          -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   normalize  claude-code.transcript     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   normalize  codex.hook                 -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   normalize  codex.otel events          -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   normalize  codex.otel metrics         -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   normalize  codex.otel spans           -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   normalize  codex.quota                -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   normalize  codex.rollout              -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   normalize  grok-build.updates         -                                                 -            -        - -  (no grok-build session log in the 7 days)
+red        normalize  scry.agent                 -                                                 -            -        - -  (no records)
+red        normalize  scry.collector             -                                                 -            -        - -  (no records)
+red        normalize  scry.server                -                                                 -            -        - -  (no records)
+grey       link       antigravity.transcript     M4 root turns ended                               -            -        - -  (agy 1.5.30 records step creation, not turn completion)
+    grey       M4 root turns ended                                                                    -            -        - -  (agy 1.5.30 records step creation, not turn completion)
+not used   link       claude-code.otel events    -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   link       claude-code.otel spans     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   link       claude-code.transcript     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   link       codex.otel events          -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   link       codex.rollout              -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   link       grok-build.updates         -                                                 -            -        - -  (no grok-build session log in the 7 days)
+not used   derived    antigravity.transcript     -                                                 -            -        - -  (no antigravity session log in the 7 days)
+    grey       M6 background sessions billing known                                                   -            -        - -  (agy 1.5.30 records no billing mode)
+    grey       M6 background sessions ended                                                           -            -        - -  (agy 1.5.30 has no session end step)
+    grey       M6 background sessions with an account                                                 -            -        - -  (agy 1.5.30 records no account id)
+    grey       M6 sessions billing known                                                              -            -        - -  (agy 1.5.30 records no billing mode)
+    grey       M6 sessions ended                                                                      -            -        - -  (agy 1.5.30 has no session end step)
+    grey       M6 sessions with an account                                                            -            -        - -  (agy 1.5.30 records no account id)
+not used   derived    claude-code.transcript     -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   derived    codex.rollout              -                                                 -            -        - -  (no codex session log in the 7 days)
+    accepted   M6 background sessions billing known                                                   -            -        - -  (Codex background runs have no rollout quota snapshot. Metered calls are checked separately.)
+    accepted   M6 background sessions titled                                                          -            -        - -  (Codex telemetry supplies no title. Named orchestrator threads are checked separately.)
+grey       derived    grok-build.sdk             M6 sessions billing known                         -            -        - -  (The Grok Build SDK run ledger records no billing mode)
+    grey       M6 sessions billing known                                                              -            -        - -  (The Grok Build SDK run ledger records no billing mode)
+    grey       M6 sessions with a folder                                                              -            -        - -  (The Grok Build SDK run ledger records no working directory)
+    grey       M6 sessions with an account                                                            -            -        - -  (The Grok Build SDK run ledger records no account id)
+not used   derived    grok-build.updates         -                                                 -            -        - -  (no grok-build session log in the 7 days)
+    grey       M6 background sessions billing known                                                   -            -        - -  (Grok Build 1.0.45 records no billing mode)
+    grey       M6 background sessions ended                                                           -            -        - -  (Grok Build 1.0.45 records turn ends, not session ends)
+    grey       M6 background sessions with an account                                                 -            -        - -  (Grok Build 1.0.45 records no account id)
+    grey       M6 sessions billing known                                                              -            -        - -  (Grok Build 1.0.45 records no billing mode)
+    grey       M6 sessions ended                                                                      -            -        - -  (Grok Build 1.0.45 records turn ends, not session ends)
+    grey       M6 sessions with an account                                                            -            -        - -  (Grok Build 1.0.45 records no account id)
+red        api read   all                        Q1 usage endpoints always failing                 1          100        - 7d
+    red        Q1 usage endpoints always failing                                                      1          100        - 7d
+    red        Q1 usage read errors                                                                 100          100  100.00% 7d
+    red        Q1 usage read p95 ms                                                                   0            0        - 7d
+not used   api read   antigravity                -                                                 -            -        - -  (no antigravity session log in the 7 days)
+not used   api read   claude-code                -                                                 -            -        - -  (no claude-code session log in the 7 days)
+not used   api read   codex                      -                                                 -            -        - -  (no codex session log in the 7 days)
+not used   api read   grok-build                 -                                                 -            -        - -  (no grok-build session log in the 7 days)
+not used   page       antigravity                -                                                 -            -        - -  (no antigravity session log in the 7 days)
+    grey       P1 call billing unknown                                                                -            -        - -  (agy 1.5.30 records no billing mode)
+    grey       P1 tool call permission missing                                                        -            -        - -  (agy 1.5.30 tool results carry no structured permission decision)
+not used   page       claude-code                -                                                 -            -        - -  (no claude-code session log in the 7 days)
+    accepted   P1 call billing unknown at quota exhaustion                                            -            -        - -  (The five-hour or weekly limit was reached and extra spending rose between samples. Neither reading shows which calls used extra credit.)
+    accepted   P1 call billing unknown before a reset                                                 -            -        - -  (The next quota sample covers a new five-hour period and cannot show whether the previous one reached its limit.)
+not used   page       codex                      -                                                 -            -        - -  (no codex session log in the 7 days)
+    accepted   P1 call billing unknown without a rollout                                              -            -        - -  (OTel-only conversations have no rate-limit snapshot to bill by, and the share left unknown with the Codex quota poll on is not measured yet)
+not used   page       grok-build                 -                                                 -            -        - -  (no grok-build session log in the 7 days)
+    grey       P1 call billing unknown                                                                -            -        - -  (Grok Build 1.0.45 OTLP logs report no billing mode)
+    grey       P1 call untimed                                                                        -            -        - -  (Grok Build 1.0.45 OTLP logs report no time to first token)
+    grey       P1 tool call permission missing                                                        -            -        - -  (Grok Build 1.0.45 tool updates carry no structured permission decision)
+
+7 red · 0 yellow · 0 green of 7 graded (0% green); 4 grey, 0 accepted, 0 not graded, 56 not used
+reds:
+  capture, codex.rollout: M1 files absent 1 of 1
+  capture, scry.agent: dropped records 0 of 0
+  capture, scry.collector: export failures 0 of 0
+  normalize, scry.agent: no records
+  normalize, scry.collector: no records
+  normalize, scry.server: no records
+  api read, all: Q1 usage endpoints always failing 1 of 100

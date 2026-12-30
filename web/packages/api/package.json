@@ -1,0 +1,24 @@
+{
+  "name": "@scry/api",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./model": "./src/generated/model/index.ts",
+    "./endpoints": "./src/generated/endpoints/index.ts",
+    "./endpoints/*": "./src/generated/endpoints/*.ts",
+    "./fetch": "./src/fetch.ts"
+  },
+  "scripts": {
+    "generate": "orval --config orval.config.ts"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@faker-js/faker": "catalog:",
+    "msw": "catalog:",
+    "orval": "catalog:"
+  }
+}

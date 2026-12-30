@@ -1,0 +1,22 @@
+[package]
+name = "scry-feature-pipeline-health"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+scry-pipeline.workspace = true
+scry-query.workspace = true
+scry-schema.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+insta.workspace = true
+scry-query = { workspace = true, features = ["test-util"] }
+# The integration tests use `test_util`.
+scry-store = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

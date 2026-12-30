@@ -1,0 +1,213 @@
+[
+  {
+    "sql": "SELECT '{example:UInt32}' AS text",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 'it''s {example:UInt32}'",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 'a\\' {example:UInt32}'",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 1 -- {example:UInt32}",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 1 # {example:UInt32}",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 1 /* a /* {example:UInt32} */ b */",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT \"{example:UInt32}\" FROM (SELECT 1 AS `{example:UInt32}`)",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT $$ {example:UInt32} $$",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT $tag$ {example:UInt32} $tag$",
+    "placeholders": [],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT {example:UInt32}",
+    "placeholders": [
+      [
+        "example",
+        "UInt32"
+      ]
+    ],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT { example : UInt32 }",
+    "placeholders": [
+      [
+        "example",
+        "UInt32"
+      ]
+    ],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 1 -{example:UInt32}",
+    "placeholders": [
+      [
+        "example",
+        "UInt32"
+      ]
+    ],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 'a' || {example:UInt32}",
+    "placeholders": [
+      [
+        "example",
+        "UInt32"
+      ]
+    ],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 'a\\\\' + {example:UInt32}",
+    "placeholders": [
+      [
+        "example",
+        "UInt32"
+      ]
+    ],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 1 -- note\n + {example:UInt32}",
+    "placeholders": [
+      [
+        "example",
+        "UInt32"
+      ]
+    ],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT 1 /* a */ + {example:UInt32}",
+    "placeholders": [
+      [
+        "example",
+        "UInt32"
+      ]
+    ],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "SELECT $x$ a $x$ || {example:UInt32}",
+    "placeholders": [
+      [
+        "example",
+        "UInt32"
+      ]
+    ],
+    "checked_on": "ClickHouse 26.3"
+  },
+  {
+    "sql": "/* a /* b */ {x:UInt8} */ SELECT {n:UInt8} AS value",
+    "placeholders": [
+      [
+        "n",
+        "UInt8"
+      ]
+    ]
+  },
+  {
+    "sql": "SELECT $$ {x:UInt8} $$ AS s, {n:UInt8} AS value",
+    "placeholders": [
+      [
+        "n",
+        "UInt8"
+      ]
+    ]
+  },
+  {
+    "sql": "SELECT {a:String}, {a:String}, {b:Array(String)}",
+    "placeholders": [
+      [
+        "a",
+        "String"
+      ],
+      [
+        "a",
+        "String"
+      ],
+      [
+        "b",
+        "Array(String)"
+      ]
+    ]
+  },
+  {
+    "sql": "SELECT {x:UInt8 {y:UInt8}",
+    "placeholders": [
+      [
+        "x",
+        "UInt8 {y:UInt8"
+      ]
+    ]
+  },
+  {
+    "sql": "SELECT {not an identifier:UInt8}, {1:UInt8}, {no_type}, {:UInt8}",
+    "placeholders": []
+  },
+  {
+    "sql": "SELECT {a:String",
+    "placeholders": []
+  },
+  {
+    "sql": "SELECT 'unterminated {a:String}",
+    "placeholders": []
+  },
+  {
+    "sql": "SELECT $unterminated$ {a:String}",
+    "placeholders": []
+  },
+  {
+    "sql": "SELECT $ {a:String}",
+    "placeholders": [
+      [
+        "a",
+        "String"
+      ]
+    ]
+  },
+  {
+    "sql": "SELECT 1 /* unterminated {a:String}",
+    "placeholders": []
+  },
+  {
+    "sql": "SELECT 'é' || {a:String}, 'a\\é' || {b:UInt8}",
+    "placeholders": [
+      [
+        "a",
+        "String"
+      ],
+      [
+        "b",
+        "UInt8"
+      ]
+    ]
+  }
+]

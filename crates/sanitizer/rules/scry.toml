@@ -1,0 +1,60 @@
+# scry's changes to the vendored gitleaks rules, by rule id, each from a false positive measured on
+# harness records, and its added rules, each from a gap upstream leaves. A change replaces a rule's
+# regex, adds allowlists to it, or both. A replaced regex names the vendored one it replaces, so a
+# re-vendoring that changes that one fails the compile test until the change here is checked against
+# it. An added rule takes the vendored file's schema; a re-vendoring that adds one of the same id
+# fails the compile test.
+
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "A dated name, such as an API feature flag: a word of 2 to 16 lowercase letters, up to four more words, each 2 to 16 lowercase letters or a number of up to 4 digits with an optional unit (`1m`, `128k`), and a date"
+regexes = [
+    '''^[a-z]{2,16}(?:-(?:[a-z]{2,16}|[0-9]{1,4}[a-z]{0,2})){0,4}-20[0-9]{2}-[0-9]{2}-[0-9]{2}$''',
+]
+[[rules.allowlists]]
+description = "A request's idempotency key, a fresh UUID per request"
+regexTarget = "match"
+regexes = [
+    '''(?i)idempotency[_-]?key(?:[\s'"]|\\"){0,3}[:=]''',
+]
+
+# A bare 40-character hex string only after a `sourcegraph` key: upstream's takes one anywhere in a
+# text that mentions Sourcegraph, so every git object id there.
+[[rules]]
+id = "sourcegraph-access-token"
+[rules.regex]
+replaces = '''(?i)\b(\b(sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|[a-fA-F0-9]{40})\b)(?:[\x60'"\s;]|\\[nr]|$)'''
+with = '''(?i)(?:\b(sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40})|sourcegraph[\w.-]{0,20}[\s'"]{0,3}[:=][\s'"]{0,3}([a-fA-F0-9]{40}))\b(?:[\x60'"\s;]|\\[nr]|$)'''
+
+# Claude Code's OAuth access and refresh tokens, which gitleaks has no rule for. The shape of
+# `anthropic-api-key`'s keys: the prefix, 93 base64url characters, `AA`. Unlike `anthropic-api-key`,
+# no leading `\b` and an end of any non-base64url character: raw stores a transcript as JSON lines,
+# so a token in a tool result follows an escaped `\n` or `\"` and is followed by an escaped `\"`.
+[[added]]
+id = "anthropic-oauth-token"
+description = "Identified a Claude OAuth access or refresh token, which grants access to the account."
+regex = '''(sk-ant-o(?:at|rt)01-[a-zA-Z0-9_\-]{93}AA)(?:[^a-zA-Z0-9_\-]|$)'''
+keywords = ["sk-ant-oat01", "sk-ant-ort01"]
+
+# A password in a URL, as in `postgres://app:<password>@db`, which gitleaks has no rule for. It
+# takes the characters RFC 3986 lets a password have but quotes and parentheses, so a template's
+# placeholder (`${VAR}`, `<password>`) is none, and no `/`, so neither is a port before an `@` in
+# the path.
+[[added]]
+id = "generic-url-password"
+description = "Identified a password in a URL, which grants access to the service the URL names."
+regex = '''://[\w.~!$&*+,;=%-]*:([\w.~!$&*+,;=:%-]{6,})@(?:sha(?:256|512):[0-9a-f]{8})?'''
+keywords = ["://"]
+[[added.allowlists]]
+description = "Words and short numbers, as in an example's `user:password@` or a development database's `postgres:postgres@`"
+regexes = [
+    '''^[_.-]*(?:(?:[A-Za-z][a-z]{0,11}(?:[A-Z][a-z]{2,11}){0,3}|[A-Z]{2,12}|[0-9]{1,8})(?:[_.-]+|$))+$''',
+]
+[[added.allowlists]]
+description = "A variable a shell, PHP or Perl string names, as in `mysql://root:$dbPassword@$host`"
+regexes = ['''^\$[A-Za-z_]\w*$''']
+[[added.allowlists]]
+description = "An image's tag before its digest, as in `docker://alpine:3.20.1-r0@sha256:…`"
+regexTarget = "match"
+regexes = ['''@sha(?:256|512):[0-9a-f]{8}$''']

@@ -1,0 +1,27 @@
+[package]
+name = "scry-feature-usage-cost"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+scry-query.workspace = true
+scry-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+scry-query = { workspace = true, features = ["test-util"] }
+# The integration tests use `test_util`.
+scry-store = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true

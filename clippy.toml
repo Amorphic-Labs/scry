@@ -1,0 +1,19 @@
+allow-unwrap-in-tests = true
+doc-valid-idents = ["ClickHouse", "OTel", "OpenTelemetry", "OpenAI", "OpenAPI", ".."]
+
+# Normalizers and the stem crates must not read the clock or randomness, so a replay of the same
+# raw records writes the same rows. The few call sites in scry-cli, scry-agent and scry-server
+# that need the clock or a random id carry #[expect(clippy::disallowed_methods)] with the reason.
+# allow-invalid: chrono's `clock` and uuid's `v4` and `v7` exist only in the crates that enable them.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "take the time as a parameter (crates/STYLE.md Data 6)", allow-invalid = true },
+    { path = "std::time::SystemTime::elapsed", reason = "reads the clock; take the time as a parameter (crates/STYLE.md Data 6)", allow-invalid = true },
+    { path = "std::time::Instant::now", reason = "take the time as a parameter (crates/STYLE.md Data 6)", allow-invalid = true },
+    { path = "tokio::time::Instant::now", reason = "take the time as a parameter (crates/STYLE.md Data 6)", allow-invalid = true },
+    { path = "chrono::Utc::now", reason = "take the time as a parameter (crates/STYLE.md Data 6)", allow-invalid = true },
+    { path = "chrono::Local::now", reason = "take the time as a parameter (crates/STYLE.md Data 6)", allow-invalid = true },
+    { path = "uuid::Uuid::new_v4", reason = "derive ids from content, or generate them at the edge and pass them in (crates/STYLE.md Data 6)", allow-invalid = true },
+    { path = "uuid::Uuid::now_v7", reason = "reads the clock; derive ids from content, or generate them at the edge and pass them in (crates/STYLE.md Data 6)", allow-invalid = true },
+    # Creation times, which only a build linked with glibc can read this way.
+    { path = "std::fs::Metadata::created", reason = "fails in a release's binary, which is linked with musl; ask the kernel with rustix::fs::statx" },
+]

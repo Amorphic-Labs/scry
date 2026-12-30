@@ -1,0 +1,8 @@
+# Accepted metrics: a known limit the project accepts, each with why. Stage, metric, stream,
+# reason. An accepted metric counts neither for nor against its cell, so a red still
+# means a defect nobody has explained.
+page	P1 call billing unknown at quota exhaustion	claude-code	The five-hour or weekly limit was reached and extra spending rose between samples. Neither reading shows which calls used extra credit.
+page	P1 call billing unknown before a reset	claude-code	The next quota sample covers a new five-hour period and cannot show whether the previous one reached its limit.
+page	P1 call billing unknown without a rollout	codex	OTel-only conversations have no rate-limit snapshot to bill by, and the share left unknown with the Codex quota poll on is not measured yet
+derived	M6 background sessions billing known	codex.rollout	Codex background runs have no rollout quota snapshot. Metered calls are checked separately.
+derived	M6 background sessions titled	codex.rollout	Codex telemetry supplies no title. Named orchestrator threads are checked separately.

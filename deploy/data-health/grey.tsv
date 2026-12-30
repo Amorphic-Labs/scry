@@ -1,0 +1,30 @@
+# Grey metrics: facts the harness never emits, each with its harness source. Stage, metric, stream,
+# citation. A grey metric counts neither for nor against its cell.
+raw store	V1 version stamped	antigravity.transcript	agy 1.5.30 transcript steps carry no writer version
+link	M4 root turns ended	antigravity.transcript	agy 1.5.30 records step creation, not turn completion
+derived	M6 sessions ended	antigravity.transcript	agy 1.5.30 has no session end step
+derived	M6 sessions with an account	antigravity.transcript	agy 1.5.30 records no account id
+derived	M6 sessions billing known	antigravity.transcript	agy 1.5.30 records no billing mode
+derived	M6 background sessions ended	antigravity.transcript	agy 1.5.30 has no session end step
+derived	M6 background sessions with an account	antigravity.transcript	agy 1.5.30 records no account id
+derived	M6 background sessions billing known	antigravity.transcript	agy 1.5.30 records no billing mode
+page	P1 call billing unknown	antigravity	agy 1.5.30 records no billing mode
+page	P1 tool call permission missing	antigravity	agy 1.5.30 tool results carry no structured permission decision
+capture	C1 continuity	codex.otel metrics	Codex metric points carry no session or thread key (codex:codex-rs/otel/src/metrics/tags.rs:38-56 at rust-v0.165.0)
+raw store	V1 version stamped	claude-code.hook	Claude Code 2.1.312's hook input carries no version
+raw store	V1 version stamped	codex.hook	Codex's hook input carries no version (codex:codex-rs/hooks/src/schema.rs:500-511 at rust-v0.165.0)
+raw store	V1 version stamped	claude-code.quota	Claude Code 2.1.312's usage cache sample carries no version
+raw store	V1 version stamped	grok-build.updates	Grok Build 1.0.45 session/update records carry no writer version
+raw store	V1 version stamped	grok-build.sdk	The local Grok Build SDK run ledger carries no writer version
+derived	M6 sessions with an account	grok-build.sdk	The Grok Build SDK run ledger records no account id
+derived	M6 sessions with a folder	grok-build.sdk	The Grok Build SDK run ledger records no working directory
+derived	M6 sessions billing known	grok-build.sdk	The Grok Build SDK run ledger records no billing mode
+derived	M6 sessions ended	grok-build.updates	Grok Build 1.0.45 records turn ends, not session ends
+derived	M6 sessions with an account	grok-build.updates	Grok Build 1.0.45 records no account id
+derived	M6 sessions billing known	grok-build.updates	Grok Build 1.0.45 records no billing mode
+derived	M6 background sessions ended	grok-build.updates	Grok Build 1.0.45 records turn ends, not session ends
+derived	M6 background sessions with an account	grok-build.updates	Grok Build 1.0.45 records no account id
+derived	M6 background sessions billing known	grok-build.updates	Grok Build 1.0.45 records no billing mode
+page	P1 call untimed	grok-build	Grok Build 1.0.45 OTLP logs report no time to first token
+page	P1 call billing unknown	grok-build	Grok Build 1.0.45 OTLP logs report no billing mode
+page	P1 tool call permission missing	grok-build	Grok Build 1.0.45 tool updates carry no structured permission decision

@@ -1,0 +1,70 @@
+# The dev stores: `just services-up` layers this file over compose.yaml as the project `scry-dev`.
+# Their ports are fixed here, off the install's, whatever the environment says: `!override`, because
+# compose adds the two files' port lists together, and the base's fall back to the install's 8123,
+# 9000 and 5432. Their network is their own, so the dev ClickHouse's price dictionaries reach the
+# dev Postgres by its service name, `postgres`. The dev ClickHouse keeps the install's memory cap
+# and container limit, and counts what is resident against the cap (below).
+
+# Tests count the writer's own queries in system.query_log, fast ones too, so the dev ClickHouse
+# logs every query: users.d/zz-dev.xml loads after the base's users.d/scry.xml, and its value
+# replaces the base's 100 ms.
+x-clickhouse-dev-users: &clickhouse-dev-users |
+  <clickhouse>
+      <profiles>
+          <default>
+              <log_queries_min_query_duration_ms>0</log_queries_min_query_duration_ms>
+          </default>
+      </profiles>
+  </clickhouse>
+
+# The dev ClickHouse counts against its cap the memory its process holds resident, not every
+# allocation. Every table with non_replicated_deduplication_window (scry's raw and most core
+# tables) opens its deduplication log with a 1 MiB write buffer, a 1.25 MiB allocation it barely
+# touches, when the table loads, and the tracker counts it whole. The install holds one database of
+# them; the dev ClickHouse holds every live worktree's site and test databases, about 44 such
+# tables each, so 40 of them count about 2.1 GiB that isn't resident, and the tracker can
+# reach its 3 GiB cap with under 1 GiB resident and refuse every query. Correcting the tracker to
+# the cgroup's count of the container's memory, as the memory worker does with this on, keeps the
+# cap on what is resident. The sweep every integration-test recipe runs first
+# (`sweep-leftover-databases` in the justfile) drops the databases tests leave behind. Those
+# databases hold thousands of tables, each with background tasks, so more threads run them than on
+# the install.
+x-clickhouse-dev-config: &clickhouse-dev-config |
+  <clickhouse>
+      <memory_worker_correct_memory_tracker>1</memory_worker_correct_memory_tracker>
+      <background_schedule_pool_size>64</background_schedule_pool_size>
+  </clickhouse>
+
+services:
+  clickhouse:
+    ports: !override
+      - 127.0.0.1:18123:8123
+      - 127.0.0.1:19000:9000
+    configs:
+      - source: clickhouse-dev-users
+        target: /etc/clickhouse-server/users.d/zz-dev.xml
+      - source: clickhouse-dev-config
+        target: /etc/clickhouse-server/config.d/zz-dev.xml
+    labels:
+      scry.clickhouse-dev-users: *clickhouse-dev-users
+      scry.clickhouse-dev-config: *clickhouse-dev-config
+  postgres:
+    # One end-to-end run holds about 150 connections, a pool for each of its two servers' loops,
+    # so 400 lets two worktrees run it at once beside other tests. mem_limit scales with the
+    # count as the base's comment sizes it. This replaces the base's whole command, so a flag
+    # added there goes here too.
+    command: [postgres, -c, max_connections=400, -c, shared_buffers=32MB, -c, jit=off, -c, io_method=sync, -c, max_logical_replication_workers=0]
+    ports: !override
+      - 127.0.0.1:15432:5432
+    mem_limit: 2g
+
+networks:
+  scry:
+    name: scry-dev
+    external: false
+
+configs:
+  clickhouse-dev-users:
+    content: *clickhouse-dev-users
+  clickhouse-dev-config:
+    content: *clickhouse-dev-config

@@ -1,0 +1,26 @@
+---
+source: crates/cli/src/service.rs
+expression: "unit(\"/opt/scry/bin/scry\", &ENV)"
+---
+[Unit]
+Description=scry: capture and serve coding-agent telemetry
+StartLimitIntervalSec=0
+
+[Service]
+Environment="XDG_STATE_HOME=/srv/state"
+Environment="XDG_CONFIG_HOME=/srv/config"
+Environment="SCRY_CONFIG=/srv/scry-alt.toml"
+Environment="PATH=/srv/bin:/usr/bin"
+Environment="CODEX_HOME=/srv/codex"
+Environment="SCRY_GEMINI_HOME=/srv/gemini"
+Environment="GROK_HOME=/srv/grok"
+Environment="SCRY_CURSOR_HOME=/srv/cursor"
+Environment="SCRY_T3CODE_DIR=/srv/t3"
+ExecStart="/opt/scry/bin/scry" up
+Restart=on-failure
+RestartSec=10
+NotifyAccess=main
+FileDescriptorStoreMax=2
+
+[Install]
+WantedBy=default.target

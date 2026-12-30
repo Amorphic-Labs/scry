@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# A synthetic harness exporter for the rehearsal: `otlp-sender <log>` posts one numbered OTLP/JSON
+# log record a second to the agent's HTTP receiver until killed, as Codex's exporter does: one
+# attempt per batch, a 10 s timeout and no retry. Each line of `<log>` is a record's number and
+# the HTTP status it got, 000 when no answer came (refused, or timed out).
+set -uo pipefail
+
+log="$1"
+seq=0
+# Bash runs the trap once the request in flight has its answer, so every record sent is logged.
+stop=""
+trap 'stop=1' TERM
+while [ -z "$stop" ]; do
+    seq=$((seq + 1))
+    now="$(date +%s%N)"
+    body='{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"rehearsal-sender"}}]},"scopeLogs":[{"logRecords":[{"timeUnixNano":"'"$now"'","body":{"stringValue":"record '"$seq"'"},"attributes":[{"key":"rehearsal.seq","value":{"stringValue":"'"$seq"'"}}]}]}]}]}'
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' \
+        --data-binary "$body" http://127.0.0.1:4318/v1/logs)"
+    echo "$seq $code" >> "$log"
+    sleep 1
+done

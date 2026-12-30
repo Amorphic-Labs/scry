@@ -1,0 +1,1810 @@
+//! The spool: hook and live records, and the OTLP requests the agent couldn't forward, wait on
+//! disk until the collector acknowledges them, so neither a down agent or collector nor a restart
+//! loses one.
+//!
+//! An agent's spool is the folder [`spool_dir`] names for its hook port, which `scry hook` finds
+//! from the port it posts to. Only the agent's start creates it, and `scry hook`, which may run
+//! before any agent did; the agent's writes never do, so a spool deleted under a running agent
+//! stays deleted. Each record is one file, written under a temporary name starting with `.` and
+//! renamed into place, so a reader never sees half of one and concurrent writers never
+//! interleave. It holds a JSON header line, then the record's body bytes unchanged: an OTLP
+//! request's body is its protobuf encoding as received, before the envelope and the sanitizer.
+//! The agent writes every hook and live record there before queueing it, and an OTLP request it
+//! can't forward yet or whose forward failed with an error a retry can pass; `scry hook` writes
+//! there when it can't hand a payload to the agent. The reader sends the files in name order,
+//! which is the order they were written in, hook and live records to the delivery and OTLP
+//! requests to the resender (`crate::receive::resend`), and each deletes a file once the
+//! collector acknowledges it, so a restart sends every file still there again: a record is sent
+//! at least once and never lost while it is on disk. OTLP requests wait while the resender's
+//! queue is full and hook and live records go on past them, so an OTLP backlog delays no hook.
+//! A write syncs its file and then the folder before it returns, as the cursor file's save does,
+//! and creating the spool syncs the entries of the folders it creates, so a record the agent or
+//! `scry hook` acknowledged survives a host crash once the state folder itself is on disk, as the
+//! cursor file does. A folder sync that fails after the rename is logged at warn and keeps the
+//! record, since the reader may already be sending it. Before writing any bytes the writer
+//! adds the complete file's hash to its temporary name. If the writer exits before publication,
+//! the reader can send a verified file in place and keep it until acknowledgement.
+//!
+//! A write is refused while the state disk has less than 1 GiB free for an OTLP request, or 64 MiB
+//! for a hook or live record, and fails when the disk is full; either is counted with its reason.
+//! `scry hook` lives for one payload and can't keep a count, so it leaves an empty marker file
+//! named for the reason, which the reader counts and deletes. A file the reader rejects is counted
+//! once it is deleted, so one that can't be deleted is counted once, when it finally goes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, SystemTime};
+
+use axum::body::Bytes;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rustc_hash::FxHashMap;
+use rustix::process::{Pid, getpid, test_kill_process};
+use scry_pipeline::{Captured, DatabaseCursor, Position, SinkClosedError};
+use scry_schema::{AttributeKey, HarnessKind, HookId, Sha256Hash, StreamName};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{Notify, mpsc, watch};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, warn};
+use uuid::Uuid;
+
+use crate::AgentError;
+use crate::deliver::{Kept, Queued};
+use crate::disk::{DISK_FREE_BYTES_MIN, RECORD_FREE_BYTES_MIN, free_bytes_on};
+use crate::hook::HOOK_PAYLOAD_LIMIT_BYTES;
+use crate::receive::{OtlpRequest, SpooledRequest};
+use crate::report::{Counts, DropReason, OtlpSignal};
+use crate::tail::unix_nanos_now;
+
+/// How often the spool is listed for records another process wrote, such as `scry hook`'s.
+pub(crate) const POLL: Duration = Duration::from_secs(1);
+
+/// The extension of a record file.
+const RECORD_EXTENSION: &str = "record";
+/// Decimal digits reserved for the nanosecond timestamp in a sortable file name.
+const TIMESTAMP_WIDTH: usize = 20;
+/// The extension of a `scry hook` marker file, after the drop reason.
+const MARKER_EXTENSION: &str = "dropped";
+/// Check for interrupted writes well after `scry hook`'s two-second deadline.
+const TEMPORARY_AGE_MAX: Duration = Duration::from_secs(60);
+
+/// The spool folder of the agent whose hook receiver listens on `hook_port`.
+///
+/// It is under `scry_state_dir`, scry's state folder, which holds every site's agent folder and
+/// spool. `scry hook` knows only the port, and one port belongs to one running agent.
+pub fn spool_dir(scry_state_dir: &Path, hook_port: u16) -> PathBuf {
+    scry_state_dir.join("spool").join(hook_port.to_string())
+}
+
+/// Spools a hook payload `scry hook` couldn't hand to the agent into `dir`, creating `dir`, for
+/// the agent to send once it is back. `received_unix_nanos`, when the payload was read, becomes
+/// its observed time.
+///
+/// A payload over [`HOOK_PAYLOAD_LIMIT_BYTES`], a disk with less than 64 MiB free and a failed
+/// write each leave a marker the agent counts instead. Never fails, so the hook still exits 0.
+pub fn spool_hook(
+    dir: &Path,
+    kind: HarnessKind,
+    hook_id: HookId,
+    received_unix_nanos: u64,
+    payload: &[u8],
+) {
+    let created = create_dir(dir);
+    let written = if payload.len() > HOOK_PAYLOAD_LIMIT_BYTES {
+        Err(DropReason::TooLarge)
+    // A disk that can't be read is tried anyway: the write tells.
+    } else if created
+        .and_then(|()| free_bytes_on(dir.to_owned())())
+        .is_ok_and(|free_bytes| free_bytes < RECORD_FREE_BYTES_MIN)
+    {
+        Err(DropReason::StateDiskFull)
+    } else {
+        let header = Header {
+            observed_unix_nanos: received_unix_nanos,
+            origin: Origin::Hook { kind, hook_id },
+        };
+        write_record(dir, &header, payload)
+    };
+    if let Err(reason) = written {
+        mark(dir, reason);
+    }
+}
+
+/// Leaves a marker in `dir`, creating `dir`, for a hook payload over
+/// [`HOOK_PAYLOAD_LIMIT_BYTES`] that `scry hook` dropped before reading all of it, which the agent
+/// counts. Never fails, so the hook still exits 0.
+pub fn mark_too_large(dir: &Path) {
+    // A folder that can't be created fails the marker's write, which is all that is left to do.
+    let _ = create_dir(dir);
+    mark(dir, DropReason::TooLarge);
+}
+
+/// Leaves a marker in `dir` for a hook payload dropped for `reason`.
+fn mark(dir: &Path, reason: DropReason) {
+    // A marker that can't be written either leaves the drop uncounted: nothing else can count it.
+    let _ = fs::File::create_new(dir.join(SpoolFile::marker_name(reason)));
+}
+
+/// What a record file's header line says about its record.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    /// When the record was received, which becomes a hook or live record's observed time: a hook
+    /// payload carries no time of its own, and the raw tables time a record by it. An OTLP
+    /// request's records keep their own times, so for it this only says when it was spooled.
+    observed_unix_nanos: u64,
+    origin: Origin,
+}
+
+/// Where a spooled record came from: exactly the records a spool keeps.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Origin {
+    /// A hook payload, filed under its harness kind, because `scry hook` doesn't know the stream
+    /// the kind's harness declares.
+    Hook { kind: HarnessKind, hook_id: HookId },
+    /// A live record a source captured, which no cursor can read again.
+    Live {
+        stream: StreamName,
+        attributes: BTreeMap<AttributeKey, String>,
+    },
+    /// An OTLP request of `signal`, holding `records` harness records, that the agent couldn't
+    /// forward when it arrived.
+    Otlp { signal: OtlpSignal, records: u64 },
+}
+
+impl Origin {
+    /// The harness records the file holds: one for a hook payload or a live record.
+    fn records(&self) -> u64 {
+        match self {
+            Self::Hook { .. } | Self::Live { .. } => 1,
+            Self::Otlp { records, .. } => *records,
+        }
+    }
+
+    /// The free space below which the state disk doesn't take the file.
+    const fn free_bytes_min(&self) -> u64 {
+        match self {
+            Self::Hook { .. } | Self::Live { .. } => RECORD_FREE_BYTES_MIN,
+            Self::Otlp { .. } => DISK_FREE_BYTES_MIN,
+        }
+    }
+}
+
+/// Creates `dir` and the folders above it, readable by the owner only: spooled records hold
+/// prompts and tool output.
+fn create_dir(dir: &Path) -> io::Result<()> {
+    let created: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|folder| !folder.exists())
+        .collect();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // Sync the entry naming each folder this call created, so a record synced into `dir` is still
+    // reachable after a crash.
+    for parent in created.iter().filter_map(|folder| folder.parent()) {
+        sync_folder(parent);
+    }
+    Ok(())
+}
+
+/// Syncs `folder`, so the entries just written in it survive a host crash. A failure is logged at
+/// warn, above the default filter, since a crash can then lose a record, and isn't returned: the
+/// record is already in place.
+fn sync_folder(folder: &Path) {
+    if let Err(error) = fs::File::open(folder).and_then(|folder| folder.sync_all()) {
+        warn!(
+            error = &error as &dyn std::error::Error,
+            dir = %folder.display(),
+            "a spool folder sync failed; its records may not survive a host crash"
+        );
+    }
+}
+
+/// A new file name in a spool: the time, so names sort in the order they were written, then a
+/// random id, then `extension`.
+fn file_name(extension: &str) -> String {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a spool file's name is unique per write; no record or id depends on it"
+    )]
+    let id = Uuid::new_v4();
+    format!("{:0TIMESTAMP_WIDTH$}-{id}.{extension}", unix_nanos_now())
+}
+
+/// Publishes a record in `dir` only after syncing the checksummed temporary file described
+/// in the module documentation. A write failure returns the reason to count.
+///
+/// The final rename publishes the record, which the reader may send at once. A failed
+/// folder sync then warns but leaves the published file in place.
+fn write_record(dir: &Path, header: &Header, body: &[u8]) -> Result<(), DropReason> {
+    let name = file_name(RECORD_EXTENSION);
+    let mut line = serde_json::to_vec(header).map_err(|_| DropReason::SpoolWriteFailed)?;
+    line.push(b'\n');
+    if let Err(error) = write_file(dir, &name, [&line, body]) {
+        debug!(
+            error = &error as &dyn std::error::Error,
+            dir = %dir.display(),
+            "a spool write failed"
+        );
+        return Err(write_failure(error.kind()));
+    }
+    sync_folder(dir);
+    Ok(())
+}
+
+/// Why a spool write that failed with `kind` dropped its record: a full disk or quota is the
+/// state disk's, anything else the write's own.
+const fn write_failure(kind: io::ErrorKind) -> DropReason {
+    match kind {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => DropReason::StateDiskFull,
+        _ => DropReason::SpoolWriteFailed,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Writer {
+    pid: Pid,
+    incarnation: Option<[u8; 16]>,
+}
+
+impl Writer {
+    fn current() -> Self {
+        // The agent spools each hook in the same process. Read its birth identity once.
+        static CURRENT: LazyLock<Writer> = LazyLock::new(|| {
+            let pid = getpid();
+            Writer {
+                pid,
+                incarnation: process_identity(pid),
+            }
+        });
+        *CURRENT
+    }
+
+    fn has_exited(self) -> bool {
+        if test_kill_process(self.pid) == Err(rustix::io::Errno::SRCH) {
+            return true;
+        }
+        // A different process may now own this PID. If either probe is inconclusive, wait.
+        self.incarnation.is_some_and(|original| {
+            process_identity(self.pid).is_some_and(|current| current != original)
+        })
+    }
+}
+
+// Linux stat field 22 counts ticks since boot. The command in field 2 can contain
+// spaces, parentheses and non-UTF-8 bytes, so start after its last closing parenthesis.
+#[cfg(target_os = "linux")]
+fn process_identity(pid: Pid) -> Option<[u8; 16]> {
+    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let command_end = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields = std::str::from_utf8(&stat[command_end + 1..]).ok()?;
+    let start = fields
+        .split_ascii_whitespace()
+        .nth(19)?
+        .parse::<u64>()
+        .ok()?;
+    let mut boot = fs::read("/proc/sys/kernel/random/boot_id").ok()?;
+    boot.extend_from_slice(&start.to_le_bytes());
+    Sha256::digest(&boot)[..16].try_into().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn process_identity(pid: Pid) -> Option<[u8; 16]> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    #[expect(
+        unsafe_code,
+        reason = "macOS exposes process start time through libproc"
+    )]
+    // SAFETY: the buffer is aligned and sized for PROC_PIDTBSDINFO. Only a full
+    // response initializes the structure we read; short reads and errors defer recovery.
+    let info = unsafe {
+        let read = libc::proc_pidinfo(
+            pid.as_raw_nonzero().get(),
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        if read != size {
+            return None;
+        }
+        info.assume_init()
+    };
+    let mut start = [0; 16];
+    start[..8].copy_from_slice(&info.pbi_start_tvsec.to_le_bytes());
+    start[8..].copy_from_slice(&info.pbi_start_tvusec.to_le_bytes());
+    Some(start)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_identity(_pid: Pid) -> Option<[u8; 16]> {
+    None
+}
+
+// Unpadded URL-safe base64 fits the writer and full record digest in eCryptfs's
+// 143-byte name limit even with a ten-digit PID.
+fn temporary_path(dir: &Path, name: &str, writer: Writer, phase: &str) -> PathBuf {
+    let pid = writer.pid;
+    match writer.incarnation {
+        Some(id) => dir.join(format!(
+            ".{pid}-{}.{phase}.{name}",
+            URL_SAFE_NO_PAD.encode(id)
+        )),
+        None => dir.join(format!(".{pid}.{phase}.{name}")),
+    }
+}
+
+fn pending_path(dir: &Path, name: &str, writer: Writer) -> PathBuf {
+    temporary_path(dir, name, writer, "pending")
+}
+
+fn checksummed_path(dir: &Path, name: &str, writer: Writer, parts: [&[u8]; 2]) -> PathBuf {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    temporary_path(dir, name, writer, &URL_SAFE_NO_PAD.encode(hash.finalize()))
+}
+
+fn write_file(dir: &Path, name: &str, parts: [&[u8]; 2]) -> io::Result<()> {
+    // If the hook's deadline interrupts hashing, the empty file still counts as a drop.
+    let writer = Writer::current();
+    let mut temporary = pending_path(dir, name, writer);
+    let published = dir.join(name);
+
+    let mut file = fs::File::create_new(&temporary)?;
+    let checksummed = checksummed_path(dir, name, writer, parts);
+    let [line, body] = parts;
+    let written = fs::rename(&temporary, &checksummed)
+        .and_then(|()| {
+            temporary = checksummed;
+            file.write_all(line)
+        })
+        .and_then(|()| file.write_all(body))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temporary, published));
+    if written.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    written
+}
+
+/// The agent's side of its spool: writes records into it, counts what it refuses and wakes the
+/// reader after each write.
+#[derive(Clone, Debug)]
+pub(crate) struct Spool {
+    dir: Arc<Path>,
+    /// The state disk's guard's reading; `None` while that guard is off.
+    state_disk_free_bytes: Option<watch::Receiver<u64>>,
+    /// The agent's counts, which every refused write and every file the reader rejects adds to.
+    counts: Arc<Counts>,
+    written: Arc<Notify>,
+}
+
+impl Spool {
+    pub(crate) fn new(
+        dir: PathBuf,
+        state_disk_free_bytes: Option<watch::Receiver<u64>>,
+        counts: Arc<Counts>,
+    ) -> Self {
+        Self {
+            dir: dir.into(),
+            state_disk_free_bytes,
+            counts,
+            written: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Creates the spool folder at start, so `scry hook` and the reader find it before the first
+    /// write. A folder that can't be created is logged, and every write fails until it exists.
+    pub(crate) async fn create(&self) {
+        let dir = Arc::clone(&self.dir);
+        let created = tokio::task::spawn_blocking(move || create_dir(&dir))
+            .await
+            .expect("creating a folder doesn't panic");
+        if let Err(error) = created {
+            error!(
+                error = &error as &dyn std::error::Error,
+                dir = %self.dir.display(),
+                "cannot create the spool folder; spool writes fail until it exists"
+            );
+        }
+    }
+
+    /// Counts a record dropped before it reached the spool.
+    pub(crate) fn count_drop(&self, reason: DropReason) {
+        self.counts.count_drop(reason);
+    }
+
+    /// Spools a hook payload for `kind`'s hook stream, which `scry hook` received at
+    /// `observed_unix_nanos`; the reason, already counted, when it isn't spooled.
+    pub(crate) async fn write_hook(
+        &self,
+        kind: HarnessKind,
+        hook_id: HookId,
+        observed_unix_nanos: u64,
+        payload: Bytes,
+    ) -> Result<(), DropReason> {
+        let origin = Origin::Hook { kind, hook_id };
+        self.write(origin, observed_unix_nanos, payload).await
+    }
+
+    /// Spools an OTLP request of `signal` holding `records` harness records, from `body`, its
+    /// protobuf encoding; the reason, with its records counted, when it isn't spooled.
+    pub(crate) async fn write_otlp(
+        &self,
+        signal: OtlpSignal,
+        records: u64,
+        body: Vec<u8>,
+    ) -> Result<(), DropReason> {
+        let origin = Origin::Otlp { signal, records };
+        self.write(origin, unix_nanos_now(), Bytes::from(body))
+            .await
+    }
+
+    /// Spools a live record a source captured, received at `observed_unix_nanos`; the reason,
+    /// already counted, when it isn't spooled.
+    async fn write_live(
+        &self,
+        record: Captured,
+        observed_unix_nanos: u64,
+    ) -> Result<(), DropReason> {
+        let Captured {
+            stream,
+            body,
+            position: _,
+            attributes,
+        } = record;
+        let origin = Origin::Live { stream, attributes };
+        self.write(origin, observed_unix_nanos, Bytes::from(body))
+            .await
+    }
+
+    /// Writes one file received at `observed_unix_nanos` from `origin`, unless the state disk is
+    /// too low for it; the reason, with the origin's records counted here, when it isn't spooled.
+    async fn write(
+        &self,
+        origin: Origin,
+        observed_unix_nanos: u64,
+        body: Bytes,
+    ) -> Result<(), DropReason> {
+        let records = origin.records();
+        let is_disk_low = self
+            .state_disk_free_bytes
+            .as_ref()
+            .is_some_and(|free_bytes| *free_bytes.borrow() < origin.free_bytes_min());
+        let written = if is_disk_low {
+            Err(DropReason::StateDiskFull)
+        } else {
+            let header = Header {
+                observed_unix_nanos,
+                origin,
+            };
+            let dir = Arc::clone(&self.dir);
+            tokio::task::spawn_blocking(move || write_record(&dir, &header, &body))
+                .await
+                .expect("a spool write doesn't panic")
+        };
+        match written {
+            Ok(()) => self.written.notify_one(),
+            Err(reason) => self.counts.count_drops(reason, records),
+        }
+        written
+    }
+
+    /// The reader of this spool, which sends its hook and live records to `sink`, a hook record
+    /// on the stream `streams` holds for its kind, and its OTLP requests to `resend_sink`.
+    pub(crate) fn reader(
+        &self,
+        streams: FxHashMap<HarnessKind, StreamName>,
+        sink: mpsc::Sender<Queued>,
+        resend_sink: mpsc::Sender<SpooledRequest>,
+    ) -> Reader {
+        Reader {
+            dir: Arc::clone(&self.dir),
+            streams,
+            written: Arc::clone(&self.written),
+            sink,
+            resend_sink,
+            counts: Arc::clone(&self.counts),
+            sent: BTreeSet::new(),
+            waiting: BTreeSet::new(),
+        }
+    }
+
+    /// [`Self::reader`] for a spool that holds no OTLP requests, such as a hook receiver's in a
+    /// test: nothing resends.
+    #[cfg(test)]
+    pub(crate) fn reader_without_resend(
+        &self,
+        streams: FxHashMap<HarnessKind, StreamName>,
+        sink: mpsc::Sender<Queued>,
+    ) -> Reader {
+        self.reader(streams, sink, mpsc::channel(1).0)
+    }
+
+    /// Spools each live record one source captures and queues its database records on `sink`,
+    /// each received when it arrives here, until cancelled, until the source stopped or until
+    /// the delivery stops taking records: a database record can be read again from its cursor,
+    /// so only live records wait on disk. Once it stops, it spools every live record still
+    /// waiting, so a stop loses none. Each source has a router of its own, so one waiting on a
+    /// full delivery queue delays no other source's live records.
+    pub(crate) async fn route(
+        self,
+        mut captured: mpsc::Receiver<Captured>,
+        sink: mpsc::Sender<Queued>,
+        cancel: CancellationToken,
+    ) -> Result<(), AgentError> {
+        loop {
+            let record = tokio::select! {
+                () = cancel.cancelled() => break,
+                record = captured.recv() => record,
+            };
+            let Some(record) = record else {
+                return Ok(());
+            };
+            let observed_unix_nanos = unix_nanos_now();
+            let kept = match &record.position {
+                Position::Live => {
+                    // A refusal is counted by the write.
+                    let _ = self.write_live(record, observed_unix_nanos).await;
+                    continue;
+                }
+                Position::Database {
+                    partition,
+                    watermark,
+                } => Kept::Database(DatabaseCursor {
+                    stream: record.stream.clone(),
+                    partition: partition.clone(),
+                    watermark: watermark.clone(),
+                }),
+                // Only the hook receiver captures hook records, and it spools them itself.
+                Position::Hook { .. } => continue,
+            };
+            let queued = Queued {
+                record,
+                observed_unix_nanos,
+                kept,
+            };
+            // A full delivery queue holds the source's live records behind this one, so a stop
+            // ends the wait.
+            let sent = tokio::select! {
+                () = cancel.cancelled() => break,
+                sent = sink.send(queued) => sent,
+            };
+            if sent.is_err() {
+                break;
+            }
+        }
+        self.spool_waiting(captured).await;
+        Ok(())
+    }
+
+    /// Spools every live record still in `captured` once routing stopped, and stops the sources
+    /// sending more.
+    async fn spool_waiting(&self, mut captured: mpsc::Receiver<Captured>) {
+        captured.close();
+        while let Some(record) = captured.recv().await {
+            match record.position {
+                Position::Live => {
+                    let _ = self.write_live(record, unix_nanos_now()).await;
+                }
+                // A database record is read again from its cursor.
+                Position::Database { .. } | Position::Hook { .. } => {}
+            }
+        }
+    }
+}
+
+/// What a file in a spool is, by its name.
+#[derive(Debug, PartialEq, Eq)]
+enum SpoolFile {
+    Record,
+    /// A record still being written, or one whose writer died before renaming it. A broken
+    /// name has no proof of completeness.
+    Temporary(Option<PendingRecord>),
+    /// A drop `scry hook` left to count; a marker naming no known reason counts as unreadable.
+    Marker(DropReason),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PendingRecord {
+    writer: Writer,
+    digest: Option<Sha256Hash>,
+    published: OsString,
+}
+
+impl PendingRecord {
+    fn from_name(name: &str) -> Option<Self> {
+        let (writer, rest) = name.strip_prefix('.')?.split_once('.')?;
+        let (pid, incarnation) = match writer.split_once('-') {
+            Some((pid, id)) => (pid, Some(URL_SAFE_NO_PAD.decode(id).ok()?.try_into().ok()?)),
+            None => (writer, None),
+        };
+        let pid = i32::try_from(pid.parse::<u32>().ok()?).ok()?;
+        let (digest, published) = rest.split_once('.')?;
+        let (timestamp, id) = published.rsplit_once('.')?.0.split_once('-')?;
+        if timestamp.len() != TIMESTAMP_WIDTH
+            || !timestamp.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        Uuid::parse_str(id).ok()?;
+        Some(Self {
+            writer: Writer {
+                pid: Pid::from_raw(pid)?,
+                incarnation,
+            },
+            digest: URL_SAFE_NO_PAD
+                .decode(digest)
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(Sha256Hash::from_bytes),
+            published: published.into(),
+        })
+    }
+}
+
+impl SpoolFile {
+    /// What the file named `name` is; `None` for a name no writer gives.
+    fn of(name: &OsStr) -> Option<Self> {
+        let name = name.to_str()?;
+        match name.rsplit_once('.')? {
+            (stem, RECORD_EXTENSION) if stem.starts_with('.') => {
+                Some(Self::Temporary(PendingRecord::from_name(name)))
+            }
+            (stem, _) if stem.starts_with('.') => None,
+            (_, RECORD_EXTENSION) => Some(Self::Record),
+            (stem, MARKER_EXTENSION) => {
+                let reason = stem
+                    .rsplit_once('.')
+                    .and_then(|(_, reason)| reason.parse().ok());
+                Some(Self::Marker(reason.unwrap_or(DropReason::SpoolUnreadable)))
+            }
+            _ => None,
+        }
+    }
+
+    /// A new marker file's name for a drop of `reason`, which [`Self::of`] reads back.
+    fn marker_name(reason: DropReason) -> String {
+        file_name(&format!("{reason}.{MARKER_EXTENSION}"))
+    }
+}
+
+/// Sends a spool's records to the delivery and its OTLP requests to the resender, about once a
+/// second and after each write.
+pub(crate) struct Reader {
+    dir: Arc<Path>,
+    /// Each harness kind's declared hook stream.
+    streams: FxHashMap<HarnessKind, StreamName>,
+    written: Arc<Notify>,
+    sink: mpsc::Sender<Queued>,
+    resend_sink: mpsc::Sender<SpooledRequest>,
+    counts: Arc<Counts>,
+    /// Record files sent and not deleted yet, so a later listing doesn't send them again: one
+    /// the collector refused for good waits for the next start.
+    sent: BTreeSet<OsString>,
+    /// OTLP files met while the resender's queue was full, whose bodies aren't read until it has
+    /// room.
+    waiting: BTreeSet<OsString>,
+}
+
+impl Reader {
+    /// Reads until cancelled or until the delivery or the resender stops taking records.
+    pub(crate) async fn run(mut self, cancel: CancellationToken) -> Result<(), AgentError> {
+        loop {
+            if self.read_new().await.is_err() {
+                return Ok(());
+            }
+            tokio::select! {
+                () = cancel.cancelled() => return Ok(()),
+                () = self.written.notified() => {}
+                () = tokio::time::sleep(POLL) => {}
+            }
+        }
+    }
+
+    /// Sends each record file not sent yet, in name order, counts and deletes the markers
+    /// `scry hook` left, and recovers complete files of writers that died. A spool that
+    /// can't be listed is tried again at the next read. Fails only when the delivery or the
+    /// resender stopped taking records.
+    async fn read_new(&mut self) -> Result<(), SinkClosedError> {
+        let mut names = match self.list().await {
+            Ok(names) => names,
+            Err(error) => {
+                debug!(dir = %self.dir.display(), %error, "the spool not listed this read");
+                return Ok(());
+            }
+        };
+        // A sent file that is gone was acknowledged, and its name may come again.
+        self.sent.retain(|name| names.contains(name));
+        self.waiting.retain(|name| names.contains(name));
+        // Once one OTLP file waits for room, every later one waits too, so they go oldest first.
+        let mut is_resend_full = false;
+        // Temporary names sort before the timestamps. Schedule recovery by the name
+        // they would have had, but keep their actual path through acknowledgement.
+        let mut scheduled = FxHashMap::<OsString, (OsString, PendingRecord)>::default();
+        while let Some(name) = names.pop_first() {
+            if let Some((temporary, pending)) = scheduled.remove(&name) {
+                // Only verified OTLP files enter waiting. Recheck the digest when
+                // there is room to send, not on each poll during a collector outage.
+                if self.waiting.contains(&temporary) && self.is_resend_full(is_resend_full) {
+                    is_resend_full = true;
+                    continue;
+                }
+                let path = self.dir.join(&temporary);
+                if let Some(verified) = self.recover(path, pending).await {
+                    is_resend_full = self
+                        .send_record(temporary, &verified, is_resend_full)
+                        .await?;
+                }
+                continue;
+            }
+            if self.sent.contains(&name) {
+                continue;
+            }
+            let path = self.dir.join(&name);
+            match SpoolFile::of(&name) {
+                Some(SpoolFile::Record) => {
+                    is_resend_full = self.send_record(name, &path, is_resend_full).await?;
+                }
+                Some(SpoolFile::Marker(reason)) => self.discard(&path, reason.into()).await,
+                Some(SpoolFile::Temporary(pending)) if is_recovery_due(&path).await => {
+                    let Some(pending) = pending else {
+                        self.discard(&path, DropReason::SpoolUnreadable.into())
+                            .await;
+                        continue;
+                    };
+                    // The set orders dispatch and the map keeps the corresponding disk name.
+                    if names.insert(pending.published.clone()) {
+                        scheduled.insert(pending.published.clone(), (name, pending));
+                    }
+                }
+                Some(SpoolFile::Temporary(_)) | None => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn recover(&self, path: PathBuf, pending: PendingRecord) -> Option<PathBuf> {
+        let counts = Arc::clone(&self.counts);
+        let span = tracing::Span::current();
+        let recovered = tokio::task::spawn_blocking(move || {
+            span.in_scope(|| recover_file(path, &pending, &counts))
+        })
+        .await
+        .expect("spool recovery doesn't panic");
+        match recovered {
+            Ok(verified) => verified,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    debug!(%error, "spool recovery deferred");
+                }
+                None
+            }
+        }
+    }
+
+    /// Sends the record file `name` at `path`, unless it is an OTLP request and the resender is
+    /// full, which leaves it waiting; `is_resend_full` says whether an earlier file this read
+    /// found the resender full. Returns whether the resender is full now, and fails only when
+    /// the delivery or the resender stopped taking records.
+    async fn send_record(
+        &mut self,
+        name: OsString,
+        path: &Path,
+        is_resend_full: bool,
+    ) -> Result<bool, SinkClosedError> {
+        if self.waiting.contains(&name) && self.is_resend_full(is_resend_full) {
+            return Ok(true);
+        }
+        let Some(opened) = self.open_record(path).await else {
+            return Ok(is_resend_full);
+        };
+        // The header tells an OTLP file, so one that waits is never decoded here.
+        if matches!(opened.header.origin, Origin::Otlp { .. })
+            && self.is_resend_full(is_resend_full)
+        {
+            self.waiting.insert(name);
+            return Ok(true);
+        }
+        let Some(record) = self.read_body(opened, path).await else {
+            return Ok(is_resend_full);
+        };
+        match record {
+            SpooledRecord::Captured(queued) => {
+                self.sink.send(queued).await.map_err(|_| SinkClosedError)?;
+            }
+            SpooledRecord::Otlp(request) => match self.resend_sink.try_send(request) {
+                Ok(()) => {
+                    self.waiting.remove(&name);
+                }
+                Err(TrySendError::Full(_)) => {
+                    self.waiting.insert(name);
+                    return Ok(true);
+                }
+                Err(TrySendError::Closed(_)) => return Err(SinkClosedError),
+            },
+        }
+        self.sent.insert(name);
+        Ok(is_resend_full)
+    }
+
+    /// Whether the resender has no room for another OTLP request, or `was_full`, an earlier file
+    /// this read found it full.
+    fn is_resend_full(&self, was_full: bool) -> bool {
+        was_full || self.resend_sink.capacity() == 0
+    }
+
+    /// The names in the spool, sorted.
+    async fn list(&self) -> io::Result<BTreeSet<OsString>> {
+        let mut entries = tokio::fs::read_dir(&self.dir).await?;
+        let mut names = BTreeSet::new();
+        while let Some(entry) = entries.next_entry().await? {
+            names.insert(entry.file_name());
+        }
+        Ok(names)
+    }
+
+    /// The record file at `path`, open at its body once its header line is read; `None` when it
+    /// can't be read now, or when its header doesn't parse, which discards it.
+    async fn open_record(&self, path: &Path) -> Option<OpenedRecord> {
+        let read = async {
+            let mut file = tokio::io::BufReader::new(tokio::fs::File::open(path).await?);
+            let mut line = Vec::new();
+            file.read_until(b'\n', &mut line).await?;
+            io::Result::Ok((line, file))
+        };
+        let (line, body) = match read.await {
+            Ok(read) => read,
+            Err(error) => {
+                debug!(path = %path.display(), %error, "a spool file not read this time");
+                return None;
+            }
+        };
+        // A header with no line end is a file cut short.
+        let header = line
+            .strip_suffix(b"\n")
+            .and_then(|line| serde_json::from_slice(line).ok());
+        let Some(header) = header else {
+            self.discard(path, DropReason::SpoolUnreadable.into()).await;
+            return None;
+        };
+        Some(OpenedRecord { header, body })
+    }
+
+    /// The record in `opened`, the file at `path`; `None` when its body can't be read now, or
+    /// when it doesn't decode or names no hook stream, which discards it.
+    async fn read_body(&self, opened: OpenedRecord, path: &Path) -> Option<SpooledRecord> {
+        let OpenedRecord { header, mut body } = opened;
+        let mut bytes = Vec::new();
+        if let Err(error) = body.read_to_end(&mut bytes).await {
+            debug!(path = %path.display(), %error, "a spool file not read this time");
+            return None;
+        }
+        match self.parse(header, &bytes, path) {
+            Ok(record) => Some(record),
+            Err(rejected) => {
+                self.discard(path, rejected).await;
+                None
+            }
+        }
+    }
+
+    /// The record the spool file at `path` holds, from its `header` and its `body` bytes: a hook
+    /// or live record queued with its receive time, or an OTLP request.
+    fn parse(&self, header: Header, body: &[u8], path: &Path) -> Result<SpooledRecord, Rejected> {
+        let Header {
+            observed_unix_nanos,
+            origin,
+        } = header;
+        let record = match origin {
+            Origin::Hook { kind, hook_id } => Captured {
+                stream: self
+                    .streams
+                    .get(&kind)
+                    .cloned()
+                    .ok_or(DropReason::NoHookStream)?,
+                body: body.into(),
+                position: Position::Hook { hook_id },
+                attributes: BTreeMap::new(),
+            },
+            Origin::Live { stream, attributes } => Captured {
+                stream,
+                body: body.into(),
+                position: Position::Live,
+                attributes,
+            },
+            Origin::Otlp { signal, records } => {
+                let request = OtlpRequest::decode(signal, body).map_err(|_| Rejected {
+                    reason: DropReason::SpoolUnreadable,
+                    records,
+                })?;
+                return Ok(SpooledRecord::Otlp(SpooledRequest {
+                    path: path.to_owned(),
+                    request,
+                }));
+            }
+        };
+        Ok(SpooledRecord::Captured(Queued {
+            record,
+            observed_unix_nanos,
+            kept: Kept::Spool(path.to_owned()),
+        }))
+    }
+
+    /// Deletes a file the reader rejects and counts its records once this reader deleted it, so
+    /// a file that can't be deleted yet is counted once, when it goes.
+    async fn discard(&self, path: &Path, rejected: Rejected) {
+        if remove(path).await {
+            debug!(
+                reason = %rejected.reason,
+                records = rejected.records,
+                "rejected spool file discarded"
+            );
+            self.counts.count_drops(rejected.reason, rejected.records);
+        }
+    }
+}
+
+/// A spool file the reader rejects: why, and how many records it held, one unless its header
+/// says otherwise.
+struct Rejected {
+    reason: DropReason,
+    records: u64,
+}
+
+impl From<DropReason> for Rejected {
+    fn from(reason: DropReason) -> Self {
+        Self { reason, records: 1 }
+    }
+}
+
+/// A record file whose header line is read, open at its body.
+struct OpenedRecord {
+    header: Header,
+    body: tokio::io::BufReader<tokio::fs::File>,
+}
+
+/// What a record file holds, for the step that sends it.
+enum SpooledRecord {
+    /// A hook or live record, for the delivery.
+    Captured(Queued),
+    /// An OTLP request, for the resender.
+    Otlp(SpooledRequest),
+}
+
+/// Return a complete record's path. The file stays in place until acknowledged.
+fn recover_file(
+    path: PathBuf,
+    pending: &PendingRecord,
+    counts: &Counts,
+) -> io::Result<Option<PathBuf>> {
+    let dir = path
+        .parent()
+        .expect("the reader joins each name to its spool");
+    // Confirm exit before touching the bytes, even when the writer is this agent.
+    if !pending.writer.has_exited() {
+        return Ok(None);
+    }
+    if let Some(digest) = pending.digest {
+        let mut file = fs::File::open(&path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        if digest == Sha256Hash::of(&bytes) {
+            file.sync_all()?;
+            sync_folder(dir);
+            debug!(
+                file_bytes = bytes.len(),
+                "interrupted spool write recovered"
+            );
+            return Ok(Some(path));
+        }
+    }
+    fs::remove_file(path)?;
+    counts.count_drops(DropReason::SpoolUnreadable, 1);
+    debug!("incomplete temporary spool record discarded");
+    Ok(None)
+}
+
+/// Whether a temporary file is old enough to check its writer's PID.
+async fn is_recovery_due(path: &Path) -> bool {
+    let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a temporary file's age decides when to check its writer's PID"
+    )]
+    let age = SystemTime::now().duration_since(modified);
+    age.is_ok_and(|age| age > TEMPORARY_AGE_MAX)
+}
+
+/// Deletes the spool file at `path`; whether this call deleted it. One that is already gone was
+/// deleted by another step; one that can't be deleted is read again at the next start, which
+/// the normalizers' existence check absorbs.
+pub(crate) async fn remove(path: &Path) -> bool {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => true,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                debug!(path = %path.display(), %error, "a spool file not deleted");
+            }
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn reap_writer() -> Writer {
+        tokio::task::spawn_blocking(|| {
+            let mut child = std::process::Command::new("true").spawn().expect("child");
+            let exited = Pid::from_child(&child);
+            child.wait().expect("reaped");
+            Writer {
+                pid: exited,
+                incarnation: None,
+            }
+        })
+        .await
+        .expect("writer exited")
+    }
+
+    #[test]
+    fn a_full_disk_or_quota_is_the_state_disks_and_any_other_failure_the_writes() {
+        let reasons = [
+            io::ErrorKind::StorageFull,
+            io::ErrorKind::QuotaExceeded,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::NotFound,
+        ]
+        .map(write_failure);
+        assert_eq!(
+            reasons,
+            [
+                DropReason::StateDiskFull,
+                DropReason::StateDiskFull,
+                DropReason::SpoolWriteFailed,
+                DropReason::SpoolWriteFailed,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_too_large_marker_is_left_in_a_spool_folder_it_creates() {
+        let state = tempfile::tempdir().expect("tempdir");
+        let dir = state.path().join("spool/4319");
+
+        mark_too_large(&dir);
+
+        let names: Vec<_> = fs::read_dir(&dir)
+            .expect("created")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        let [name] = names.as_slice() else {
+            panic!("one marker: {names:?}");
+        };
+        assert_eq!(
+            SpoolFile::of(name),
+            Some(SpoolFile::Marker(DropReason::TooLarge))
+        );
+    }
+
+    fn kind() -> HarnessKind {
+        HarnessKind::ClaudeCode
+    }
+
+    fn hook_id(text: &str) -> HookId {
+        text.parse().expect("a valid hook id")
+    }
+
+    /// Spools `payload` as `scry hook` does.
+    fn spool(dir: &Path, kind: HarnessKind, id: &str, payload: &[u8]) {
+        spool_hook(dir, kind, hook_id(id), 0, payload);
+    }
+
+    /// A reader of `dir` whose Claude Code hooks go on `claude-code.hook`.
+    fn reader_of(dir: &Path) -> (Reader, mpsc::Receiver<Queued>, Arc<Counts>) {
+        let streams = std::iter::once((kind(), "claude-code.hook".parse().expect("valid")));
+        let (sink, queue) = mpsc::channel(16);
+        let counts = Arc::new(Counts::default());
+        let spool = Spool::new(dir.to_owned(), None, Arc::clone(&counts));
+        let reader = spool.reader_without_resend(streams.collect(), sink);
+        (reader, queue, counts)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .expect("listed")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .into_string()
+                    .expect("UTF-8")
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn set_mode(dir: &Path, mode: u32) {
+        let permissions = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(mode);
+        fs::set_permissions(dir, permissions).expect("sets the folder's mode");
+    }
+
+    struct RestoreAccess<'a>(&'a Path, fs::Permissions);
+
+    impl Drop for RestoreAccess<'_> {
+        fn drop(&mut self) {
+            // Cleanup can run while unwinding a failed assertion.
+            let _ = fs::set_permissions(self.0, self.1.clone());
+        }
+    }
+
+    fn live(body: &str) -> Captured {
+        Captured {
+            stream: "codex.quota".parse().expect("valid"),
+            body: body.as_bytes().into(),
+            position: Position::Live,
+            attributes: BTreeMap::from([("codex.plan".parse().expect("valid"), "pro".to_owned())]),
+        }
+    }
+
+    fn database(watermark: &str) -> Captured {
+        Captured {
+            stream: "test-db.rows".parse().expect("valid"),
+            body: watermark.as_bytes().into(),
+            position: Position::Database {
+                partition: None,
+                watermark: watermark.into(),
+            },
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_spooled_hook_is_read_back_unchanged_on_its_kinds_stream_with_its_receive_time() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path().join("spool/4319");
+        let payload = b"{\"hook_event_name\":\"Stop\"}\n{not json, kept as sent}";
+        spool_hook(&dir, kind(), hook_id("h-1"), 7, payload);
+
+        let (mut reader, mut queue, _counts) = reader_of(&dir);
+        reader.read_new().await.expect("the queue is open");
+
+        let queued = queue.try_recv().expect("one record sent");
+        assert_eq!(&*queued.record.body, payload.as_slice());
+        assert_eq!(queued.record.stream.as_str(), "claude-code.hook");
+        assert_eq!(
+            queued.record.position,
+            Position::Hook {
+                hook_id: hook_id("h-1")
+            }
+        );
+        assert_eq!(queued.observed_unix_nanos, 7, "the time it was received");
+        let Kept::Spool(file) = queued.kept else {
+            panic!("a spooled record names its file");
+        };
+        assert!(file.exists(), "kept until the collector acknowledges it");
+        assert!(queue.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_record_already_sent_is_not_sent_again_until_the_next_start() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        self::spool(spool.path(), kind(), "h-1", b"{}");
+        let (mut reader, mut queue, _counts) = reader_of(spool.path());
+        reader.read_new().await.expect("the queue is open");
+        reader.read_new().await.expect("the queue is open");
+        assert!(queue.try_recv().is_ok());
+        assert!(queue.try_recv().is_err(), "sent once while unacknowledged");
+
+        // A restart's reader sends it again.
+        let (mut restarted, mut queue, _counts) = reader_of(spool.path());
+        restarted.read_new().await.expect("the queue is open");
+        assert!(queue.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn records_are_sent_in_the_order_they_were_written() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        for id in ["h-1", "h-2", "h-3"] {
+            self::spool(spool.path(), kind(), id, id.as_bytes());
+        }
+        let (mut reader, mut queue, _counts) = reader_of(spool.path());
+        reader.read_new().await.expect("the queue is open");
+        let bodies: Vec<Box<[u8]>> = std::iter::from_fn(|| queue.try_recv().ok())
+            .map(|queued| queued.record.body)
+            .collect();
+        assert_eq!(bodies, [b"h-1".as_slice(), b"h-2", b"h-3"].map(Box::from));
+    }
+
+    #[test]
+    fn a_record_whose_folder_cannot_be_synced_is_kept() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        let header = Header {
+            observed_unix_nanos: 1,
+            origin: Origin::Hook {
+                kind: kind(),
+                hook_id: hook_id("h-1"),
+            },
+        };
+        // Without read permission the folder takes the record but can't be opened to sync.
+        set_mode(dir, 0o300);
+        let written = write_record(dir, &header, b"{}");
+        set_mode(dir, 0o700);
+        assert_eq!(written, Ok(()));
+        let names = names(dir);
+        assert!(
+            matches!(names.as_slice(), [name] if name.ends_with(".record")),
+            "{names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_leaves_nothing_behind() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        let header = Header {
+            observed_unix_nanos: 1,
+            origin: Origin::Hook {
+                kind: kind(),
+                hook_id: hook_id("h-1"),
+            },
+        };
+        // A read-only folder fails the write as a full disk does.
+        set_mode(dir, 0o500);
+        let written = write_record(dir, &header, b"{}");
+        set_mode(dir, 0o700);
+        assert_eq!(written, Err(DropReason::SpoolWriteFailed));
+        assert_eq!(names(dir), Vec::<String>::new(), "no temporary file left");
+    }
+
+    #[test]
+    fn a_marker_name_reads_back_as_its_reason() {
+        for &reason in DropReason::ALL {
+            let name = SpoolFile::marker_name(reason);
+            assert_eq!(
+                SpoolFile::of(OsStr::new(&name)),
+                Some(SpoolFile::Marker(reason))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hook_payload_over_the_limit_leaves_a_marker_that_is_counted_once_and_deleted() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        let payload = vec![b'x'; HOOK_PAYLOAD_LIMIT_BYTES + 1];
+        self::spool(dir, kind(), "h-1", &payload);
+        self::spool(dir, kind(), "h-2", &payload[1..]);
+        let (mut reader, mut queue, counts) = reader_of(dir);
+
+        // A spool that can be listed but not changed keeps the marker uncounted.
+        set_mode(dir, 0o500);
+        reader.read_new().await.expect("the queue is open");
+        reader.read_new().await.expect("the queue is open");
+        set_mode(dir, 0o700);
+        assert_eq!(counts.dropped(), BTreeMap::new());
+        reader.read_new().await.expect("the queue is open");
+        reader.read_new().await.expect("the queue is open");
+
+        let queued = queue.try_recv().expect("the payload at the limit is sent");
+        assert_eq!(queued.record.body.len(), HOOK_PAYLOAD_LIMIT_BYTES);
+        assert!(queue.try_recv().is_err(), "nothing sent of the larger one");
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::TooLarge, 1)])
+        );
+        assert_eq!(names(dir).len(), 1, "only the record left");
+    }
+
+    #[tokio::test]
+    async fn unreadable_files_and_a_hook_with_no_stream_are_counted_and_deleted() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        fs::write(dir.join(file_name(RECORD_EXTENSION)), b"no header line").expect("written");
+        // A database record's shape is no spool record: it would advance a cursor.
+        let database = br#"{"observed_unix_nanos":1,"origin":{"captured":{"stream":"s.x","position":{"database":{"watermark":"7"}},"attributes":{}}}}
+{}"#;
+        fs::write(dir.join(file_name(RECORD_EXTENSION)), database).expect("written");
+        fs::File::create_new(dir.join(file_name("no_such_reason.dropped"))).expect("a marker");
+        self::spool(dir, HarnessKind::Codex, "h-1", b"{}");
+        let (mut reader, mut queue, counts) = reader_of(dir);
+
+        reader.read_new().await.expect("the queue is open");
+
+        assert!(queue.try_recv().is_err());
+        assert_eq!(names(dir), Vec::<String>::new());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([
+                (DropReason::SpoolUnreadable, 3),
+                (DropReason::NoHookStream, 1)
+            ])
+        );
+    }
+
+    fn age(path: &Path) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1)))
+            .expect("aged");
+    }
+
+    #[tokio::test]
+    async fn a_hook_interrupted_before_rename_is_recovered_only_with_all_its_bytes() {
+        let root = tempfile::tempdir().expect("spool root");
+        let spool = tempfile::tempdir_in(root.path()).expect("port folder");
+        let dir = spool.path();
+
+        // The writer and reader need to traverse the parent, never to list it.
+        let permissions = fs::metadata(root.path()).expect("spool root").permissions();
+        set_mode(root.path(), 0o100);
+        let _restore = RestoreAccess(root.path(), permissions);
+        let payload = b"payload";
+        self::spool(dir, kind(), "h-1", payload);
+        let published = dir.join(&names(dir)[0]);
+        let bytes = fs::read(&published).expect("a complete hook");
+        let line = bytes.strip_suffix(payload).expect("the original hook body");
+        fs::remove_file(published).expect("simulate an interrupted writer");
+        let exited = reap_writer().await;
+        for contents in [&bytes[..], &bytes[..bytes.len() - 1]] {
+            let path = checksummed_path(dir, &file_name(RECORD_EXTENSION), exited, [line, payload]);
+            fs::write(&path, contents).expect("temporary hook");
+            age(&path);
+            if contents.len() == bytes.len() {
+                // A restrictive umask can leave the completed file read-only.
+                set_mode(&path, 0o400);
+            }
+        }
+        self::spool(dir, kind(), "h-2", b"later");
+
+        // A complete file from a live writer must not be sent, even after the age limit.
+        let active = checksummed_path(
+            dir,
+            &file_name(RECORD_EXTENSION),
+            Writer::current(),
+            [line, payload],
+        );
+        fs::write(&active, &bytes).expect("live write");
+        age(&active);
+        let (mut reader, mut queue, counts) = reader_of(dir);
+        for _ in 0..2 {
+            reader.read_new().await.expect("the queue is open");
+        }
+
+        // The second pass must not resend either unacknowledged hook.
+        let queued = queue.try_recv().expect("the complete hook survives");
+        assert_eq!(&*queued.record.body, payload);
+        assert_eq!(
+            queued.record.position,
+            Position::Hook {
+                hook_id: hook_id("h-1")
+            }
+        );
+        assert_eq!(
+            &*queue.try_recv().expect("newer hook").record.body,
+            b"later"
+        );
+        assert!(queue.try_recv().is_err());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::SpoolUnreadable, 1)])
+        );
+        let Kept::Spool(recovered) = queued.kept else {
+            panic!("recovered hook still needs acknowledgement");
+        };
+        assert_ne!(recovered, active);
+        assert!(recovered.exists(), "kept until acknowledgement");
+        assert!(remove(&recovered).await);
+        assert!(active.exists(), "the live writer's file stays in place");
+        assert_eq!(names(dir).len(), 2, "active and newer hook remain");
+    }
+
+    #[tokio::test]
+    async fn an_unrecognized_temporary_name_counts_once_after_the_grace_period() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let path = spool
+            .path()
+            .join(format!(".{}", file_name(RECORD_EXTENSION)));
+        fs::write(&path, b"unfinished").expect("temporary file");
+        let (mut reader, _queue, counts) = reader_of(spool.path());
+        reader.read_new().await.expect("open");
+        assert!(path.exists());
+        age(&path);
+        for _ in 0..2 {
+            reader.read_new().await.expect("open");
+        }
+        assert!(!path.exists());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::SpoolUnreadable, 1)])
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_reused_pid_does_not_hide_an_abandoned_file() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let current = Writer::current();
+        let previous = Writer {
+            pid: current.pid,
+            incarnation: Some([0; 16]),
+        };
+        let path = pending_path(spool.path(), &file_name(RECORD_EXTENSION), previous);
+        fs::File::create_new(&path).expect("temporary file");
+        age(&path);
+        let (mut reader, _queue, counts) = reader_of(spool.path());
+        reader.read_new().await.expect("open");
+        assert!(!path.exists());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::SpoolUnreadable, 1)])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_temporary_file_is_left_to_its_writer_until_it_is_abandoned() {
+        let spool = tempfile::tempdir().expect("port folder");
+        let dir = spool.path();
+        let name = file_name(RECORD_EXTENSION);
+        let temporary = pending_path(dir, &name, Writer::current());
+        let mut file = fs::File::create_new(&temporary).expect("writer");
+        let (mut reader, mut queue, counts) = reader_of(dir);
+
+        let exited = reap_writer().await;
+        let empty = pending_path(dir, &file_name(RECORD_EXTENSION), exited);
+        fs::File::create_new(&empty).expect("interrupted hook");
+        reader.read_new().await.expect("the queue is open");
+        assert!(empty.exists(), "the grace period applies even after exit");
+
+        age(&temporary);
+        reader.read_new().await.expect("the queue is open");
+        assert!(temporary.exists(), "a live writer is still hashing");
+
+        // One hook exited during hashing; the other stalled partway through writing.
+        age(&empty);
+        let checksummed = checksummed_path(dir, &name, Writer::current(), [b"header\n", b"body"]);
+        fs::rename(&temporary, &checksummed).expect("digest added");
+        file.write_all(b"header\nbo").expect("partial write");
+        age(&checksummed);
+        reader.read_new().await.expect("the queue is open");
+        assert!(!empty.exists());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::SpoolUnreadable, 1)])
+        );
+        assert!(checksummed.exists(), "the stalled writer is still alive");
+        drop(file);
+        let abandoned = checksummed_path(dir, &name, exited, [b"header\n", b"body"]);
+        fs::rename(&checksummed, &abandoned).expect("simulate writer exit");
+        reader.read_new().await.expect("the queue is open");
+        reader.read_new().await.expect("the queue is open");
+
+        assert!(!abandoned.exists());
+        assert!(queue.try_recv().is_err());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::SpoolUnreadable, 2)])
+        );
+    }
+
+    #[test]
+    fn temporary_names_fit_the_encrypted_filename_limit_without_truncating_the_digest() {
+        let writer = Writer {
+            pid: Pid::from_raw(i32::MAX).expect("positive"),
+            incarnation: Some([255; 16]),
+        };
+        let name = file_name(RECORD_EXTENSION);
+        let dir = Path::new("spool");
+        for (path, digest) in [
+            (pending_path(dir, &name, writer), None),
+            (
+                checksummed_path(dir, &name, writer, [b"header\n", b"body"]),
+                Some(Sha256Hash::of(b"header\nbody")),
+            ),
+        ] {
+            let filename = path.file_name().expect("temporary name");
+            assert!(filename.len() <= 143);
+            let Some(SpoolFile::Temporary(Some(record))) = SpoolFile::of(filename) else {
+                panic!("expected a temporary record");
+            };
+            assert_eq!(record.writer, writer);
+            assert_eq!(record.digest, digest);
+            assert_eq!(record.published, OsStr::new(&name));
+        }
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_name() {
+        let of = |name: &str| SpoolFile::of(OsStr::new(name));
+        assert_eq!(of("00000000000000000001-a.record"), Some(SpoolFile::Record));
+        assert_eq!(
+            of(".00000000000000000001-a.record"),
+            Some(SpoolFile::Temporary(None))
+        );
+        assert_eq!(
+            of("00000000000000000001-a.too_large.dropped"),
+            Some(SpoolFile::Marker(DropReason::TooLarge))
+        );
+        for unknown in ["00000000000000000001-a.no_such_reason.dropped", "a.dropped"] {
+            assert_eq!(
+                of(unknown),
+                Some(SpoolFile::Marker(DropReason::SpoolUnreadable))
+            );
+        }
+        assert_eq!(of("notes.txt"), None);
+        assert_eq!(of(".notes"), None);
+        assert_eq!(of("record"), None);
+    }
+
+    #[tokio::test]
+    async fn an_otlp_file_whose_request_does_not_decode_counts_every_record_it_held() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let header =
+            br#"{"observed_unix_nanos":1,"origin":{"otlp":{"signal":"logs","records":3}}}"#;
+        // Wire type 7 is no protobuf wire type.
+        let file = [header.as_slice(), b"\n\xff"].concat();
+        fs::write(spool.path().join(file_name(RECORD_EXTENSION)), file).expect("written");
+        let (mut reader, _queue, counts) = reader_of(spool.path());
+
+        reader.read_new().await.expect("the queue is open");
+
+        assert_eq!(names(spool.path()), Vec::<String>::new());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::SpoolUnreadable, 3)])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_otlp_request_of_each_signal_round_trips_under_its_signal_and_record_count() {
+        use crate::tests::{gauge_request, log_request, span_request};
+
+        let spool = tempfile::tempdir().expect("tempdir");
+        let writer = Spool::new(spool.path().to_owned(), None, Arc::default());
+        let requests = [
+            OtlpRequest::Logs(log_request("test-harness", &["one", "two"])),
+            OtlpRequest::Traces(span_request("test-harness", Vec::new())),
+            OtlpRequest::Metrics(gauge_request("test-harness", Vec::new())),
+        ];
+        for request in &requests {
+            let (signal, records) = (request.signal(), request.record_count());
+            writer
+                .write_otlp(signal, records, request.encode_to_vec())
+                .await
+                .expect("spooled");
+        }
+
+        // The header names each signal and its records as the format spells them.
+        let mut origins: Vec<String> = fs::read_dir(spool.path())
+            .expect("listed")
+            .map(|entry| {
+                let file = fs::read(entry.expect("an entry").path()).expect("read");
+                let line = file.split(|byte| *byte == b'\n').next().expect("a line");
+                let header: serde_json::Value = serde_json::from_slice(line).expect("JSON");
+                header["origin"].to_string()
+            })
+            .collect();
+        origins.sort();
+        assert_eq!(
+            origins,
+            [
+                r#"{"otlp":{"records":1,"signal":"metrics"}}"#,
+                r#"{"otlp":{"records":1,"signal":"traces"}}"#,
+                r#"{"otlp":{"records":2,"signal":"logs"}}"#,
+            ]
+        );
+
+        let (sink, _queue) = mpsc::channel(1);
+        let (resend_sink, mut spooled) = mpsc::channel(requests.len());
+        let mut reader = writer.reader(FxHashMap::default(), sink, resend_sink);
+        reader.read_new().await.expect("the queue is open");
+        let read: Vec<OtlpRequest> = std::iter::from_fn(|| spooled.try_recv().ok())
+            .map(|spooled| spooled.request)
+            .collect();
+        assert_eq!(read.len(), requests.len());
+        for request in &requests {
+            assert!(read.contains(request), "{:?}", request.signal());
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_otlp_files_go_to_the_resender_oldest_first_and_their_bodies_wait_for_room() {
+        use crate::tests::log_request;
+
+        let spool = tempfile::tempdir().expect("tempdir");
+        let counts = Arc::new(Counts::default());
+        let writer = Spool::new(spool.path().to_owned(), None, Arc::clone(&counts));
+        for body in ["one", "two", "three", "four"] {
+            let request = OtlpRequest::Logs(log_request("test-harness", &[body])).encode_to_vec();
+            writer
+                .write_otlp(OtlpSignal::Logs, 1, request)
+                .await
+                .expect("spooled");
+        }
+        // The third request survived an interrupted write. It waits behind the first
+        // two, even though its hidden name sorts before their published names.
+        let mut files = names(spool.path());
+        let published = spool.path().join(&files[2]);
+        let bytes = fs::read(&published).expect("complete request");
+        let temporary =
+            checksummed_path(spool.path(), &files[2], reap_writer().await, [&bytes, &[]]);
+        fs::rename(published, &temporary).expect("simulate interrupted publication");
+        files[2] = temporary
+            .file_name()
+            .expect("name")
+            .to_str()
+            .expect("UTF-8")
+            .to_owned();
+        age(&temporary);
+        let (sink, _queue) = mpsc::channel(1);
+        let (resend_sink, mut resent) = mpsc::channel(1);
+        let mut reader = writer.reader(FxHashMap::default(), sink, resend_sink);
+        let mut take_resent = || {
+            let request = resent.try_recv().expect("one request resent");
+            let name = request.path.file_name().expect("a file").to_owned();
+            assert!(resent.try_recv().is_err(), "one at a time");
+            name.into_string().expect("UTF-8")
+        };
+
+        // The first fills the queue, and the rest wait.
+        reader.read_new().await.expect("the queue is open");
+
+        // While the queue is full, no waiting file is read again, and a new OTLP file waits
+        // behind them on its header alone: reading an unreadable one would count it.
+        for name in &files[2..] {
+            fs::write(spool.path().join(name), b"cut short").expect("overwritten");
+        }
+        // Keep it eligible so an unnecessary digest check would detect the change.
+        age(&temporary);
+        let header = Header {
+            observed_unix_nanos: 1,
+            origin: Origin::Otlp {
+                signal: OtlpSignal::Logs,
+                records: 3,
+            },
+        };
+        // Wire type 7 is no protobuf wire type.
+        write_record(spool.path(), &header, b"\xff").expect("written");
+        reader.read_new().await.expect("the queue is open");
+        assert_eq!(counts.dropped(), BTreeMap::new());
+
+        // Room for one goes to the oldest waiting file.
+        assert_eq!(take_resent(), files[0]);
+        reader.read_new().await.expect("the queue is open");
+        assert_eq!(take_resent(), files[1]);
+        assert_eq!(counts.dropped(), BTreeMap::new());
+        assert_eq!(names(spool.path()).len(), 5, "nothing discarded");
+        reader.read_new().await.expect("the queue is open");
+        assert!(!temporary.exists(), "checked again once the queue had room");
+    }
+
+    #[tokio::test]
+    async fn a_live_record_round_trips_with_its_attributes() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let writer = Spool::new(spool.path().to_owned(), None, Arc::default());
+        let record = live("{\"primary\":12}");
+        writer.write_live(record.clone(), 1).await.expect("spooled");
+
+        let (mut reader, mut queue, _counts) = reader_of(spool.path());
+        reader.read_new().await.expect("the queue is open");
+
+        assert_eq!(queue.try_recv().expect("sent").record, record);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_spool_is_not_recreated_and_its_writes_are_counted() {
+        let state = tempfile::tempdir().expect("tempdir");
+        let dir = state.path().join("spool/4319");
+        let counts = Arc::new(Counts::default());
+        let writer = Spool::new(dir.clone(), None, Arc::clone(&counts));
+        writer.create().await;
+        fs::remove_dir(&dir).expect("deleted, as `scry down --delete-data` does");
+
+        let hook = writer
+            .write_hook(kind(), hook_id("h-1"), 1, Bytes::from_static(b"{}"))
+            .await;
+        let (sink, _queue) = mpsc::channel(1);
+        let (sources, captured) = mpsc::channel(1);
+        sources.send(live("sample")).await.expect("queued");
+        drop(sources);
+        writer
+            .route(captured, sink, CancellationToken::new())
+            .await
+            .expect("routes");
+
+        assert_eq!(hook, Err(DropReason::SpoolWriteFailed));
+        assert!(!dir.exists());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::SpoolWriteFailed, 2)])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_record_on_a_low_state_disk_is_counted_and_not_spooled() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let (_reading, free_bytes) = watch::channel(0);
+        let counts = Arc::new(Counts::default());
+        let writer = Spool::new(
+            spool.path().to_owned(),
+            Some(free_bytes),
+            Arc::clone(&counts),
+        );
+        let (sink, _queue) = mpsc::channel(1);
+        let (sources, captured) = mpsc::channel(1);
+        sources.send(live("sample")).await.expect("queued");
+        drop(sources);
+
+        writer
+            .route(captured, sink, CancellationToken::new())
+            .await
+            .expect("routes");
+
+        assert_eq!(names(spool.path()), Vec::<String>::new());
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::StateDiskFull, 1)])
+        );
+    }
+
+    #[tokio::test]
+    async fn live_records_waiting_behind_a_full_delivery_queue_are_spooled_when_routing_stops() {
+        enum Stop {
+            Cancel,
+            DeliveryClosed,
+        }
+        for stop in [Stop::Cancel, Stop::DeliveryClosed] {
+            let spool = tempfile::tempdir().expect("tempdir");
+            let writer = Spool::new(spool.path().to_owned(), None, Arc::default());
+            // The delivery takes one record and then nothing more, as while the collector is
+            // down, so the second database record waits and the live record behind it too.
+            let (sink, queue) = mpsc::channel(1);
+            let (sources, captured) = mpsc::channel(4);
+            for record in [database("1"), database("2"), live("sample")] {
+                sources.send(record).await.expect("queued");
+            }
+            let cancel = CancellationToken::new();
+            let routing = tokio::spawn(writer.route(captured, sink, cancel.clone()));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!routing.is_finished(), "waiting on the delivery");
+
+            match stop {
+                Stop::Cancel => cancel.cancel(),
+                Stop::DeliveryClosed => drop(queue),
+            }
+            routing.await.expect("no panic").expect("routes");
+
+            let (mut reader, mut spooled, _counts) = reader_of(spool.path());
+            reader.read_new().await.expect("the queue is open");
+            assert_eq!(spooled.try_recv().expect("spooled").record, live("sample"));
+            assert!(sources.is_closed(), "the sources send nothing more");
+        }
+    }
+}

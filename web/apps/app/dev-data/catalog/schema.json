@@ -1,0 +1,5230 @@
+{
+  "tables": [
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "llm_call_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "ttft_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "output_reasoning",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "response_model",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_antigravity_generation",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "url",
+          "type": "String"
+        },
+        {
+          "name": "repository",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "number",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "title",
+          "type": "Nullable(String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_artifact",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "agent_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "source_offset",
+          "type": "UInt64"
+        },
+        {
+          "name": "request_digest",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "requested_speed",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "query_source",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "base",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "keep",
+          "type": "UInt32"
+        },
+        {
+          "name": "tail",
+          "type": "Array(FixedString(32))"
+        },
+        {
+          "name": "shape_hash",
+          "type": "Nullable(FixedString(32))"
+        },
+        {
+          "name": "withheld",
+          "type": "Array(String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_claude_code_api_request",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "event",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "match_query",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "duration_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "hook_count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "success_count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "blocking_count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "non_blocking_error_count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cancelled_count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "stdout_chars",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "additional_context_chars",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "system_message_chars",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "initial_user_message_chars",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "persisted_output_count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "is_managed_only",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "is_safe_mode",
+          "type": "Nullable(Bool)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_claude_code_hook_event_run",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "stop_reason",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "output",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "output_reasoning",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_claude_code_llm_call_end",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "iteration",
+          "type": "UInt32"
+        },
+        {
+          "name": "model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "output",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_claude_code_llm_call_iteration",
+      "sorting_key": "tenant_id, session_id, parent_event_id, iteration"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "scope",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "original_model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "fallback_model",
+          "type": "LowCardinality(String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_claude_code_model_fallback",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "hash",
+          "type": "FixedString(32)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_claude_code_request_part",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "trace_id",
+          "type": "String"
+        },
+        {
+          "name": "span_id",
+          "type": "String"
+        },
+        {
+          "name": "parent_span_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "step_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "provider",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "bash_command_class",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "permission_decision",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "decision_source",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "interaction_sequence",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "queued_send_count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "trace_parent_source",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_claude_code_span",
+      "sorting_key": "tenant_id, session_id, trace_id, span_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "tool_call_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "event",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "fired_at",
+          "type": "DateTime64(9, 'UTC')"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_claude_code_tool_hook",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "trace_id",
+          "type": "String"
+        },
+        {
+          "name": "span_id",
+          "type": "String"
+        },
+        {
+          "name": "parent_span_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "check_input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "check_cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "check_cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "check_cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "check_output",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_codex_llm_call_span",
+      "sorting_key": "tenant_id, trace_id, span_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "cell_id",
+          "type": "String"
+        },
+        {
+          "name": "role",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_codex_tool_call_cell",
+      "sorting_key": "tenant_id, session_id, turn_id, cell_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "exit_code",
+          "type": "Nullable(Int32)"
+        },
+        {
+          "name": "duration_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "error_fingerprint",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "connector_id",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "plugin_id",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "app_name",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "action_name",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "link_id",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "read_only_hint",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "spawned_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "result_size_bytes",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_codex_tool_call_item",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "tool_call_id",
+          "type": "FixedString(16)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_codex_tool_hook",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "cost_reported_nano_usd",
+          "type": "UInt64"
+        },
+        {
+          "name": "speed",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_codex_turn_cost",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "root_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "trace_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "span_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "trigger",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "llm_call_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "tokens_before",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "tokens_after",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "tokens_after_estimated",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_compaction",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "llm_call_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "class",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "http_status",
+          "type": "Nullable(UInt16)"
+        },
+        {
+          "name": "api_error_code",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "error_fingerprint",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "provider",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "is_retryable",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "requested_speed",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "is_cost_unknown",
+          "type": "Bool"
+        },
+        {
+          "name": "claude_code_agent_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "source_offset",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_error",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "root_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "trace_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "span_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "event",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "command",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "exit_code",
+          "type": "Nullable(Int32)"
+        },
+        {
+          "name": "duration_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "error_fingerprint",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_hook_run",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        }
+      ],
+      "engine": "ReplacingMergeTree",
+      "name": "core_host",
+      "sorting_key": "tenant_id, host, name"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "linker",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "linker_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "unit",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "generation",
+          "type": "UInt64"
+        },
+        {
+          "name": "unit_version",
+          "type": "UInt64"
+        },
+        {
+          "name": "unit_digest",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "child_event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "hash",
+          "type": "Nullable(FixedString(32))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_link",
+      "sorting_key": "tenant_id, linker, unit, linker_version, generation, kind, child_event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "root_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "trace_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "span_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "request_id",
+          "type": "String"
+        },
+        {
+          "name": "claude_code_api_request_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "claude_code_agent_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "claude_code_agent_name",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "source_offset",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "requested_model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "served_model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "reasoning_effort",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "output",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "output_reasoning",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "service_tier",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "claude_code_inference_geo",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "speed",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "requested_speed",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_llm_call",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "llm_call_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "line",
+          "type": "UInt32"
+        },
+        {
+          "name": "linker_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "generation",
+          "type": "UInt64"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "name": "call_model",
+          "type": "String"
+        },
+        {
+          "name": "requested_model",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "speed",
+          "type": "String"
+        },
+        {
+          "name": "service_tier",
+          "type": "String"
+        },
+        {
+          "name": "region",
+          "type": "String"
+        },
+        {
+          "name": "account",
+          "type": "String"
+        },
+        {
+          "name": "account_kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "user_email",
+          "type": "String"
+        },
+        {
+          "name": "scry_person",
+          "type": "String"
+        },
+        {
+          "name": "started_by",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "turn_start",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "billing_kind",
+          "type": "String"
+        },
+        {
+          "name": "line_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "iteration",
+          "type": "Nullable(UInt32)"
+        },
+        {
+          "name": "line_model",
+          "type": "String"
+        },
+        {
+          "name": "input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_unspecified",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "output",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "call_input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "call_cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "call_cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "call_cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "call_output",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "call_prompt_tokens",
+          "type": "UInt64"
+        },
+        {
+          "name": "duration_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "ttft_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "attempts",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "ReplacingMergeTree",
+      "name": "core_llm_call_line",
+      "sorting_key": "tenant_id, session_id, llm_call_id, line, linker_version, generation"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "duration_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "ttft_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "http_status",
+          "type": "Nullable(UInt16)"
+        },
+        {
+          "name": "requested_model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "reasoning_effort",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "output_reasoning",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cost_reported_nano_usd",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "service_tier",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "requested_speed",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "account",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "user_email",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "claude_code_organization_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "claude_code_user_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "person",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "claude_code_skill_name",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "claude_code_mcp_server_name",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "claude_code_mcp_tool_name",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "claude_code_agent_name",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "claude_code_plugin_name",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "check_input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "check_cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "check_cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "check_cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "check_output",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_llm_call_otel",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "native_id",
+          "type": "String"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "role",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "is_injected",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "claude_code_is_sidechain",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "claude_code_is_api_error",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "claude_code_agent_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "source_offset",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "llm_call_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "withheld_by",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "withheld_length",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "comment": "One prompt or response per row. A user row on a stream ending in .otel was written by an OTel prompt event and copies the prompt a transcript or rollout records, when the session has one: the messages shown for a session are its rows on other streams, plus its .otel rows only when it has no user row on another stream, as messages_sql in scry-query selects them.",
+      "engine": "MergeTree",
+      "name": "core_message",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "run_id",
+          "type": "UUID"
+        },
+        {
+          "name": "monitor_id",
+          "type": "UUID"
+        },
+        {
+          "name": "scheduled_at",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "ran_at",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "range_start",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "range_end",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "groups_returned",
+          "type": "UInt32"
+        },
+        {
+          "name": "crossing",
+          "type": "String"
+        },
+        {
+          "name": "alert_ids",
+          "type": "Array(UUID)"
+        },
+        {
+          "name": "elapsed_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "rows_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "bytes_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "error",
+          "type": "String"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_monitor_run",
+      "sorting_key": "tenant_id, monitor_id, scheduled_at"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "identity_kind",
+          "type": "String"
+        },
+        {
+          "name": "identity",
+          "type": "String"
+        },
+        {
+          "name": "person_id",
+          "type": "Nullable(UUID)"
+        },
+        {
+          "name": "is_shared",
+          "type": "Bool"
+        }
+      ],
+      "engine": "PostgreSQL",
+      "name": "core_people",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "normalizer",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_table",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "block_first",
+          "type": "UInt64"
+        },
+        {
+          "name": "block_last",
+          "type": "UInt64"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "first_ts",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "record_kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "mapped_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "duplicate_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "skipped_count_by_rule",
+          "type": "Map(LowCardinality(String), UInt64)"
+        },
+        {
+          "name": "unmapped_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "malformed_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "oversized_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "flagged_count_by_flag",
+          "type": "Map(LowCardinality(String), UInt64)"
+        },
+        {
+          "name": "untested_version_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "extra_path_overflow_count",
+          "type": "UInt64"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_pipeline_range",
+      "sorting_key": "tenant_id, normalizer, normalizer_version, raw_table, block_first, stream, harness_version, record_kind"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "harness",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "account",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "window",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "window_minutes",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "used_basis_points",
+          "type": "Nullable(UInt32)"
+        },
+        {
+          "name": "resets_at",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "fetched_at",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "source",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "claude_code_extra_usage_used_cents",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "claude_code_extra_usage_is_enabled",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "claude_code_extra_usage_disabled_reason",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "claude_code_extra_usage_is_spend_limit_reached",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "claude_code_extra_usage_is_user_disabled",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "claude_code_extra_usage_monthly_limit_cents",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "claude_code_extra_usage_currency",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "codex_is_ordinary_usage_allowed",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "codex_has_credits",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "codex_plan_type",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_quota_sample",
+      "sorting_key": "tenant_id, harness, window, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "metric",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "unit",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "temporality",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "is_monotonic",
+          "type": "Bool"
+        },
+        {
+          "name": "series_start",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "value",
+          "type": "Float64"
+        },
+        {
+          "name": "metric_attributes",
+          "type": "Map(LowCardinality(String), String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_scry_metric",
+      "sorting_key": "tenant_id, metric, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "native_id",
+          "type": "String"
+        },
+        {
+          "name": "harness",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "entrypoint",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "cwd",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "git_branch",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "codex_git_commit",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "git_repository_url",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "parent_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "root_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "relation",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "spawned_by",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "agent_type",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session",
+      "sorting_key": "tenant_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "provider",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "auth_mode",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "claude_code_fast_mode_state",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "claude_code_fast_mode_disabled_reason",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session_billing",
+      "sorting_key": "tenant_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "harness",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "raw_table",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "block",
+          "type": "UInt64"
+        },
+        {
+          "name": "record_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "index_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session_block",
+      "sorting_key": "tenant_id, harness, session_id, raw_table, block"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "reason",
+          "type": "Nullable(String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session_end",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "title",
+          "type": "Nullable(String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session_event",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "linker_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "generation",
+          "type": "UInt64"
+        },
+        {
+          "name": "settled_at",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "is_deleted",
+          "type": "UInt8"
+        },
+        {
+          "name": "root_session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "parent_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "name": "harness_version",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "entrypoint",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "cwd",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "git_branch",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "codex_git_commit",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "git_repository_url",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "relation",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "spawned_by",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "is_background",
+          "type": "Bool"
+        },
+        {
+          "name": "start",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "end_status",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "end_reason",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "title",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "orchestrator",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "orchestrator_thread_title",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "orchestrator_worktree",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "orchestrator_branch",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "turn_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "harness_turn_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "tool_call_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "failed_tool_call_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "denied_tool_call_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "error_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "retryable_error_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "wait_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "wait_ms",
+          "type": "UInt64"
+        },
+        {
+          "name": "compaction_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "hook_run_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "cost_reported_nano_usd",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "account_emails",
+          "type": "Array(String)"
+        },
+        {
+          "name": "last_activity_at",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "comment": "The artifacts the session published or named, one per URL, each with its role: opened when the session made it, referenced when it only named it.",
+          "name": "artifacts",
+          "type": "Array(Tuple(kind String, url String, repository Nullable(String), number Nullable(UInt64), title Nullable(String), first_seen_at DateTime64(9, 'UTC'), last_seen_at DateTime64(9, 'UTC'), role String))"
+        },
+        {
+          "name": "llm_call_count",
+          "type": "UInt64"
+        },
+        {
+          "name": "models",
+          "type": "Array(String)"
+        },
+        {
+          "name": "accounts",
+          "type": "Array(String)"
+        },
+        {
+          "name": "installs",
+          "type": "Array(String)"
+        },
+        {
+          "name": "identities",
+          "type": "Array(Tuple(scry_person String, account String, user_email String, host String))"
+        },
+        {
+          "name": "context_peak_tokens",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "Uncached input tokens of the session's call lines.",
+          "name": "input_uncached",
+          "type": "UInt64"
+        },
+        {
+          "comment": "Cache-read tokens of the session's call lines.",
+          "name": "cache_read",
+          "type": "UInt64"
+        },
+        {
+          "comment": "Five-minute cache-write tokens of the session's call lines.",
+          "name": "cache_write_5m",
+          "type": "UInt64"
+        },
+        {
+          "comment": "One-hour cache-write tokens of the session's call lines.",
+          "name": "cache_write_1h",
+          "type": "UInt64"
+        },
+        {
+          "name": "cache_write_unspecified",
+          "type": "UInt64"
+        },
+        {
+          "comment": "Output tokens of the session's call lines.",
+          "name": "output",
+          "type": "UInt64"
+        },
+        {
+          "comment": "Estimated cost of the session's included calls, in nano-dollars, at the prices in force when it was stored.",
+          "name": "included_nano_usd",
+          "type": "UInt64"
+        },
+        {
+          "comment": "Estimated cost of the session's overflow calls, in nano-dollars, at the prices in force when it was stored.",
+          "name": "overflow_nano_usd",
+          "type": "UInt64"
+        },
+        {
+          "comment": "Estimated cost of the session's metered calls, in nano-dollars, at the prices in force when it was stored.",
+          "name": "metered_nano_usd",
+          "type": "UInt64"
+        },
+        {
+          "comment": "Estimated cost of the session's calls of unknown billing kind, in nano-dollars, at the prices in force when it was stored.",
+          "name": "unknown_nano_usd",
+          "type": "UInt64"
+        },
+        {
+          "comment": "The session's call lines with a bucket that holds tokens and has no price in force, which no cost counts.",
+          "name": "unpriced_line_count",
+          "type": "UInt64"
+        },
+        {
+          "comment": "The context window of the model of the call with the largest input, in tokens. Null when unknown.",
+          "name": "context_window_tokens",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "A hash of the prices, models, aliases and model rules the row was priced with: a row whose digest differs from the catalog's now is stored again.",
+          "name": "price_digest",
+          "type": "UInt64"
+        }
+      ],
+      "engine": "ReplacingMergeTree",
+      "name": "core_session_fact",
+      "sorting_key": "tenant_id, session_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "cwd",
+          "type": "String"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session_hook",
+      "sorting_key": "tenant_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "metric",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "temporality",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "is_monotonic",
+          "type": "Bool"
+        },
+        {
+          "name": "series_start",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "value",
+          "type": "Float64"
+        },
+        {
+          "name": "metric_attributes",
+          "type": "Map(LowCardinality(String), String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session_metric",
+      "sorting_key": "tenant_id, session_id, metric, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "orchestrator",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "entrypoint",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "thread_title",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "worktree",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "git_branch",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "requested_model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "relation",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "delegated_by",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "archived_at",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "deleted_at",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "t3code_provider_instance",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "t3code_runtime_mode",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "t3code_interaction_mode",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "t3code_created_by",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "t3code_creation_source",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "t3code_is_side_chat",
+          "type": "Bool"
+        },
+        {
+          "name": "t3code_pinned_at",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "t3code_settled_override",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "t3code_settled_at",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "t3code_snoozed_until",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session_orchestrator",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "linker_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "generation",
+          "type": "UInt64"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "parent_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "start",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "started_by",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "codex_ttft_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "reported_input_tokens",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "reported_output_tokens",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "requested_model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "served_model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "cost_reported_nano_usd",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "ttft_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "stop_reason",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "failed_attempt_count",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "name",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "tool_kind",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "category",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "server",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "permission_decision",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "decision_source",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "exit_code",
+          "type": "Nullable(Int64)"
+        },
+        {
+          "name": "result_size_bytes",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "spawned_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "codex_has_run",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "shell_stages",
+          "type": "Array(Tuple(program Nullable(String), subcommand Nullable(String)))"
+        },
+        {
+          "name": "wait_kind",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "event",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "command",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "trigger",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "tokens_before",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "tokens_after",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "is_tokens_after_estimated",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "skill_name",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "subagent_type",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "error_type",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "bash_command_class",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "permission_check_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "shell_parse_status",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "comment": "On a tool call, the tokens its result added to the prompt of the model call that read it first: its share, by result size, of that call's prompt growth, unrounded. Null with no size, no reader, a negative growth or a change of model.",
+          "name": "context_tokens",
+          "type": "Nullable(Float64)"
+        },
+        {
+          "comment": "On a tool call, the event_id of the first model call of its session's chain that started at or after its result ended. Null when none did.",
+          "name": "first_reader_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "comment": "On a model call in its session's chain, the tokens its prompt (input, cache-read and cache-write tokens) grew by since the chain's call before it, less that call's output tokens. Null outside the chain, on the chain's first call, and across a change of model.",
+          "name": "prompt_growth_tokens",
+          "type": "Nullable(Int64)"
+        },
+        {
+          "comment": "On a model call in its session's chain, whether its prompt is smaller than the chain's call before it, whatever their models. Null outside the chain: a compaction's own request, or a call only OTel saw.",
+          "name": "has_shrunk",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "comment": "On a model call, whether it is a compaction's own request, which its compaction row or a summary_of link names.",
+          "name": "is_compaction_request",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "comment": "On a tool call with context tokens, per billing kind of the model calls that read its result, what its tokens cost them in nano-dollars, unrounded, or null when one of those calls has no price in force.",
+          "name": "context_costs",
+          "type": "Array(Tuple(billing_kind String, nano_usd Nullable(Float64)))"
+        },
+        {
+          "comment": "A hash of the prices, models, aliases and model rules the batch was priced with: a session whose context costs carry another digest than the catalog's now is stored again.",
+          "name": "price_digest",
+          "type": "UInt64"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_session_step",
+      "sorting_key": "tenant_id, session_id, generation, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "day",
+          "type": "Date"
+        },
+        {
+          "name": "linker_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "generation",
+          "type": "UInt64"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "name",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "p95_ms",
+          "type": "Float64"
+        },
+        {
+          "name": "samples",
+          "type": "UInt64"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_slow_threshold",
+      "sorting_key": "tenant_id, day, generation, kind, harness, name"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "root_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "trace_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "span_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "native_id",
+          "type": "String"
+        },
+        {
+          "name": "name",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "category",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "server",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "codex_namespace",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "skill_name",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "requested_agent_type",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "arguments_size_bytes",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "arguments_digest",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_tool_call",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "tool_call_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "permission_decision",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "decision_source",
+          "type": "LowCardinality(String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_tool_call_decision",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "result_size_bytes",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "spawned_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "spawned_agent_type",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "exit_code",
+          "type": "Nullable(Int32)"
+        },
+        {
+          "name": "error_fingerprint",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_tool_call_end",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "duration_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "codex_has_run",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "name": "claude_code_error_type",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_tool_call_otel",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "parse_status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stages",
+          "type": "Array(Tuple(program LowCardinality(Nullable(String)), subcommand Nullable(String)))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_tool_call_shell",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "root_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "trace_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "span_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "native_id",
+          "type": "String"
+        },
+        {
+          "name": "started_by",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "codex_model_context_window",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_turn",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "claude_code_fast_mode_state",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "codex_ttft_ms",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_turn_end",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "root_session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "start_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "end_time",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "trace_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "span_id",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_wait",
+      "sorting_key": "tenant_id, session_id, ts"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "end_time",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "permission_decision",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "decision_source",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_wait_end",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "range_start",
+          "type": "Date"
+        },
+        {
+          "name": "range_last",
+          "type": "Date"
+        },
+        {
+          "name": "alias",
+          "type": "String"
+        },
+        {
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "name": "origin",
+          "type": "String"
+        }
+      ],
+      "engine": "Dictionary",
+      "name": "dict_model_aliases",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "name": "position",
+          "type": "UInt64"
+        },
+        {
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "name": "kind",
+          "type": "String"
+        },
+        {
+          "name": "pattern",
+          "type": "String"
+        }
+      ],
+      "engine": "Dictionary",
+      "name": "dict_model_rules",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "name": "range_start",
+          "type": "Date"
+        },
+        {
+          "name": "range_last",
+          "type": "Date"
+        },
+        {
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "name": "context_window_tokens",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "long_prompt_above_tokens",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "origin",
+          "type": "String"
+        }
+      ],
+      "engine": "Dictionary",
+      "name": "dict_models",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "name": "range_start",
+          "type": "Date"
+        },
+        {
+          "name": "range_last",
+          "type": "Date"
+        },
+        {
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "name": "bucket",
+          "type": "String"
+        },
+        {
+          "name": "service_tier",
+          "type": "String"
+        },
+        {
+          "name": "speed",
+          "type": "String"
+        },
+        {
+          "name": "region",
+          "type": "String"
+        },
+        {
+          "name": "prompt_tier",
+          "type": "String"
+        },
+        {
+          "name": "nano_usd_per_mtok",
+          "type": "UInt64"
+        },
+        {
+          "name": "origin",
+          "type": "String"
+        }
+      ],
+      "engine": "Dictionary",
+      "name": "dict_prices",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose error it is.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The error's `event_id`.",
+          "name": "error_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "When the request failed.",
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The session of the failed request.",
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "Its turn, or null when the harness doesn't record one.",
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "comment": "The model call the request was for, or null when none is known.",
+          "name": "llm_call_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "comment": "The harness that wrote the error, from its stream's owner, such as `codex`.",
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "comment": "The error's class as the harness or provider names it, such as `overloaded_error`, or null when unknown.",
+          "name": "class",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "comment": "The HTTP status of the failed response, or null when none.",
+          "name": "http_status",
+          "type": "Nullable(UInt16)"
+        },
+        {
+          "comment": "The model provider that refused the request, or null when unknown.",
+          "name": "provider",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "comment": "Whether the harness retries the request, or null when unknown.",
+          "name": "is_retryable",
+          "type": "Nullable(Bool)"
+        },
+        {
+          "comment": "Whether the request failed for good at a cost no surface reports.",
+          "name": "is_cost_unknown",
+          "type": "Bool"
+        }
+      ],
+      "comment": "One row per failed model request in the range.",
+      "engine": "View",
+      "name": "errors",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose link it is.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The linker that wrote the link, such as `codex.tier`.",
+          "name": "linker",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The session or turn the linker linked as one unit.",
+          "name": "unit",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "The edge kind, such as `tier_of`, or `batch` for the batch header row.",
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The `event_id` of the child row.",
+          "name": "child_event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "The `event_id` of the parent row, or null on a batch header row.",
+          "name": "parent_event_id",
+          "type": "Nullable(FixedString(16))"
+        }
+      ],
+      "comment": "One row per current link of a session or turn that has a model call in the range.",
+      "engine": "View",
+      "name": "links",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose call it is.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The call's `event_id`.",
+          "name": "llm_call_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "When the call's record places it: a transcript call's start, an OTel-reported call's end.",
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The call's session.",
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "The harness that wrote the call, such as `claude-code`.",
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "comment": "The served model, else the requested, or empty when unknown.",
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "comment": "When the session's previous call ended, from its whole history before the range's end, or null for a session's first call.",
+          "name": "previous_call_end",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "comment": "Seconds from the previous call's end to this call's start, else its `ts` when it records no start, or null for a session's first call.",
+          "name": "idle_seconds",
+          "type": "Nullable(Int64)"
+        },
+        {
+          "comment": "Whether the gap passed the previous call's prompt cache lifetime: an hour after a one-hour cache write, else five minutes.",
+          "name": "is_idle_past_cache_ttl",
+          "type": "Bool"
+        }
+      ],
+      "comment": "One row per model call in the range, with the idle gap since its session's previous call ended. The previous call comes from its session's whole history before the range's end, its stop line from its session at any time, and its OTel facets are read by the tenant and that end alone.",
+      "engine": "View",
+      "name": "llm_call_idle_gaps",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose call it is.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The call's `event_id`.",
+          "name": "llm_call_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "When the call's record places it: a transcript call's start, an OTel-reported call's end.",
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The call's session.",
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "The call's turn, or null when the harness records none.",
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "comment": "The host the call ran on.",
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "comment": "The served model, else the requested, or empty when unknown.",
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "comment": "The model the call asked for, or empty when unknown.",
+          "name": "requested_model",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The call's speed, such as `fast`: Codex's from its tier facet, Claude Code's served speed, else its attempt's requested one, or empty when unknown.",
+          "name": "speed",
+          "type": "String"
+        },
+        {
+          "comment": "The call's service tier, Codex's from its tier facet, or empty when unknown.",
+          "name": "service_tier",
+          "type": "String"
+        },
+        {
+          "comment": "Claude Code's inference region, or empty when unknown.",
+          "name": "region",
+          "type": "String"
+        },
+        {
+          "comment": "The account the call ran on, from its OTel record, or for a call on no login its harness install's id, or empty when unknown.",
+          "name": "account",
+          "type": "String"
+        },
+        {
+          "comment": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider), or empty when the account is unknown.",
+          "name": "account_kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "Who started the call's turn, `person` or `harness`, or empty when the harness doesn't record it.",
+          "name": "started_by",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "Whose usage it is, as the person's id: the person of the `scry.person` its OTel record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's, or empty when no identity names one.",
+          "name": "person_id",
+          "type": "String"
+        },
+        {
+          "comment": "When the call's turn started, else the call's `ts`.",
+          "name": "turn_start",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The call's uncached input tokens, or null when unknown.",
+          "name": "input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The call's cache read tokens, or null when unknown.",
+          "name": "cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The call's five-minute cache write tokens, or null when unknown.",
+          "name": "cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The call's one-hour cache write tokens, or null when unknown.",
+          "name": "cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "Cache write tokens whose lifetime the harness did not report, or null when unknown.",
+          "name": "cache_write_unspecified",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The call's output tokens: its row's, else its Claude Code end fact's, or null when unknown.",
+          "name": "output",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "How long the request took, in milliseconds: Claude Code's and Grok Build's from OTel request records, Codex's from its `codex.sampling` span, which holds its HTTP retries and the whole stream, or null when unknown or when the span ends before it starts.",
+          "name": "duration_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "Milliseconds to the first token: Claude Code's from its OTel `api_request`, Codex's from its `response.completed` facet, or null when unknown.",
+          "name": "ttft_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The HTTP attempts the call took: 1 plus the failed attempts retried before it, for a call that names its own attempt (Claude Code), else null, as Codex retries inside its sampling span and records none.",
+          "name": "attempts",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "comment": "One row per model call in the range, with who and what it is attributed to, and how long it took. It reads its sessions' newest batch headers at any time.",
+      "engine": "View",
+      "name": "llm_calls",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose call it is.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The call's `event_id`.",
+          "name": "llm_call_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "When the call's record places it: a transcript call's start, an OTel-reported call's end.",
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The call's session.",
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "The call's turn, or null when the harness records none.",
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "comment": "The host the call ran on.",
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "comment": "The call's served model, else its requested, the same on each of its lines, or empty when unknown.",
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "comment": "The model the call asked for, or empty when unknown.",
+          "name": "requested_model",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The call's speed, such as `fast`: Codex's from its tier facet, Claude Code's served speed, else its attempt's requested one, or empty when unknown.",
+          "name": "speed",
+          "type": "String"
+        },
+        {
+          "comment": "The call's service tier, Codex's from its tier facet, or empty when unknown.",
+          "name": "service_tier",
+          "type": "String"
+        },
+        {
+          "comment": "Claude Code's inference region, or empty when unknown.",
+          "name": "region",
+          "type": "String"
+        },
+        {
+          "comment": "The account the call ran on, from its OTel record, or for a call on no login its harness install's id, or empty when unknown.",
+          "name": "account",
+          "type": "String"
+        },
+        {
+          "comment": "What `account` is: `login` for an account a harness login names, `install` for a harness install's id when the call ran on no login (an API key or a cloud provider), or empty when the account is unknown.",
+          "name": "account_kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "Who started the call's turn, `person` or `harness`, or empty when the harness doesn't record it.",
+          "name": "started_by",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "Whose usage it is, as `llm_calls` names it, or empty when no identity names one.",
+          "name": "person_id",
+          "type": "String"
+        },
+        {
+          "comment": "When the call's turn started, else the call's `ts`.",
+          "name": "turn_start",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "How the call bills: `included`, `overflow`, `metered` or `unknown`.",
+          "name": "billing_kind",
+          "type": "String"
+        },
+        {
+          "comment": "How many lines the call has. Each repeats the call's facts, so count calls with `uniqExact(llm_call_id)`.",
+          "name": "line_count",
+          "type": "UInt64"
+        },
+        {
+          "comment": "The call's own input-side tokens: uncached input, cache read and cache write.",
+          "name": "call_prompt_tokens",
+          "type": "UInt64"
+        },
+        {
+          "comment": "The line's position among its call's Claude Code iterations, from 0, or null for a call's own usage.",
+          "name": "iteration",
+          "type": "Nullable(UInt32)"
+        },
+        {
+          "comment": "The line's model: its iteration's, else the call's, or empty when unknown.",
+          "name": "line_model",
+          "type": "String"
+        },
+        {
+          "comment": "The model whose prices apply: the model's alias (`model_aliases`) first, then the model itself when prices hold its own rows, else the catalog model of its first matching rule, else the model itself.",
+          "name": "priced_model",
+          "type": "String"
+        },
+        {
+          "comment": "Whether the priced model isn't the line's model.",
+          "name": "is_aliased",
+          "type": "Bool"
+        },
+        {
+          "comment": "The line's uncached input tokens, or null when unknown.",
+          "name": "input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The line's cache read tokens, or null when unknown.",
+          "name": "cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The line's five-minute cache write tokens, or null when unknown.",
+          "name": "cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The line's one-hour cache write tokens, or null when unknown.",
+          "name": "cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "Cache write tokens whose lifetime the harness did not report. A nonzero count leaves the line unpriced.",
+          "name": "cache_write_unspecified",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The line's output tokens, or null when unknown.",
+          "name": "output",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The line's input-side tokens.",
+          "name": "prompt_tokens",
+          "type": "UInt64"
+        },
+        {
+          "comment": "`long` when the prompt passes its priced model's long-prompt size, else `base`.",
+          "name": "prompt_tier",
+          "type": "String"
+        },
+        {
+          "comment": "The priced model's context window, or null when unknown.",
+          "name": "context_window_tokens",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The line's tokens at the prices in force, in billionths of a dollar, or null when every count is missing or a bucket with tokens has no price.",
+          "name": "cost_estimated_nano_usd",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The price in force for the line's priced model's uncached input, in billionths of a dollar per million tokens, or null when none is.",
+          "name": "price_input_uncached_nano_usd_per_mtok",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The price in force for the line's priced model's cache reads, in billionths of a dollar per million tokens, or null when none is.",
+          "name": "price_cache_read_nano_usd_per_mtok",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The price in force for the line's priced model's five-minute cache writes, in billionths of a dollar per million tokens, or null when none is.",
+          "name": "price_cache_write_5m_nano_usd_per_mtok",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The price in force for the line's priced model's one-hour cache writes, in billionths of a dollar per million tokens, or null when none is.",
+          "name": "price_cache_write_1h_nano_usd_per_mtok",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The price in force for the line's priced model's output, in billionths of a dollar per million tokens, or null when none is.",
+          "name": "price_output_nano_usd_per_mtok",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "comment": "One row per priced line of a model call in the range: the call's own usage, or each Claude Code usage.iterations entry at its own model, priced at the prices in force on its day. It reads its sessions' newest batch headers at any time.",
+      "engine": "View",
+      "name": "llm_usage_lines",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose calls they are.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The UTC day the threshold holds for: a timed model call of the model that day is slow above it.",
+          "name": "day",
+          "type": "Date"
+        },
+        {
+          "comment": "The model, as `llm_calls` names a call's: the served model, else the requested, or empty when unknown.",
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "comment": "The p95 of the model's timed calls' durations over the 7 UTC days before the day, in milliseconds, interpolated between the nearest calls.",
+          "name": "p95_ms",
+          "type": "Float64"
+        },
+        {
+          "comment": "The timed calls behind the p95, at least 20.",
+          "name": "samples",
+          "type": "UInt64"
+        }
+      ],
+      "comment": "One row per model and UTC day the range touches whose 7 prior UTC days hold at least 20 timed calls: their p95 duration, as the core.slow_thresholds consumer last stored it.",
+      "engine": "View",
+      "name": "model_slow_thresholds",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose monitor ran.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The run's id.",
+          "name": "run_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The monitor that ran. A built-in monitor has one id in every tenant.",
+          "name": "monitor_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "When the run was due, which keys it with the tenant and the monitor.",
+          "name": "scheduled_at",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "When the run finished.",
+          "name": "ran_at",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The start of the range the run read, included.",
+          "name": "range_start",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The end of the range the run read, excluded.",
+          "name": "range_end",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "How the run went: `ok`, `query_failed`, `rows_unfit` or `write_failed`.",
+          "name": "status",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The groups the query returned, or a match monitor's rows by key.",
+          "name": "groups_returned",
+          "type": "UInt32"
+        },
+        {
+          "comment": "The groups that crossed, with their values, as a JSON list of `{group, severity, value}`.",
+          "name": "crossing",
+          "type": "String"
+        },
+        {
+          "comment": "The monitor's firing alerts after the run.",
+          "name": "alert_ids",
+          "type": "Array(UUID)"
+        },
+        {
+          "comment": "How long ClickHouse reported the run's query took, or null when it reported nothing.",
+          "name": "elapsed_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The rows ClickHouse reported the run's query read, or null when it reported nothing.",
+          "name": "rows_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "The bytes ClickHouse reported the run's query read, or null when it reported nothing.",
+          "name": "bytes_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "ClickHouse's message on `query_failed`, why the rows didn't fit on `rows_unfit`, and empty otherwise.",
+          "name": "error",
+          "type": "String"
+        }
+      ],
+      "comment": "One row per run of a monitor due in the range: when it ran, the range it read, how it went, the groups that crossed, its firing alerts after it, and what ClickHouse read for it. Runs are kept 7 days.",
+      "engine": "View",
+      "name": "monitor_runs",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose cost it is.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The `event_id` of the record that reported it: a Claude Code OTel call or a Codex turn cost.",
+          "name": "report_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "When the cost was reported.",
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The harness that reported it, such as `codex`.",
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "comment": "Claude Code's call's served model, else its requested, or empty for Codex and when unknown.",
+          "name": "model",
+          "type": "String"
+        },
+        {
+          "comment": "The cost as the harness reported it, in billionths of a dollar.",
+          "name": "cost_reported_nano_usd",
+          "type": "UInt64"
+        }
+      ],
+      "comment": "One row per cost a harness reported in the range: Claude Code's per call, Codex's per turn. A Claude Code cost's call model is looked up by its event id at any time.",
+      "engine": "View",
+      "name": "reported_costs",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose call it is.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The tool call's `event_id`.",
+          "name": "tool_call_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "When the call started.",
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The call's session.",
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "The call's turn, or null when the harness records none.",
+          "name": "turn_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "comment": "The harness that wrote the call, such as `claude-code`.",
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "comment": "The tool's name as its harness spells it, such as `Bash`.",
+          "name": "tool",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "What runs the tool: `builtin`, `mcp`, `skill` or `subagent`.",
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "What the tool does, such as `shell`, or empty when its harness doesn't say.",
+          "name": "category",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The first 8 bytes of the arguments' SHA-256, in hex, or null with no arguments.",
+          "name": "arguments_digest",
+          "type": "Nullable(String)"
+        },
+        {
+          "comment": "When the call ended, from its end record at any time, else its own row, or null.",
+          "name": "end_time",
+          "type": "Nullable(DateTime64(9, 'UTC'))"
+        },
+        {
+          "comment": "How it ended, such as `ok` or `error`: its Codex item's status, else its cell's, else its end's, else its row's.",
+          "name": "status",
+          "type": "String"
+        }
+      ],
+      "comment": "One row per tool call that started in the range, with its arguments' digest, its end and how it ended.",
+      "engine": "View",
+      "name": "tool_calls",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose tool calls they are.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The UTC day the threshold holds for: a timed call of the tool that day is slow above it.",
+          "name": "day",
+          "type": "Date"
+        },
+        {
+          "comment": "The harness that wrote the calls, from their stream's owner, such as `claude-code`: one tool name in two harnesses is two tools.",
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "comment": "The tool's name as its harness spells it, such as `Bash`.",
+          "name": "tool",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "The p95 of the tool's timed calls' durations over the 7 UTC days before the day, in milliseconds, interpolated between the nearest calls, a Claude Code call's wait for a permission decision included.",
+          "name": "p95_ms",
+          "type": "Float64"
+        },
+        {
+          "comment": "The timed calls behind the p95, at least 20.",
+          "name": "samples",
+          "type": "UInt64"
+        }
+      ],
+      "comment": "One row per harness, tool and UTC day the range touches whose 7 prior UTC days hold at least 20 timed calls: their p95 duration, as the core.slow_thresholds consumer last stored it.",
+      "engine": "View",
+      "name": "tool_slow_thresholds",
+      "sorting_key": ""
+    },
+    {
+      "columns": [
+        {
+          "comment": "The tenant whose turn it is.",
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "comment": "The turn's `event_id`.",
+          "name": "turn_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "When the turn started.",
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "comment": "The turn's session.",
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "comment": "The harness that wrote the turn, from its stream's owner, such as `codex`.",
+          "name": "harness",
+          "type": "String"
+        },
+        {
+          "comment": "Who started the turn, `person` or `harness`, or empty when the harness doesn't record it.",
+          "name": "started_by",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "comment": "Whose turn it is, as the person's id: the person its host maps to, or empty when no mapping names one.",
+          "name": "person_id",
+          "type": "String"
+        },
+        {
+          "comment": "Milliseconds from the turn's start to its latest end report, or null while it has none or when that end precedes the start.",
+          "name": "duration_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "Milliseconds from the turn's start to the model's first token, as Codex reports it at the turn's end; null for Claude Code, which reports none per turn.",
+          "name": "ttft_ms",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "comment": "Claude Code's interaction span of the turn, from the prompt to the end of its `Stop` hooks, in milliseconds; null for Codex and when no span arrived.",
+          "name": "interaction_ms",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "comment": "One row per turn that started in the range, with its duration, Codex's time to first token and Claude Code's interaction span.",
+      "engine": "View",
+      "name": "turn_latencies",
+      "sorting_key": ""
+    }
+  ]
+}

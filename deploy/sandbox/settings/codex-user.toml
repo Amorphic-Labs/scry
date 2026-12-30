@@ -1,0 +1,14 @@
+# The person's own Codex settings, which the plan must leave as they are.
+model = "gpt-test"
+approval_policy = "on-request"
+
+[analytics]
+enabled = true
+
+[profiles.review]
+model = "gpt-test-mini"
+
+[[hooks.PreToolUse]]
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "echo checked >> /tmp/user-hook.log"

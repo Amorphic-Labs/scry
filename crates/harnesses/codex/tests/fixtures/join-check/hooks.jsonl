@@ -1,0 +1,15 @@
+{"id": "h01", "thread_id": "thread-1", "turn_id": "turn-1-1", "time": "2000-01-01 00:00:02.267255", "input": 18059, "cached_input": 11520, "cache_write": 0, "output": 83, "reasoning": 0, "truth": "resp-1-1-1"}
+{"id": "h02", "thread_id": "thread-1", "turn_id": "turn-1-1", "time": "2000-01-01 00:00:03.762153", "input": 18171, "cached_input": 17920, "cache_write": 0, "output": 54, "reasoning": 0, "truth": "resp-1-1-2"}
+{"id": "h03", "thread_id": "thread-1", "turn_id": "turn-1-1", "time": "2000-01-01 00:00:04.695738", "input": 18254, "cached_input": 18048, "cache_write": 0, "output": 8, "reasoning": 0, "truth": "resp-1-1-3"}
+{"id": "h04", "thread_id": "thread-1", "turn_id": "turn-1-2", "time": "2000-01-01 00:00:07.207644", "input": 23585, "cached_input": 18048, "cache_write": 0, "output": 69, "reasoning": 0, "truth": "resp-1-2-1"}
+{"id": "h05", "thread_id": "thread-1", "turn_id": "turn-1-2", "time": "2000-01-01 00:00:08.319685", "input": 23679, "cached_input": 23424, "cache_write": 0, "output": 45, "reasoning": 0, "truth": "resp-1-2-2"}
+{"id": "h06", "thread_id": "thread-1", "turn_id": "turn-1-2", "time": "2000-01-01 00:00:09.553702", "input": 23749, "cached_input": 23552, "cache_write": 0, "output": 8, "reasoning": 0, "truth": "resp-1-2-3"}
+{"id": "h07", "thread_id": "thread-2", "turn_id": "turn-2-1", "time": "2000-01-01 00:00:12.550881", "input": 18503, "cached_input": 11520, "cache_write": 0, "output": 69, "reasoning": 0, "truth": "resp-2-1-1"}
+{"id": "h08", "thread_id": "thread-2", "turn_id": "turn-2-1", "time": "2000-01-01 00:00:13.871899", "input": 18597, "cached_input": 18304, "cache_write": 0, "output": 69, "reasoning": 0, "truth": "resp-2-1-2"}
+{"id": "h09", "thread_id": "thread-2", "turn_id": "turn-2-1", "time": "2000-01-01 00:00:14.847182", "input": 18691, "cached_input": 18432, "cache_write": 0, "output": 8, "reasoning": 0, "truth": "resp-2-1-3"}
+{"id": "h10", "thread_id": "thread-2", "turn_id": "turn-2-2", "time": "2000-01-01 00:00:16.610007", "input": 18767, "cached_input": 18560, "cache_write": 0, "output": 94, "reasoning": 0, "truth": "resp-2-2-1"}
+{"id": "h11", "thread_id": "thread-2", "turn_id": "turn-2-2", "time": "2000-01-01 00:00:18.040486", "input": 18886, "cached_input": 11520, "cache_write": 0, "output": 69, "reasoning": 0, "truth": "resp-2-2-2"}
+{"id": "h12", "thread_id": "thread-2", "turn_id": "turn-2-2", "time": "2000-01-01 00:00:18.987419", "input": 18980, "cached_input": 18688, "cache_write": 0, "output": 8, "reasoning": 0, "truth": "resp-2-2-3"}
+{"id": "h13", "thread_id": "thread-3", "turn_id": "turn-3-1", "time": "2000-01-01 00:01:36.991621", "input": 17967, "cached_input": 11520, "cache_write": 0, "output": 77, "reasoning": 0, "truth": "resp-3-1-1"}
+{"id": "h14", "thread_id": "thread-3", "turn_id": "turn-3-1", "time": "2000-01-01 00:01:38.630610", "input": 18069, "cached_input": 17792, "cache_write": 0, "output": 54, "reasoning": 0, "truth": "resp-3-1-2"}
+{"id": "h15", "thread_id": "thread-3", "turn_id": "turn-3-1", "time": "2000-01-01 00:01:39.783023", "input": 18148, "cached_input": 17920, "cache_write": 0, "output": 16, "reasoning": 0, "truth": "resp-3-1-3"}

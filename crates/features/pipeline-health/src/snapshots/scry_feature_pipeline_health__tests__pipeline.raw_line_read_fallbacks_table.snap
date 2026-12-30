@@ -1,0 +1,38 @@
+---
+source: crates/features/pipeline-health/src/lib.rs
+expression: def.compile(&query)
+---
+Ok(
+    CompiledMetric {
+        query: CompiledQuery {
+            sql: "SELECT fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AS start, `metric.dimensions` AS dimensions, `metric.samples` AS samples, tuple(`value.reads`) AS `values` FROM (SELECT tuple(`reason`) AS `metric.dimensions`, uniqExact(sample) AS `metric.samples`, (toFloat64(count())) AS `value.reads` FROM (SELECT message.message_tenant AS tenant_id, message.message_ts AS ts, message.event_id AS sample, toNullable(multiIf(link.kind = 'raw_lines_not_contiguous', 'not_contiguous', link.kind = 'raw_line_record_mismatch', 'record_mismatch', 'length_unknown')) AS reason FROM (SELECT kind, child_event_id, parent_event_id FROM core_link WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND unit IN (SELECT DISTINCT assumeNotNull(turn_id) FROM core_message WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND turn_id IS NOT NULL) AND (linker, unit, linker_version, generation, _block_number) IN (SELECT linker, unit, newest.1, newest.2, newest.3 FROM (SELECT linker, unit, max((linker_version, generation, _block_number)) AS newest FROM core_link WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND unit IN (SELECT DISTINCT assumeNotNull(turn_id) FROM core_message WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') AND turn_id IS NOT NULL) AND kind = 'batch' GROUP BY linker, unit))) AS link INNER JOIN (SELECT event_id, any(tenant_id) AS message_tenant, min(ts) AS message_ts FROM core_message WHERE tenant_id = toUUID(getSetting('SQL_scry_tenant')) AND ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY event_id) AS message ON message.event_id = link.child_event_id WHERE link.kind IN ('raw_lines_not_contiguous', 'raw_lines_length_unknown', 'raw_line_record_mismatch')) WHERE ts >= fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_from')), 'UTC') AND ts < fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC') GROUP BY `metric.dimensions` ORDER BY `value.reads` DESC, `metric.dimensions` LIMIT {series_max:UInt32} + 1 OFFSET {page_offset:UInt64})",
+            params: [
+                Param {
+                    name: "page_offset",
+                    value: UInt64(
+                        0,
+                    ),
+                },
+                Param {
+                    name: "series_max",
+                    value: UInt32(
+                        100,
+                    ),
+                },
+            ],
+            range: Some(
+                TimeRange {
+                    start: 2026-01-01T00:00:00Z,
+                    end: 2026-01-02T00:00:00Z,
+                },
+            ),
+        },
+        page: Page {
+            offset: 0,
+            size: PageSize(
+                100,
+            ),
+        },
+        series_max: 100,
+    },
+)

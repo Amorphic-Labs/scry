@@ -1,0 +1,4 @@
+* text=auto eol=lf
+Cargo.lock linguist-generated
+pnpm-lock.yaml linguist-generated
+deploy/data-health/declared-fields.tsv linguist-generated

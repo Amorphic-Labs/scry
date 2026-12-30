@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# A stand-in for curl in test.sh. A URL under $STUB_API answers from $STUB_FIXTURES: a file named
+# for the read (metrics-<id>, sessions-<origin>[-<page token>], session-<id>, timeline-<id>,
+# messages-<id>, usage or harnesses) whose first line is the status and time in seconds and whose
+# rest is the body. With no file, a metric reads an empty series, the sessions list no sessions,
+# the harness list no harness, and any other read answers 503. Every other URL goes to
+# $REAL_CURL, as a ClickHouse read. A call with no --max-time, or a ClickHouse read with no
+# max_execution_time, fails, since one hung read would stall the run. A read also fails when its
+# path doesn't declare one of its form parameters in web/packages/api/openapi.json: the sessions
+# list and the metrics refuse one, and the other reads would ignore it and read their defaults.
+# With $STUB_READS set, each read appends a line to it: its timeout, its path and query, and its
+# form parameters but a ClickHouse query's text.
+set -euo pipefail
+
+target="" output="" format="" origin="" token="" max_time="" fails_on_error=""
+params=()
+args=("$@")
+for (( i = 0; i < ${#args[@]}; i++ )); do
+    case "${args[i]}" in
+        http://* | https://*) target="${args[i]}" ;;
+        -o) output="${args[++i]}" ;;
+        -w) format="${args[++i]}" ;;
+        --fail-with-body) fails_on_error=1 ;;
+        --max-time) max_time="${args[++i]}" ;;
+        --data-urlencode)
+            case "${args[++i]}" in
+                query=*) ;;
+                origin=*) origin="${args[i]#origin=}" ;;&
+                page_token=*) token="-${args[i]#page_token=}" ;;&
+                *) params+=("${args[i]}") ;;
+            esac ;;
+    esac
+done
+[ -n "$max_time" ] || { echo "stand-in curl: no --max-time on $*" >&2; exit 2; }
+if [ -n "${STUB_READS-}" ]; then
+    read_path="${target#*://}"; form="$(IFS='&'; echo "${params[*]}")"
+    printf -- '--max-time %s /%s%s\n' "$max_time" "${read_path#*/}" "${form:+ $form}" >> "$STUB_READS"
+fi
+if [[ "$target" != "$STUB_API"/* ]]; then
+    [[ "$target" == *max_execution_time=* ]] || { echo "stand-in curl: no max_execution_time on $*" >&2; exit 2; }
+    exec "$REAL_CURL" "$@"
+fi
+
+path="${target#"$STUB_API"}"; path="${path%%\?*}"
+undeclared="$(jq -r --arg path "$path" '[.paths | to_entries[] | select(.key as $template | $path | test("^" + ($template | gsub("{[^}]+}"; "[^/]+")) + "$"))
+    | .value.get.parameters[]?.name] as $declared | $ARGS.positional - $declared | join(" ")' "$(dirname "$0")/../../../../web/packages/api/openapi.json" --args "${params[@]%%=*}")"
+[ -z "$undeclared" ] || { echo "stand-in curl: $path declares no parameter $undeclared" >&2; exit 2; }
+case "$path" in
+    /api/v0/metrics/*) read_name="metrics-${path##*/}"; default='{"series":[]}' ;;
+    /api/v0/sessions) read_name="sessions-$origin$token"; default='{"items":[]}' ;;
+    /api/v0/sessions/*/timeline) read_name="timeline-$(basename "${path%/timeline}")"; default="" ;;
+    /api/v0/sessions/*/messages) read_name="messages-$(basename "${path%/messages}")"; default="" ;;
+    /api/v0/sessions/*) read_name="session-${path##*/}"; default="" ;;
+    /api/v0/usage/figures) read_name=usage; default="" ;;
+    /api/v0/harnesses) read_name=harnesses; default='{"harnesses":[]}' ;;
+    *) echo "stand-in curl: no read for $path" >&2; exit 2 ;;
+esac
+if [ -e "$STUB_FIXTURES/$read_name" ]; then
+    read -r code seconds < "$STUB_FIXTURES/$read_name"
+    body="$(tail -n +2 "$STUB_FIXTURES/$read_name")"
+elif [ -n "$default" ]; then
+    code=200 seconds=0.010 body="$default"
+else
+    code=503 seconds=0.010 body="{}"
+fi
+
+if [ -n "$output" ]; then printf '%s\n' "$body" > "$output"; else printf '%s\n' "$body"; fi
+format="${format//'%{http_code}'/$code}"
+printf '%b' "${format//'%{time_total}'/$seconds}"
+[ -z "$fails_on_error" ] || [ "$code" -lt 400 ] || exit 22

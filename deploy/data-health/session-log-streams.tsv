@@ -1,0 +1,7 @@
+# Each harness's session log stream, which a session's facts derive from, so session metrics grade
+# on it, and whose logs written since the window's start say the harness was used (run.sh). Harness, stream.
+# A harness not listed grades on its own name, and counts as used always.
+claude-code	claude-code.transcript
+codex	codex.rollout
+antigravity	antigravity.transcript
+grok-build	grok-build.updates

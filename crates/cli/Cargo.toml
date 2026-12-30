@@ -1,0 +1,59 @@
+[package]
+name = "scry-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+backon.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+clap.workspace = true
+listenfd.workspace = true
+rustix = { workspace = true, features = ["system"] }
+scry-agent.workspace = true
+scry-connector-scry.workspace = true
+scry-connector-t3code.workspace = true
+scry-harness-antigravity.workspace = true
+scry-harness-claude-code.workspace = true
+scry-harness-codex.workspace = true
+scry-harness-grok-build.workspace = true
+scry-harness-synthetic.workspace = true
+scry-pipeline.workspace = true
+scry-platform.workspace = true
+scry-sanitizer.workspace = true
+scry-schema.workspace = true
+scry-server.workspace = true
+scry-store.workspace = true
+sd-notify = { workspace = true, features = ["fdstore"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tikv-jemallocator.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+insta.workspace = true
+opentelemetry-proto.workspace = true
+proptest.workspace = true
+rusqlite.workspace = true
+scry-harness-claude-code = { workspace = true, features = ["test-util"] }
+scry-feature-pipeline-health.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tonic.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "scry"
+path = "src/main.rs"

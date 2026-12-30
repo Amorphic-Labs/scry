@@ -1,0 +1,14 @@
+# The Codex tools, none of them MCP tools, whose rollout can record no outcome: M5 and P1 leave such a call out of
+# their denominators while its outcome is unknown, and never an MCP tool of the same name. One tool name
+# per line.
+wait
+sleep
+web.search
+view_image
+request_user_input_async
+spawn_agent
+send_message
+followup_task
+wait_agent
+list_agents
+interrupt_agent

@@ -1,0 +1,4 @@
+# The accepted metrics rows.tsv grades with: the real list's page/codex one, which leaves its
+# cell green, and one of a cell rows.tsv reads nothing else of, which reads accepted.
+page	P1 call billing unknown without a rollout	codex	OTel-only conversations have no rate-limit snapshot to bill by, and the share left unknown with the Codex quota poll on is not measured yet
+page	P1 call billing unknown without a rollout	accepted only	an accepted limit, alone in its cell

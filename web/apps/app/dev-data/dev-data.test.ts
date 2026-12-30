@@ -1,0 +1,403 @@
+// @vitest-environment node
+import {
+  AlertList,
+  CallRequestPage,
+  ChangeMarkerList,
+  CostliestSessions,
+  ErrorGroupList,
+  ExtraUsage,
+  HarnessList,
+  HistoryImport,
+  Health,
+  Inbox,
+  InboxMuteList,
+  LinkHealth,
+  MessagePage,
+  MetricList,
+  MetricResponse,
+  ModelAliasPage,
+  MonitorActivityList,
+  MonitorBacktest,
+  MonitorChangeList,
+  MonitorList,
+  MonitorMatchHistory,
+  MonitorRunList,
+  PeopleList,
+  Person,
+  PipelineLag,
+  PricePage,
+  Problem,
+  Purge,
+  PurgePage,
+  QueryResult,
+  ReplayPage,
+  RouteHint,
+  SearchPage,
+  SessionDetail,
+  SessionPage,
+  SessionTurnCosts,
+  SharedAccounts,
+  SqlSchema,
+  TimelinePage,
+  ToolContent,
+  UsageFigures,
+  WorkCosts,
+} from "@scry/api/model";
+import type { CostByBillingKindOutput } from "@scry/api/model";
+import { describe, expect, it } from "vite-plus/test";
+import type { ZodType } from "zod";
+import { answer, initialEdits } from "./api.ts";
+import { DATASETS } from "./datasets.ts";
+import type { MockDataset } from "./datasets.ts";
+import { METRIC_LIST } from "./metrics.ts";
+import { buildWorld } from "./world.ts";
+import type { World } from "./world.ts";
+
+const NOW_MS = Date.parse("2026-11-12T09:30:00Z");
+const DAY_MS = 86_400_000;
+
+const MOCK_DATASETS = DATASETS.flatMap(({ name }) => (name === "live" ? [] : [name]));
+
+const worlds = new Map<MockDataset, World>(
+  MOCK_DATASETS.map((dataset) => [dataset, buildWorld(dataset, NOW_MS)]),
+);
+
+function worldOf(dataset: MockDataset): World {
+  const world = worlds.get(dataset);
+  if (world === undefined) throw new Error(`no world for ${dataset}`);
+  return world;
+}
+
+function read(world: World, path: string, init: { method?: string; body?: unknown } = {}) {
+  const url = new URL(path, "http://dev.invalid");
+  return answer(world, initialEdits(world), init.method ?? "GET", url, init.body ?? null);
+}
+
+/** Every read the app makes, with the schema its generated client parses the answer with. */
+function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
+  const week = `from=${new Date(NOW_MS - 7 * DAY_MS).toISOString()}&to=${new Date(NOW_MS).toISOString()}`;
+  const roots = [...world.sessions.values()].filter(
+    (record) => record.summary.parent_session_id === null,
+  );
+  const root = roots.find((record) => record.childIds.length > 0) ?? roots.at(-1);
+  if (root === undefined) throw new Error(`${world.dataset} has no sessions`);
+  const sessionPath = `/api/v0/sessions/${root.summary.id}`;
+  const timeline = read(world, `${sessionPath}/timeline?limit=1000`);
+  const toolCallId = TimelinePage.parse(timeline.body).items.find(
+    (step) => step.detail.kind === "tool_call",
+  )?.id;
+  const llmCallId = TimelinePage.parse(timeline.body).items.find(
+    (step) => step.detail.kind === "llm_call",
+  )?.id;
+  const monitor = world.monitors[0];
+  const builtinMatch = world.monitors.find(
+    (candidate) => candidate.origin.kind === "builtin" && candidate.condition.kind === "match",
+  );
+  const person = world.people[0];
+  const purges = PurgePage.parse(read(world, "/api/v0/purges").body).items;
+  const metricReads = METRIC_LIST.metrics.flatMap((metric) => {
+    const grouped = metric.dimensions
+      .slice(0, 2)
+      .map((dimension) => `group_by=${dimension.name}`)
+      .join("&");
+    return [
+      [`/api/v0/metrics/${metric.id}?${week}`, MetricResponse] as const,
+      [
+        `/api/v0/metrics/${metric.id}?${week}&bucket=4h&time_zone=America/Los_Angeles&${grouped}`,
+        MetricResponse,
+      ] as const,
+    ];
+  });
+  return [
+    ["/api/v0/health", Health],
+    ["/api/v0/metrics", MetricList],
+    ...metricReads,
+    ["/api/v0/schema", SqlSchema],
+    [
+      `/api/v0/sessions?${week}&sort=started&direction=desc&running_first=true&origin=all`,
+      SessionPage,
+    ],
+    [`/api/v0/sessions?${week}&sort=cost&direction=desc&origin=person&limit=10`, SessionPage],
+    [sessionPath, SessionDetail],
+    [`${sessionPath}/timeline?limit=1000`, TimelinePage],
+    [`${sessionPath}/messages?limit=1000`, MessagePage],
+    [`${sessionPath}/turn-costs`, SessionTurnCosts],
+    ...(toolCallId === undefined
+      ? []
+      : [[`${sessionPath}/tools/${toolCallId}/content`, ToolContent] as const]),
+    ...(llmCallId === undefined
+      ? []
+      : [
+          [`${sessionPath}/llm-calls/${llmCallId}/request?limit=1`, CallRequestPage] as const,
+          [
+            `${sessionPath}/llm-calls/${llmCallId}/request?start=1&limit=1`,
+            CallRequestPage,
+          ] as const,
+        ]),
+    [`/api/v0/search?q=fix&${week}`, SearchPage],
+    [
+      `/api/v0/usage/figures?${week}&bucket=4h&time_zone=UTC&compared_from=2026-10-29T09:30:00Z&compared_to=2026-11-05T09:30:00Z`,
+      UsageFigures,
+    ],
+    [`/api/v0/usage/sessions?${week}&limit=5&rank_by=spent&tree=true`, CostliestSessions],
+    [`/api/v0/tools/error-groups?${week}&actionable=true`, ErrorGroupList],
+    [`/api/v0/changes?${week}`, ChangeMarkerList],
+    ["/api/v0/alerts", AlertList],
+    [`/api/v0/attention/inbox?${week}`, Inbox],
+    ["/api/v0/attention/mutes", InboxMuteList],
+    ["/api/v0/monitors", MonitorList],
+    ["/api/v0/monitors/activity", MonitorActivityList],
+    ...(monitor === undefined
+      ? []
+      : [
+          [`/api/v0/monitors/${monitor.id}/runs?limit=1000`, MonitorRunList] as const,
+          [`/api/v0/monitors/${monitor.id}/changes`, MonitorChangeList] as const,
+          [`/api/v0/monitors/${monitor.id}/matches?limit=20`, MonitorMatchHistory] as const,
+        ]),
+    ...(builtinMatch === undefined
+      ? []
+      : [[`/api/v0/monitors/${builtinMatch.id}/matches?limit=20`, MonitorMatchHistory] as const]),
+    ["/api/v0/people", PeopleList],
+    ...(person === undefined ? [] : [[`/api/v0/people/${person.id}`, Person] as const]),
+    ["/api/v0/harnesses", HarnessList],
+    ["/api/v0/pipeline/lag", PipelineLag],
+    ["/api/v0/pipeline/links", LinkHealth],
+    ["/api/v0/pipeline/history-import", HistoryImport],
+    ["/api/v0/pipeline/replays?limit=20", ReplayPage],
+    ["/api/v0/purges", PurgePage],
+    ...purges.map((purge) => [`/api/v0/purges/${purge.id}`, Purge] as const),
+    ["/api/v0/prices", PricePage],
+    ["/api/v0/model-aliases", ModelAliasPage],
+    ["/api/v0/shared-accounts", SharedAccounts],
+    ["/api/v0/quota/extra-usage", ExtraUsage],
+    ["/api/v0/quota/route-hint", RouteHint],
+    ...(["repository", "branch", "pull_request"] as const).map(
+      (grouping) =>
+        [`/api/v0/usage/work?${week}&group_by=${grouping}&limit=100`, WorkCosts] as const,
+    ),
+  ];
+}
+
+describe.each(MOCK_DATASETS)("the %s data set", (dataset) => {
+  const world = worldOf(dataset);
+
+  it("answers every read with a body its generated schema parses, or with a problem where it fails on purpose", () => {
+    for (const [path, schema] of reads(world)) {
+      const { status, body } = read(world, path);
+      const isFailing = world.profile.failingReads.includes(
+        new URL(path, "http://dev.invalid").pathname,
+      );
+      if (isFailing) {
+        expect(status, path).toBe(503);
+        expect(Problem.safeParse(body).success, path).toBe(true);
+        continue;
+      }
+      expect(status, path).toBe(200);
+      const parsed = schema.safeParse(body);
+      expect(parsed.error, path).toBeUndefined();
+    }
+    // Every read of a whole synthetic week and its schema check: seconds of work alone, and more
+    // when the suite's other files share the cores.
+  }, 20_000);
+
+  it("answers a query with a grid the client parses, or a rough week's SQL error", () => {
+    const statements = [
+      "SELECT 1",
+      "SELECT session_id FROM sessions",
+      "SELECT count() FROM tool_calls",
+    ];
+    const outcomes = statements.map((sql) =>
+      read(world, "/api/v0/query", {
+        method: "POST",
+        body: {
+          query: { source: "sql", sql, parameters: [] },
+          range_start: "2026-11-11T00:00:00Z",
+          range_end: "2026-11-12T00:00:00Z",
+        },
+      }),
+    );
+    for (const outcome of outcomes) {
+      const schema = outcome.status === 200 ? QueryResult : Problem;
+      expect(schema.safeParse(outcome.body).success).toBe(true);
+    }
+    expect(outcomes.some((outcome) => outcome.status === 200)).toBe(true);
+  });
+
+  it("ranks the costliest sessions by every billing kind added, unless a basis is named", () => {
+    const allTime = `from=${new Date(NOW_MS - 40 * DAY_MS).toISOString()}&to=${new Date(NOW_MS + DAY_MS).toISOString()}`;
+    for (const rankBy of ["", "&rank_by=total"]) {
+      const ranking = CostliestSessions.parse(
+        read(world, `/api/v0/usage/sessions?${allTime}&limit=100${rankBy}`).body,
+      );
+      const totals = ranking.items.map(
+        ({ cost_estimated_nano_usd: cost }) =>
+          cost.included + cost.overflow + cost.metered + cost.unknown,
+      );
+      expect(totals.length).toBeGreaterThan(1);
+      expect(totals).toEqual(totals.toSorted((a, b) => b - a));
+    }
+  });
+
+  it("sorts the session list's Cost by the named basis's billing kinds, the total when absent", () => {
+    const allTime = `from=${new Date(NOW_MS - 40 * DAY_MS).toISOString()}&to=${new Date(NOW_MS + DAY_MS).toISOString()}`;
+    const bases = {
+      "": (cost: CostByBillingKindOutput) =>
+        cost.included + cost.overflow + cost.metered + cost.unknown,
+      "&basis=spent": (cost: CostByBillingKindOutput) => cost.overflow + cost.metered,
+      "&basis=plan_value": (cost: CostByBillingKindOutput) => cost.included,
+    };
+    const orders = Object.entries(bases).map(([basis, amount]) => {
+      const page = SessionPage.parse(
+        read(world, `/api/v0/sessions?${allTime}&sort=cost&direction=desc&limit=100${basis}`).body,
+      );
+      const amounts = page.items.map((item) => amount(item.tree.cost_estimated_nano_usd));
+      expect(amounts.length).toBeGreaterThan(1);
+      expect(amounts).toEqual(amounts.toSorted((a, b) => b - a));
+      return page.items.map((item) => item.session.id).join();
+    });
+    // Money spent orders the sessions apart from the total in every data set, so the sort reads
+    // the basis rather than the total; each basis's own order is checked above.
+    expect(orders[1]).not.toBe(orders[0]);
+  });
+
+  it("costs a session the same in the costliest ranking as on its own page", () => {
+    const allTime = `from=${new Date(NOW_MS - 40 * DAY_MS).toISOString()}&to=${new Date(NOW_MS + DAY_MS).toISOString()}`;
+    const ranking = CostliestSessions.parse(
+      read(world, `/api/v0/usage/sessions?${allTime}&limit=100&rank_by=spent&tree=true`).body,
+    );
+    expect(ranking.items.length).toBeGreaterThan(0);
+    for (const item of ranking.items) {
+      const detail = SessionDetail.parse(read(world, `/api/v0/sessions/${item.session_id}`).body);
+      expect(item.cost_estimated_nano_usd).toEqual(detail.tree.cost_estimated_nano_usd);
+      expect(item.tree?.own_cost_estimated_nano_usd).toEqual(
+        detail.session.cost_estimated_nano_usd,
+      );
+    }
+  });
+});
+
+describe.each(MOCK_DATASETS)("the %s data set's work costs", (dataset) => {
+  const world = worldOf(dataset);
+  const allTime = `from=${new Date(NOW_MS - 40 * DAY_MS).toISOString()}&to=${new Date(NOW_MS + DAY_MS).toISOString()}`;
+  const work = (query: string) =>
+    WorkCosts.parse(read(world, `/api/v0/usage/work?${allTime}&limit=100&${query}`).body).items;
+
+  it("lists each pull request once per repository, as the server keys it by its URL", () => {
+    const repositories = work("group_by=repository").flatMap((item) =>
+      item.kind === "repository" && item.repository !== null ? [item.repository] : [],
+    );
+    expect(repositories.length).toBeGreaterThan(0);
+    for (const repository of repositories) {
+      const urls = work(
+        `group_by=pull_request&repository=${encodeURIComponent(repository)}`,
+      ).flatMap((item) => (item.kind === "pull_request" ? [item.pull_request.url] : []));
+      expect(new Set(urls).size, repository).toBe(urls.length);
+    }
+  });
+});
+
+describe("a backtest", () => {
+  const world = worldOf("typical");
+  /** The dev server's answer to a backtest of a draft run every `everySeconds` over `spanSeconds`. */
+  const backtest = (everySeconds: number, spanSeconds: number, triggerAfterRuns = 1) =>
+    read(world, `/api/v0/monitors/backtest?span_seconds=${String(spanSeconds)}`, {
+      method: "POST",
+      body: {
+        name: "Tool failing",
+        every_seconds: everySeconds,
+        range_seconds: 3600,
+        trigger_after_runs: triggerAfterRuns,
+        group_by: ["tool"],
+        condition: { kind: "threshold" },
+      },
+    });
+
+  // Each case's runs, and how many episodes fire: a group crosses on the runs from a third of the
+  // span to seven twelfths of it, and an episode fires once the trigger counts enough of them.
+  it.each([
+    { case: "every minute over 2 h", everySeconds: 60, spanSeconds: 7200, runs: 120, fired: 1 },
+    {
+      case: "a daily draft's one run",
+      everySeconds: 86_400,
+      spanSeconds: 86_400,
+      runs: 1,
+      fired: 0,
+    },
+    {
+      case: "a trigger past the crossing runs",
+      everySeconds: 3600,
+      spanSeconds: 86_400,
+      triggerAfterRuns: 10,
+      runs: 24,
+      fired: 0,
+    },
+  ])(
+    "answers $case with an episode only where a run fires it",
+    ({ everySeconds, spanSeconds, triggerAfterRuns, runs, fired }) => {
+      const answered = backtest(everySeconds, spanSeconds, triggerAfterRuns);
+      expect(answered.status).toBe(200);
+      const parsed = MonitorBacktest.parse(answered.body);
+      expect(parsed.runs).toHaveLength(runs);
+      expect(parsed.alerts).toHaveLength(fired);
+      for (const { state } of parsed.alerts) {
+        if (state.kind !== "resolved") throw new Error(`a ${state.kind} episode`);
+        expect(Date.parse(state.fired_at)).toBeLessThan(Date.parse(state.resolved_at));
+        expect(parsed.runs.some((run) => run.alert_ids.includes(state.alert_id))).toBe(true);
+      }
+    },
+  );
+
+  // The server's own words for each refused span (crates/server/src/monitors/backtest.rs and
+  // runner/backtest.rs).
+  it.each([
+    {
+      everySeconds: 3600,
+      spanSeconds: 1800,
+      message: "must be at least the monitor's period of 3,600 seconds",
+    },
+    { everySeconds: 60, spanSeconds: 604_801, message: "must be at most 7 days" },
+    {
+      everySeconds: 60,
+      spanSeconds: 604_800,
+      message:
+        "needs 10,080 runs, about 192 s at this monitor's measured rate, past the 60 s budget",
+    },
+  ])(
+    "refuses $spanSeconds s at a period of $everySeconds s as the server does",
+    ({ everySeconds, spanSeconds, message }) => {
+      const refused = backtest(everySeconds, spanSeconds);
+      expect(refused.status).toBe(422);
+      expect(Problem.parse(refused.body).errors).toEqual([{ field: "/span_seconds", message }]);
+    },
+  );
+});
+
+describe("a world", () => {
+  it("has the same ids and figures from the same seed, with times shifted to now", () => {
+    const shiftMs = 5 * 3_600_000 + 123;
+    const earlier = buildWorld("typical", NOW_MS);
+    const later = buildWorld("typical", NOW_MS + shiftMs);
+    const earlierSessions = [...earlier.sessions.values()];
+    const laterSessions = [...later.sessions.values()];
+    expect(laterSessions.map((record) => record.summary.id)).toEqual(
+      earlierSessions.map((record) => record.summary.id),
+    );
+    expect(laterSessions.map((record) => record.summary.cost_estimated_nano_usd)).toEqual(
+      earlierSessions.map((record) => record.summary.cost_estimated_nano_usd),
+    );
+    expect(laterSessions.map((record) => record.startMs - shiftMs)).toEqual(
+      earlierSessions.map((record) => record.startMs),
+    );
+  });
+
+  it("shows every billing kind in a typical week and none known in a new install", () => {
+    const kinds = (dataset: MockDataset) =>
+      new Set(
+        worldOf(dataset)
+          .callFacts.filter((fact) => (fact.values["cost_estimated"] ?? 0) > 0)
+          .map((fact) => fact.dims["billing_kind"]),
+      );
+    expect(kinds("typical")).toEqual(new Set(["included", "overflow", "metered", "unknown"]));
+    expect(kinds("new-install")).toEqual(new Set(["unknown"]));
+  });
+});

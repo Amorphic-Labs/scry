@@ -1,0 +1,773 @@
+//! `scry status`: the binary's build, each part's health, the free disk space, the backups'
+//! size and the firing critical alerts. It reads no secret, and shows an alert by its monitor's
+//! name alone, so none can reach its output.
+
+use std::fmt::{self, Write as _};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use scry_agent::{DISK_FREE_BYTES_MIN, free_bytes_on, is_low_on_space};
+use scry_pipeline::envelope::Build;
+use scry_server::{Alert, AlertList, AlertState, HEALTH_PROBE_TIMEOUT, Severity};
+use scry_store::server::monitors::COLLECTOR_QUEUE_MONITOR_ID;
+use tokio::net::TcpStream;
+
+use crate::backup::{BackupsSize, InGib};
+use crate::docker::{self, ContainerState, Part};
+use crate::files::CLICKHOUSE_DISK_RESERVE_BYTES;
+use crate::loopback;
+use crate::site::Site;
+
+/// A part's health, as `scry status` shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Health {
+    Healthy,
+    Starting,
+    /// Running, but its health endpoint doesn't answer, or answers that it isn't ready.
+    Unhealthy,
+    Stopped,
+    NotRunning,
+    /// A container part's health when `docker ps` fails.
+    DockerUnreachable,
+}
+
+impl fmt::Display for Health {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Healthy => "healthy",
+            Self::Starting => "starting",
+            Self::Unhealthy => "unhealthy",
+            Self::Stopped => "stopped",
+            Self::NotRunning => "not running",
+            Self::DockerUnreachable => "down (Docker isn't reachable)",
+        })
+    }
+}
+
+/// Free space on the disk that holds Docker's data folder, where the volumes live.
+#[derive(Debug, PartialEq, Eq)]
+struct DiskFree {
+    /// Docker's data folder.
+    path: PathBuf,
+    free_bytes: u64,
+}
+
+/// Where `scry status` sends a user whose collector queue is filling.
+const COLLECTOR_QUEUE_POINTER: &str = "a request ClickHouse rejects for good may hold it: see https://github.com/Amorphic-Labs/scry/blob/main/deploy/collector-queue/README.md";
+
+/// One firing critical alert, by its monitor's name.
+#[derive(Debug, PartialEq, Eq)]
+struct CriticalAlert {
+    name: Box<str>,
+    fired_at: DateTime<Utc>,
+}
+
+/// A monitor's name as status prints it: any client of the API names a monitor, so each control
+/// character is escaped, and the name can't send the terminal an escape sequence or start a line.
+struct Printable<'a>(&'a str);
+
+impl fmt::Display for Printable<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for c in self.0.chars() {
+            if c.is_control() {
+                write!(f, "{}", c.escape_default())?;
+            } else {
+                f.write_char(c)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What `scry status` shows of the server's alerts. No notifier sends them yet, so status is
+/// where a firing alert shows outside the web app.
+#[derive(Debug, PartialEq, Eq)]
+struct Alerts {
+    /// The firing critical alerts, as the server orders them.
+    critical: Vec<CriticalAlert>,
+    /// Whether the "Collector queue filling" monitor fires, at either severity.
+    is_collector_queue_filling: bool,
+}
+
+impl From<AlertList> for Alerts {
+    fn from(list: AlertList) -> Self {
+        let mut alerts = Self {
+            critical: Vec::new(),
+            is_collector_queue_filling: false,
+        };
+        for Alert {
+            monitor_id,
+            name,
+            state,
+            ..
+        } in list.alerts
+        {
+            let (alert, fired_at) = match state {
+                AlertState::Firing {
+                    alert, fired_at, ..
+                } => (alert, fired_at),
+                AlertState::Pending { .. }
+                | AlertState::Resolved { .. }
+                | AlertState::Ok { .. }
+                | AlertState::Waiting { .. }
+                | AlertState::Snoozed { .. }
+                | AlertState::Disabled { .. } => continue,
+            };
+            alerts.is_collector_queue_filling |= monitor_id == COLLECTOR_QUEUE_MONITOR_ID;
+            if alert.severity == Severity::Critical {
+                alerts.critical.push(CriticalAlert {
+                    name: name.into(),
+                    fired_at,
+                });
+            }
+        }
+        alerts
+    }
+}
+
+/// What `scry status` learned of the server's alerts.
+#[derive(Debug, PartialEq, Eq)]
+enum AlertsRead {
+    /// The server listed them.
+    Listed(Alerts),
+    /// The server answered, but not 200 with an alert list: a 500 when its alerts query fails.
+    Unreadable,
+    /// Nothing answered in time.
+    NoAnswer,
+    /// Status didn't ask, since the server failed its health check: asking would only make status
+    /// wait for it again.
+    NotAsked,
+}
+
+/// What `scry status` prints: the binary's build, a line per part with its health, the free disk
+/// space, the backups' size, then the firing critical alerts.
+#[derive(Debug)]
+pub(crate) struct Report {
+    /// This binary's build ([`crate::BUILD`]).
+    build: Option<Build>,
+    parts: [(&'static str, Health); 5],
+    disk: Option<DiskFree>,
+    /// `None` when the backups folder can't be read.
+    backups: Option<BackupsSize>,
+    alerts: AlertsRead,
+}
+
+impl Report {
+    /// Whether every part is healthy; the free disk space, the backups and the alerts don't
+    /// count.
+    pub(crate) fn is_healthy(&self) -> bool {
+        self.parts
+            .iter()
+            .all(|&(_, health)| health == Health::Healthy)
+    }
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let build = self.build.map_or(
+            "not stamped (built without just build-release)",
+            Build::as_str,
+        );
+        writeln!(f, "{:<11} {build}", "build")?;
+        for (name, health) in &self.parts {
+            writeln!(f, "{name:<11} {health}")?;
+        }
+        match &self.disk {
+            Some(DiskFree { path, free_bytes }) => {
+                let free_bytes = *free_bytes;
+                // Rounded down, so a disk just below the guard's floor never shows it.
+                let free = InGib(free_bytes);
+                write!(f, "{:<11} {free} free on {}", "disk", path.display())?;
+                let reserve_gib = CLICKHOUSE_DISK_RESERVE_BYTES >> 30;
+                if free_bytes < CLICKHOUSE_DISK_RESERVE_BYTES {
+                    write!(
+                        f,
+                        "; ClickHouse stores nothing below its {reserve_gib} GiB reserve"
+                    )?;
+                } else if free_bytes < CLICKHOUSE_DISK_RESERVE_BYTES.saturating_mul(2) {
+                    write!(
+                        f,
+                        "; low: ClickHouse stops storing below {reserve_gib} GiB free"
+                    )?;
+                }
+                // The agent's free-space guard pauses forwarding at the same reading.
+                if is_low_on_space(free_bytes) {
+                    let floor_gib = DISK_FREE_BYTES_MIN >> 30;
+                    write!(f, "; forwarding paused below {floor_gib} GiB free")?;
+                }
+                writeln!(f)?;
+            }
+            None => writeln!(f, "{:<11} unknown", "disk")?,
+        }
+        match &self.backups {
+            Some(BackupsSize { bytes, count }) => {
+                let noun = if *count == 1 { "backup" } else { "backups" };
+                writeln!(f, "{:<11} {} in {count} {noun}", "backups", InGib(*bytes))?;
+            }
+            None => writeln!(f, "{:<11} unknown", "backups")?,
+        }
+        let alerts = match &self.alerts {
+            AlertsRead::Listed(alerts) => alerts,
+            AlertsRead::Unreadable => {
+                return writeln!(
+                    f,
+                    "{:<11} unknown, since the server's answer isn't an alert list",
+                    "alerts"
+                );
+            }
+            AlertsRead::NoAnswer => {
+                return writeln!(
+                    f,
+                    "{:<11} unknown, since the server didn't answer",
+                    "alerts"
+                );
+            }
+            AlertsRead::NotAsked => {
+                return writeln!(
+                    f,
+                    "{:<11} unknown, since the server isn't healthy",
+                    "alerts"
+                );
+            }
+        };
+        if alerts.critical.is_empty() {
+            writeln!(f, "{:<11} no critical alert firing", "alerts")?;
+        }
+        for CriticalAlert { name, fired_at } in &alerts.critical {
+            let since = fired_at.format("%Y-%m-%d %H:%M UTC");
+            let name = Printable(name);
+            writeln!(f, "{:<11} {name}: critical, firing since {since}", "alerts")?;
+        }
+        if alerts.is_collector_queue_filling {
+            writeln!(
+                f,
+                "{:<11} collector queue filling; {COLLECTOR_QUEUE_POINTER}",
+                "queue"
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// The report: the stores by their compose health checks (ClickHouse's `/ping`, Postgres's
+/// `pg_isready`), the collector by its `health_check`, the agent by its OTLP port and the server
+/// by its health route. When `docker ps` fails, the container parts read down and it still checks
+/// the agent and the server; the disk then reads unknown, since only Docker names its data folder.
+pub(crate) async fn report(site: &Site) -> Report {
+    let config = site.config();
+    let containers = fetch_containers(site).await;
+    if let Err(error) = &containers {
+        tracing::warn!(error = %format_args!("{error:#}"), "cannot list the containers");
+    }
+    let state = |part| {
+        containers
+            .as_deref()
+            .map_or(Health::DockerUnreachable, |containers| {
+                part_health(containers, part)
+            })
+    };
+    let collector = match state(Part::Collector) {
+        Health::Healthy if !answers_http_ok(config.collector.health_port, "/").await => {
+            Health::Unhealthy
+        }
+        other => other,
+    };
+    let agent = if TcpStream::connect(("127.0.0.1", config.agent.otlp_grpc_port))
+        .await
+        .is_ok()
+    {
+        Health::Healthy
+    } else {
+        Health::NotRunning
+    };
+    let server = fetch_server_health(config.server.port).await;
+    let backups = BackupsSize::measure(site)
+        .inspect_err(|error| {
+            tracing::warn!(error = %format_args!("{error:#}"), "cannot measure the backups");
+        })
+        .ok();
+    let parts = [
+        (Part::ClickHouse.service(), state(Part::ClickHouse)),
+        (Part::Postgres.service(), state(Part::Postgres)),
+        (Part::Collector.service(), collector),
+        ("agent", agent),
+        ("server", server),
+    ];
+    Report {
+        build: crate::BUILD,
+        parts,
+        disk: fetch_disk_free().await,
+        backups,
+        alerts: if server == Health::Healthy {
+            fetch_alerts(config.server.port).await
+        } else {
+            AlertsRead::NotAsked
+        },
+    }
+}
+
+/// The site's containers from `docker ps`.
+async fn fetch_containers(site: &Site) -> anyhow::Result<Vec<(Part, ContainerState)>> {
+    // The install's stores and collector share one project; a worktree's collector has its own,
+    // beside the dev stores'.
+    let mut containers = site.stores().fetch_containers().await?;
+    if site.worktree().is_some() {
+        containers.extend(site.collector().fetch_containers().await?);
+    }
+    Ok(containers)
+}
+
+/// A part's health from its container's state; `NotRunning` without one.
+fn part_health(containers: &[(Part, ContainerState)], part: Part) -> Health {
+    containers.iter().find(|(p, _)| *p == part).map_or(
+        Health::NotRunning,
+        |&(_, state)| match state {
+            ContainerState::Running => Health::Healthy,
+            ContainerState::Starting => Health::Starting,
+            ContainerState::Unhealthy => Health::Unhealthy,
+            ContainerState::Stopped => Health::Stopped,
+        },
+    )
+}
+
+/// The free space on the disk of Docker's data folder. `None` when Docker doesn't name the folder
+/// or its disk can't be read.
+async fn fetch_disk_free() -> Option<DiskFree> {
+    let path = docker::fetch_data_folder().await.ok()?;
+    let free_bytes = free_bytes_on(path.clone())().ok()?;
+    Some(DiskFree { path, free_bytes })
+}
+
+/// How long `scry status` waits for an answer from the server's API: its health route can take
+/// the server's whole store probe to answer.
+const SERVER_ANSWER_TIMEOUT: Duration = HEALTH_PROBE_TIMEOUT.saturating_add(Duration::from_secs(3));
+
+/// The server's health from its health route on 127.0.0.1:`port`: healthy on 200, unhealthy on
+/// any other HTTP answer (503 while a store it needs is down), and not running when nothing
+/// answers with HTTP within [`SERVER_ANSWER_TIMEOUT`].
+async fn fetch_server_health(port: u16) -> Health {
+    match fetch_http_status(port, "/api/v0/health", SERVER_ANSWER_TIMEOUT).await {
+        Some(200) => Health::Healthy,
+        Some(_) => Health::Unhealthy,
+        None => Health::NotRunning,
+    }
+}
+
+/// The server's alerts from `GET /api/v0/alerts` on 127.0.0.1:`port`, within
+/// [`SERVER_ANSWER_TIMEOUT`].
+async fn fetch_alerts(port: u16) -> AlertsRead {
+    let Some(response) = fetch_http(port, "/api/v0/alerts", SERVER_ANSWER_TIMEOUT).await else {
+        return AlertsRead::NoAnswer;
+    };
+    let Some((200, body)) = loopback::parse_response(&response) else {
+        return AlertsRead::Unreadable;
+    };
+    serde_json::from_str::<AlertList>(body).map_or(AlertsRead::Unreadable, |list| {
+        AlertsRead::Listed(list.into())
+    })
+}
+
+/// Whether `GET path` on 127.0.0.1:`port` answers 200 within 2 s.
+pub(crate) async fn answers_http_ok(port: u16, path: &str) -> bool {
+    fetch_http_status(port, path, Duration::from_secs(2)).await == Some(200)
+}
+
+/// The status code of the answer to `GET path` on 127.0.0.1:`port`, within `deadline`; `None`
+/// when nothing answers in time, or something other than HTTP does.
+async fn fetch_http_status(port: u16, path: &str, deadline: Duration) -> Option<u16> {
+    let response = fetch_http(port, path, deadline).await?;
+    let (status, _) = loopback::parse_response(&response)?;
+    Some(status)
+}
+
+/// The whole answer to `GET path` on 127.0.0.1:`port`, within `deadline`; `None` when nothing
+/// answers in time.
+async fn fetch_http(port: u16, path: &str, deadline: Duration) -> Option<String> {
+    let request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+    tokio::time::timeout(deadline, loopback::exchange(port, request.as_bytes()))
+        .await
+        .ok()?
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+
+    use super::*;
+
+    #[test]
+    fn status_lines() {
+        let parts = [
+            ("clickhouse", Health::Healthy),
+            ("postgres", Health::Starting),
+            ("collector", Health::Unhealthy),
+            ("agent", Health::NotRunning),
+            ("server", Health::Healthy),
+        ];
+        let disk = DiskFree {
+            path: "/".into(),
+            free_bytes: (12 << 30) + (512 << 20),
+        };
+        let fired_at = DateTime::from_timestamp(1_795_000_000, 0).expect("a time");
+        let report = Report {
+            build: Some(Build::new("0123abc-dirty")),
+            parts,
+            disk: Some(disk),
+            backups: Some(BackupsSize {
+                bytes: 25 << 30,
+                count: 2,
+            }),
+            alerts: AlertsRead::Listed(Alerts {
+                critical: vec![CriticalAlert {
+                    name: "Pipeline loop failing".into(),
+                    fired_at,
+                }],
+                is_collector_queue_filling: true,
+            }),
+        };
+        insta::assert_snapshot!(report.to_string());
+    }
+
+    #[test]
+    fn the_disk_line_warns_near_clickhouses_reserve_and_below_the_agents_floor() {
+        let parts = ["clickhouse", "postgres", "collector", "agent", "server"]
+            .map(|name| (name, Health::Healthy));
+        let gib = 1 << 30;
+        let (stores_nothing, low, paused) = (
+            "; ClickHouse stores nothing below its 5 GiB reserve",
+            "; low: ClickHouse stops storing below 5 GiB free",
+            "; forwarding paused below 1 GiB free",
+        );
+        for (free_bytes, line) in [
+            (
+                gib / 2,
+                format!("0.5 GiB free on /{stores_nothing}{paused}"),
+            ),
+            (
+                gib - 1,
+                format!("0.9 GiB free on /{stores_nothing}{paused}"),
+            ),
+            (gib, format!("1.0 GiB free on /{stores_nothing}")),
+            (
+                gib + gib / 10 - 1,
+                format!("1.0 GiB free on /{stores_nothing}"),
+            ),
+            (5 * gib - 1, format!("4.9 GiB free on /{stores_nothing}")),
+            (5 * gib, format!("5.0 GiB free on /{low}")),
+            (10 * gib - 1, format!("9.9 GiB free on /{low}")),
+            (10 * gib, "10.0 GiB free on /".to_owned()),
+        ] {
+            let report = Report {
+                build: None,
+                parts,
+                disk: Some(DiskFree {
+                    path: "/".into(),
+                    free_bytes,
+                }),
+                backups: None,
+                alerts: AlertsRead::NoAnswer,
+            };
+            assert!(
+                report
+                    .to_string()
+                    .contains(&format!("disk        {line}\n")),
+                "{free_bytes} bytes"
+            );
+        }
+        let unknown = Report {
+            build: None,
+            parts,
+            disk: None,
+            backups: None,
+            alerts: AlertsRead::NoAnswer,
+        };
+        assert!(unknown.to_string().ends_with(
+            "disk        unknown\nbackups     unknown\nalerts      unknown, since the server didn't answer\n"
+        ));
+        let quiet = Report {
+            build: None,
+            parts,
+            disk: None,
+            backups: Some(BackupsSize { bytes: 0, count: 1 }),
+            alerts: AlertsRead::Listed(Alerts {
+                critical: Vec::new(),
+                is_collector_queue_filling: false,
+            }),
+        };
+        assert!(
+            quiet.to_string().ends_with(
+                "backups     0.0 GiB in 1 backup\nalerts      no critical alert firing\n"
+            )
+        );
+        assert!(
+            unknown
+                .to_string()
+                .starts_with("build       not stamped (built without just build-release)\n")
+        );
+    }
+
+    #[test]
+    fn parts_take_their_own_container_state() {
+        let containers = [
+            (Part::ClickHouse, ContainerState::Running),
+            (Part::Postgres, ContainerState::Starting),
+            (Part::Collector, ContainerState::Stopped),
+        ];
+        assert_eq!(part_health(&containers, Part::ClickHouse), Health::Healthy);
+        assert_eq!(part_health(&containers, Part::Postgres), Health::Starting);
+        assert_eq!(part_health(&containers, Part::Collector), Health::Stopped);
+        assert_eq!(
+            part_health(
+                &[(Part::Collector, ContainerState::Unhealthy)],
+                Part::Collector
+            ),
+            Health::Unhealthy
+        );
+        assert_eq!(
+            part_health(&containers[..2], Part::Collector),
+            Health::NotRunning
+        );
+    }
+
+    #[test]
+    fn is_healthy_only_when_every_part_is() {
+        let healthy = ["clickhouse", "postgres", "collector", "agent", "server"]
+            .map(|name| (name, Health::Healthy));
+        assert!(
+            Report {
+                build: None,
+                parts: healthy,
+                disk: None,
+                backups: None,
+                alerts: AlertsRead::NoAnswer,
+            }
+            .is_healthy()
+        );
+        let mut starting = healthy;
+        starting[4].1 = Health::Starting;
+        assert!(
+            !Report {
+                build: None,
+                parts: starting,
+                disk: None,
+                backups: None,
+                alerts: AlertsRead::NoAnswer,
+            }
+            .is_healthy()
+        );
+    }
+
+    #[test]
+    fn only_firing_alerts_show_and_only_critical_ones_by_name() {
+        let list: AlertList = serde_json::from_value(alert_list()).expect("parses");
+        assert_eq!(
+            Alerts::from(list),
+            Alerts {
+                critical: vec![CriticalAlert {
+                    name: "Pipeline loop failing".into(),
+                    fired_at: "2026-11-20T03:12:00Z".parse().expect("a time"),
+                }],
+                is_collector_queue_filling: true,
+            }
+        );
+    }
+
+    /// `GET /api/v0/alerts`'s body with a warning and a critical alert firing, one pending and
+    /// one monitor at ok.
+    fn alert_list() -> serde_json::Value {
+        let alert = |monitor_id: &str, name: &str, state: serde_json::Value| {
+            serde_json::json!({
+                "monitor_id": monitor_id, "name": name, "category": "resource",
+                "subject": format!("monitor:{monitor_id}"), "fingerprint": null, "state": state,
+            })
+        };
+        let opened = |severity: &str| {
+            serde_json::json!({
+                "alert_id": "7f0c0c6e-6a43-4c1e-9d0c-0b6b8a1d2e3f", "target": {"kind": "no_data"},
+                "severity": severity, "unit": null,
+            })
+        };
+        let at = "2026-11-20T03:12:00Z";
+        let with = |mut opened: serde_json::Value, state: serde_json::Value| {
+            opened
+                .as_object_mut()
+                .expect("an object")
+                .extend(state.as_object().expect("an object").clone());
+            opened
+        };
+        serde_json::json!({"alerts": [
+            alert(
+                &COLLECTOR_QUEUE_MONITOR_ID.to_string(),
+                "Collector queue filling",
+                with(opened("warning"), serde_json::json!({"kind": "firing", "fired_at": at, "value": 900.0})),
+            ),
+            alert(
+                "00000000-0000-4000-8000-00000000000b",
+                "Pipeline loop failing",
+                with(opened("critical"), serde_json::json!({"kind": "firing", "fired_at": at, "value": null})),
+            ),
+            alert(
+                "5b1f9f6e-1d0e-4f4e-8b8e-2f0f7c6d5a4b",
+                "Slow tools",
+                with(opened("critical"), serde_json::json!({"kind": "pending", "pending_since": at, "value": 3.0})),
+            ),
+            alert(
+                "6c2a0a7f-2e1f-4a5f-9c9f-3a1a8d7e6b5c",
+                "Quiet",
+                serde_json::json!({"kind": "ok", "since": at}),
+            ),
+        ]})
+    }
+
+    // A server that answers with anything but its alert list reads apart from one that doesn't
+    // answer at all.
+    #[tokio::test]
+    async fn the_alerts_read_as_listed_unreadable_or_unanswered() {
+        let listed = format!("HTTP/1.1 200 OK\r\n\r\n{}", alert_list()).into_bytes();
+        let critical = Alerts {
+            critical: vec![CriticalAlert {
+                name: "Pipeline loop failing".into(),
+                fired_at: "2026-11-20T03:12:00Z".parse().expect("a time"),
+            }],
+            is_collector_queue_filling: true,
+        };
+        for (reply, read) in [
+            (listed, AlertsRead::Listed(critical)),
+            (
+                b"HTTP/1.1 500 Internal Server Error\r\n\r\n{}".to_vec(),
+                AlertsRead::Unreadable,
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\n\r\n{\"alerts\": [{\"kind\": \"firing\"}]}".to_vec(),
+                AlertsRead::Unreadable,
+            ),
+        ] {
+            let (port, server) = serve_once(reply, Duration::ZERO).await;
+            assert_eq!(fetch_alerts(port).await, read);
+            server.await.expect("server ran");
+        }
+
+        let closed = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let port = closed.local_addr().expect("bound").port();
+        drop(closed);
+        assert_eq!(fetch_alerts(port).await, AlertsRead::NoAnswer);
+
+        let parts = ["clickhouse", "postgres", "collector", "agent", "server"]
+            .map(|name| (name, Health::Healthy));
+        let report = |alerts| Report {
+            build: None,
+            parts,
+            disk: None,
+            backups: None,
+            alerts,
+        };
+        assert!(
+            report(AlertsRead::Unreadable)
+                .to_string()
+                .ends_with("alerts      unknown, since the server's answer isn't an alert list\n")
+        );
+        assert!(
+            report(AlertsRead::NoAnswer)
+                .to_string()
+                .ends_with("alerts      unknown, since the server didn't answer\n")
+        );
+    }
+
+    #[test]
+    fn a_monitor_name_prints_with_its_control_characters_escaped() {
+        for (name, printed) in [
+            ("Pipeline loop failing", "Pipeline loop failing"),
+            ("Owner's café \\ \"x\"\tend", "Owner's café \\ \"x\"\\tend"),
+            ("x\u{1b}]52;c;aGk=\u{7}", "x\\u{1b}]52;c;aGk=\\u{7}"),
+            ("\u{1b}[2J", "\\u{1b}[2J"),
+            ("\u{9b}31m", "\\u{9b}31m"),
+            ("a\nserver      healthy", "a\\nserver      healthy"),
+            ("a\rb", "a\\rb"),
+            ("del\u{7f}", "del\\u{7f}"),
+        ] {
+            assert_eq!(Printable(name).to_string(), printed, "{name:?}");
+        }
+        let report = Report {
+            build: None,
+            parts: ["clickhouse", "postgres", "collector", "agent", "server"]
+                .map(|name| (name, Health::Healthy)),
+            disk: None,
+            backups: None,
+            alerts: AlertsRead::Listed(Alerts {
+                critical: vec![CriticalAlert {
+                    name: "x\u{1b}]52;c;aGk=\u{7}".into(),
+                    fired_at: "2026-11-20T03:12:00Z".parse().expect("a time"),
+                }],
+                is_collector_queue_filling: false,
+            }),
+        };
+        assert!(report.to_string().ends_with(
+            "alerts      x\\u{1b}]52;c;aGk=\\u{7}: critical, firing since 2026-11-20 03:12 UTC\n"
+        ));
+    }
+
+    /// A port whose one connection gets `reply` after `delay`, and the task serving it.
+    async fn serve_once(reply: impl Into<Vec<u8>>, delay: Duration) -> (u16, JoinHandle<()>) {
+        let reply = reply.into();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let port = listener.local_addr().expect("bound").port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accepts");
+            let mut request = [0_u8; 256];
+            let _ = stream.read(&mut request).await.expect("reads");
+            tokio::time::sleep(delay).await;
+            stream.write_all(&reply).await.expect("writes");
+        });
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn answers_http_ok_reads_the_status_line() {
+        for (reply, ok) in [
+            (&b"HTTP/1.1 200 OK\r\n\r\n"[..], true),
+            (b"HTTP/1.1 503 Service Unavailable\r\n\r\n", false),
+            (b"nonsense", false),
+        ] {
+            let (port, server) = serve_once(reply, Duration::ZERO).await;
+            assert_eq!(answers_http_ok(port, "/").await, ok);
+            server.await.expect("server ran");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_health_reads_any_answer_but_200_as_unhealthy() {
+        // A server whose Postgres is down answers 503 only once its store probe times out.
+        let after_probe = HEALTH_PROBE_TIMEOUT + Duration::from_millis(100);
+        for (reply, delay, health) in [
+            (
+                &b"HTTP/1.1 200 OK\r\n\r\n"[..],
+                Duration::ZERO,
+                Health::Healthy,
+            ),
+            (
+                b"HTTP/1.1 503 Service Unavailable\r\n\r\n",
+                after_probe,
+                Health::Unhealthy,
+            ),
+            (
+                b"HTTP/1.0 404 Not Found\r\n\r\n",
+                Duration::ZERO,
+                Health::Unhealthy,
+            ),
+            (b"nonsense, not http", Duration::ZERO, Health::NotRunning),
+        ] {
+            let (port, server) = serve_once(reply, delay).await;
+            assert_eq!(fetch_server_health(port).await, health, "{delay:?}");
+            server.await.expect("server ran");
+        }
+
+        let closed = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let port = closed.local_addr().expect("bound").port();
+        drop(closed);
+        assert_eq!(fetch_server_health(port).await, Health::NotRunning);
+    }
+}

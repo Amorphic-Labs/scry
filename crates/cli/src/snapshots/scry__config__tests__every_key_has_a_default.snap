@@ -1,0 +1,56 @@
+---
+source: crates/cli/src/config.rs
+expression: config
+---
+Config {
+    agent: AgentConfig {
+        otlp_grpc_port: 4317,
+        otlp_http_port: 4318,
+        hook_port: 4319,
+        receive_limit_bytes: 16777216,
+        person: None,
+        ignored_secrets: [],
+        can_check_quota: false,
+    },
+    stores: StoresConfig {
+        clickhouse_http_port: 8123,
+        clickhouse_native_port: 9000,
+        postgres_port: 5432,
+    },
+    collector: CollectorConfig {
+        otlp_grpc_port: 14317,
+        health_port: 13133,
+    },
+    server: ServerConfig {
+        port: 4320,
+        idle: 600s,
+        codex_span_wait_max: 1800s,
+        call_lines_idle: 60s,
+        call_lines_wait_max: 240s,
+        session_facts_idle: 60s,
+        session_facts_wait_max: 240s,
+        session_steps_idle: 60s,
+        session_steps_wait_max: 240s,
+        slow_thresholds_idle: 300s,
+        slow_thresholds_wait_max: 1800s,
+        poll: 1s,
+        session_poll: 60s,
+        backfill_limit: 100,
+        backfill_queue: 1000,
+        backfill_blocks: 100,
+        pass_blocks_max: 4096,
+        parallel_normalize_passes: 3,
+        replay_memory_headroom_mib: 256,
+        replay_disk_headroom_mib: 4096,
+        replay_batch_sessions: 100,
+        admin_port: 4321,
+        metric_time_zones: None,
+        report_to: None,
+        containers: ContainerIds {
+            collector: None,
+            clickhouse: None,
+            postgres: None,
+        },
+        build: None,
+    },
+}
