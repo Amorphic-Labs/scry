@@ -4,6 +4,8 @@ scry is a self-hosted web app that shows what your coding agents did, what it co
 
 > [!WARNING]
 > **Public alpha.** Commands, settings and the API can change in any release. scry stores prompts and agent output as **plain text**. [Check who has access](#what-scry-stores-and-who-can-read-it) before installing.
+>
+> The current release, `v0.1.0-alpha.2`, has **no login**. Anyone who can reach its web port can read and delete your sessions. This page describes the next release, which adds sign-in. Until then, follow the [instructions for `v0.1.0-alpha.2`](https://github.com/Amorphic-Labs/scry/blob/v0.1.0-alpha.2/README.md).
 
 ![Usage over seven days, with cost by model, token counts, calls, sessions and cache hits](docs/images/usage.png)
 
