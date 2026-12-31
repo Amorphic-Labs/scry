@@ -1445,6 +1445,51 @@ test(
   },
 );
 
+test(
+  "a recorded request formats what the model said before and leaves the user's messages as sent",
+  RENDER_TIMEOUT,
+  async () => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(576);
+    const revision = { normalizer_version: 11, content_hash: "9" };
+    server.use(
+      getTimelineMockHandler({ items: [step("model", LLM_CALL)], next_page_token: null }),
+      recordedRequestHandler({
+        items: [
+          {
+            kind: "blob",
+            index: 0,
+            role: "user",
+            part_id: "part-1",
+            blocks: [text("sent **as typed**")],
+            revision,
+          },
+          {
+            kind: "transcript",
+            index: 1,
+            role: "assistant",
+            messages: [message("said", "assistant", blocks(text("said **earlier**")))],
+          },
+          {
+            kind: "blob",
+            index: 2,
+            role: "assistant",
+            part_id: "part-2",
+            blocks: [text("said **again**")],
+            revision,
+          },
+        ],
+        ownFrom: 0,
+      }),
+    );
+    renderPage(`/sessions/${SESSION_ID}?tab=timeline`);
+    await openFirstStep();
+    const inspector = within(screen.getByRole("region", { name: "Selected step" }));
+    expect(await inspector.findByText("sent **as typed**")).toBeDefined();
+    expect(inspector.getByText("earlier").tagName).toBe("STRONG");
+    expect(inspector.getByText("again").tagName).toBe("STRONG");
+  },
+);
+
 /** A recorded request with a blob holding a secret and the shape, settings and withheld fields. */
 function headedRequestHandler(items: readonly RequestItem[]) {
   return recordedRequestHandler({

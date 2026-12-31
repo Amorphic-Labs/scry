@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Profiler, createRef } from "react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { TURN, step } from "./session-fixtures";
@@ -7,6 +7,8 @@ import { TurnRail } from "./turn-rail";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -82,6 +84,83 @@ test("the rail follows its transcript pane at the reference reading line without
   fireEvent.click(second);
   expect(scroll).toHaveBeenCalledWith({ block: "start" });
   expect(scroll.mock.contexts.at(-1)).toBe(document.getElementById("second-turn"));
+});
+
+test("a scroll that changes the transcript's height moves the band with it and the ticks once it settles", async () => {
+  const resized = new Set<() => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resized.add(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  let height = 1000;
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return new DOMRect(0, this.id === "turn-2" ? height - 500 : 0, 500, height);
+  });
+  const renders = vi.fn();
+  const conversationRef = createRef<HTMLDivElement>();
+  const scrollRef = createRef<HTMLElement>();
+  await renderInRouter(
+    <>
+      <section ref={scrollRef} aria-label="Transcript">
+        <div ref={conversationRef}>
+          <section id="turn-1" />
+          <section id="turn-2" />
+        </div>
+      </section>
+      <Profiler id="rail" onRender={renders}>
+        <TurnRail
+          conversationRef={conversationRef}
+          scrollRef={scrollRef}
+          turns={[1, 2].map((number) => ({
+            elementId: `turn-${String(number)}`,
+            number,
+            prompt: null,
+            reply: null,
+            facts: null,
+          }))}
+        />
+      </Profiler>
+    </>,
+    "/",
+  );
+  const rail = screen.getByRole("navigation", { name: "Turns" });
+  const second = within(rail).getByRole("button", { name: "Turn 2" });
+  const band = rail.querySelector<HTMLElement>('[style*="--height"]');
+  const resizeTo = (next: number) => {
+    height = next;
+    for (const callback of resized) callback();
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  renders.mockClear();
+
+  resizeTo(1600);
+  resizeTo(2000);
+  fireEvent.scroll(screen.getByRole("region", { name: "Transcript" }));
+  expect(band?.style.getPropertyValue("--height")).toBe("20%");
+  expect(second.style.getPropertyValue("--at")).toBe("50%");
+  expect(renders).not.toHaveBeenCalled();
+  act(() => {
+    vi.runAllTimers();
+  });
+  expect(second.style.getPropertyValue("--at")).toBe("75%");
+  expect(renders).toHaveBeenCalledOnce();
+
+  // A narrow window hides the rail, so nothing there needs placing.
+  rail.style.display = "none";
+  resizeTo(4000);
+  act(() => {
+    vi.runAllTimers();
+  });
+  expect(renders).toHaveBeenCalledOnce();
 });
 
 test.each([

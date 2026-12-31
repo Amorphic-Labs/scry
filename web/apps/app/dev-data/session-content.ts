@@ -440,10 +440,51 @@ const OPENING: readonly ContentBlock[] = [
 ];
 
 const REPLIES = [
-  "Fixed: the batch boundary used local time. Added a test that spans midnight UTC; the suite passes.",
-  "Addressed all four comments and pushed. The retry change needed a new fixture.",
-  "The cold start is 310 ms now: the config is parsed once at build time instead of per request.",
-  "Done. The plan shows two provider upgrades and no resource changes.",
+  `The export dropped rows because the batch boundary used **local time**. It now cuts at midnight UTC.
+
+## What changed
+
+| File | Change | Lines |
+| --- | --- | ---: |
+| \`src/settlement/export.rs\` | Cuts batches at midnight UTC | 14 |
+| \`src/settlement/zone.rs\` | No longer takes the reader's zone | 6 |
+| \`tests/midnight.rs\` | New test that spans the boundary | 31 |
+
+\`\`\`rust
+// The ledger closes a batch in UTC, whatever zone its reader is in.
+let cutoff = batch.closed_at.with_timezone(&Utc);
+let rows = ledger.rows_before(cutoff)?;
+\`\`\`
+
+- The suite passes: 212 tests, none skipped.
+- Batches already exported are unchanged.
+  - Run \`ledger export --since 2026-10-01\` to write the missing rows.
+
+The [settlement calendar](https://docs.larkspur.example/settlement/calendar) says when each batch closes.`,
+  `Addressed all four comments and pushed:
+
+1. **Retry budget**: each stage now has its own.
+2. **Fixture**: the retry change needed a new one, \`retries.json\`.
+3. **Naming**: \`attempt\` is \`attempt_count\` everywhere.
+4. **Docs**: left as they were, since the reviewer wrote:
+
+> Fine to follow up on the docs separately.`,
+  `The cold start is **310 ms** now, down from 1,240 ms: the config is parsed once at build time instead of per request.
+
+| Step | Before | After |
+| :--- | ---: | ---: |
+| Parse config | 820 ms | 0 ms |
+| Load routes | 260 ms | 170 ms |
+| First render | 160 ms | 140 ms |`,
+  `Done. The plan shows two provider upgrades and no resource changes:
+
+\`\`\`diff
+- version = "5.81.0"
++ version = "5.94.1"
+\`\`\`
+
+- [x] Run the plan against staging
+- [ ] Apply it, once you have read it`,
 ];
 
 function toolInput(record: SessionRecord, step: TimelineStep): Record<string, string> {
