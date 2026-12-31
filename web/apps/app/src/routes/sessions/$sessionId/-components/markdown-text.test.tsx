@@ -37,7 +37,7 @@ test("a reply's Markdown reads as formatted text", () => {
     [
       "## What *changed*",
       "",
-      "The **boundary** used `local time` &amp; kept 2 \\* 3.",
+      "The **boundary** used `local time` &amp; kept 2 \\* 3 for &params;.",
       "It cuts at UTC now.",
       "",
       "> Quoted over",
@@ -54,7 +54,7 @@ test("a reply's Markdown reads as formatted text", () => {
       "| :-- | :-: | --: |",
       "| `a \\| b` | | 12 |",
       "",
-      "- ```rust",
+      "- ```rust src/main.rs",
       "  fn main() {",
       "      run();",
       "  }",
@@ -67,7 +67,7 @@ test("a reply's Markdown reads as formatted text", () => {
   expect(screen.getByText("boundary").tagName).toBe("STRONG");
   expect(screen.getByText("local time").tagName).toBe("CODE");
   expect(reply.querySelector("p")?.textContent).toBe(
-    "The boundary used local time & kept 2 * 3.\nIt cuts at UTC now.",
+    "The boundary used local time & kept 2 * 3 for &params;.\nIt cuts at UTC now.",
   );
   expect(reply.querySelector("blockquote")?.textContent).toBe("Quoted over\n two lines");
   expect(reply.querySelector("ol")?.start).toBe(3);
@@ -85,6 +85,7 @@ test("a reply's Markdown reads as formatted text", () => {
   expect(screen.getByRole("region", { name: "Code" }).textContent).toBe(
     "fn main() {\n    run();\n}",
   );
+  expect(screen.getByText("rust src/main.rs")).toBeDefined();
   expect(
     screen.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]),
   ).toEqual([
@@ -112,6 +113,7 @@ test.each([
   ["a file link", "<file:///etc/passwd>"],
   ["a link into the page", "[click](#turn-1) [home](/settings)"],
   ["a reference link", "[click][x]\n\n[x]: javascript:alert(1)"],
+  ["a definition of a file", "[1]: ./src/export.rs\n[^2]: README\n[config]: config/app.toml"],
 ])("%s in a reply stays text", (_, hostile) => {
   const reply = renderReply(hostile);
   expect(reply.querySelectorAll("a, script, style, img, iframe, h1, [id], [onerror]")).toHaveLength(
@@ -135,6 +137,31 @@ test("an image shows as its alt text and its address as a link, and is never loa
     "https://evil.example/beacon.png?id=1",
     "https://ci.example/",
   ]);
+});
+
+test("a link whose label or title would hide its address shows it", () => {
+  const reply = renderReply(
+    '[](https://evil.example/a) [https://bank.example](https://evil.example/b "https://bank.example")',
+  );
+  expect(reply.textContent).toBe(
+    ' (https://evil.example/a) https://bank.example (https://evil.example/b "https://bank.example")',
+  );
+  expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual([
+    "https://evil.example/a",
+    "https://evil.example/b",
+  ]);
+});
+
+// Each took the parser 8 seconds or more before its limits, past the test's timeout.
+test.each([
+  ["lists in lists", `${"- ".repeat(100_000)}bottom`],
+  ["numbered lists in lists", `${"1. ".repeat(100_000)}bottom`],
+  ["a definition whose label never ends", `[x${"\nb".repeat(100_000)}\nbottom`],
+  ["a definition whose title never ends", `[x]: a '${"\nb".repeat(100_000)}\nbottom`],
+])("200 KB of %s draws at once", (_, text) => {
+  const reply = renderReply(text);
+  expect(reply.textContent).toContain("bottom");
+  expect(reply.querySelectorAll("li").length).toBeLessThan(20);
 });
 
 test("a fence that never closes, deep nesting and a wide table draw to their end", () => {
@@ -187,6 +214,11 @@ test.each([
   ["a table cell", "| Key |\n| --- |\n| [secret:test-rule:0] |", "Reveal the test-rule secret"],
   ["raw HTML", '<a href="[secret:test-rule:0]">', "Reveal the test-rule secret"],
   ["a code block", "```\nKEY=[secret:test-rule:0]\n```", "Reveal 1 secret"],
+  [
+    "a code block's opening line",
+    "```sh KEY=[secret:test-rule:0]\nrun\n```",
+    "Reveal the test-rule secret",
+  ],
 ])("a masked secret in %s reveals", async (_, text, name) => {
   server.use(getRevealSecretsMockHandler({ secrets: ["synthetic-value"] }));
   const reply = renderReply(text);

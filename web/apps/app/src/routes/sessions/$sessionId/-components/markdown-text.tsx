@@ -12,7 +12,8 @@ import { Checkbox } from "#/components/ui/checkbox";
 const INLINE_LENGTH_MAX = 5000;
 
 // Elements drawn inside one another past this, about eight lists, show as written: each level
-// indents the text, which a deeper one would push out of the reading width.
+// indents the text, which a deeper one would push out of the reading width. The parser stops there
+// too, as it reads a line again for every level the line opens.
 const DEPTH_MAX = 16;
 
 // Drawing takes time in proportion to the pieces of syntax, a code block as much as this many
@@ -27,6 +28,24 @@ const LINK_PROTOCOLS: ReadonlySet<string> = new Set(["http:", "https:", "mailto:
 const markdownParser = parser.configure([
   GFM,
   {
+    // The parser reads a definition that never ends again from its start at every line, and a run of
+    // spaces from each space in it. Without these two a definition is a paragraph like any other,
+    // and a line still breaks, as every line of a paragraph does.
+    remove: ["LinkReference", "HardBreak"],
+    parseBlock: [
+      {
+        name: "DeepText",
+        before: "Blockquote",
+        parse: (context, line) => {
+          // The document counts as a level here.
+          if (context.depth <= DEPTH_MAX) return false;
+          const start = context.lineStart;
+          context.addElement(context.elt("Paragraph", start + line.pos, start + line.text.length));
+          context.nextLine();
+          return true;
+        },
+      },
+    ],
     parseInline: [
       {
         name: "LongText",
@@ -69,7 +88,8 @@ interface MarkdownTextProps {
  * A model's reply, formatted from its Markdown (CommonMark with GitHub's tables, task lists,
  * strikethrough and bare links) as the app's own elements. The reply is untrusted: raw HTML shows
  * as text, an image as its alt text and address, never loaded, and only web and mail addresses
- * open, in a new tab. Syntax that isn't drawn, such as a reference link, shows as written.
+ * open, in a new tab. Syntax that isn't drawn, such as a reference link, shows as written, and so
+ * does what a reader would otherwise miss: a link's title, and the line that opens a code block.
  */
 export function MarkdownText({ text, source, isWrappedAtFirst }: MarkdownTextProps) {
   // A placeholder's brackets would read as a link, so the parser sees a word of the same length in
@@ -211,19 +231,29 @@ function element(node: SyntaxNode, outer: Drawing): ReactNode {
       );
     }
     case "FencedCode":
-    case "CodeBlock":
+    case "CodeBlock": {
+      const info = node.getChild("CodeInfo");
       return (
-        <SecretCode
-          // A line of code inside a quote or a list is a node of its own, without the line's indent.
-          code={node
-            .getChildren("CodeText")
-            .map((line) => sliceOf(line, drawing))
-            .join("")
-            .replace(/\n$/, "")}
-          source={drawing.source}
-          isWrappedAtFirst={drawing.isWrappedAtFirst}
-        />
+        <div>
+          {/* The code's language, or whatever else the reply wrote there, such as its file. */}
+          {info !== null && (
+            <p className="mb-1 text-xs text-muted-foreground">
+              {written(info.from, info.to, drawing)}
+            </p>
+          )}
+          <SecretCode
+            // A line of code inside a quote or a list is a node of its own, without the line's indent.
+            code={node
+              .getChildren("CodeText")
+              .map((line) => sliceOf(line, drawing))
+              .join("")
+              .replace(/\n$/, "")}
+            source={drawing.source}
+            isWrappedAtFirst={drawing.isWrappedAtFirst}
+          />
+        </div>
       );
+    }
     case "Table":
       return table(node, { ...drawing, isInTable: true });
     case "HorizontalRule":
@@ -231,7 +261,6 @@ function element(node: SyntaxNode, outer: Drawing): ReactNode {
     case "HTMLBlock":
     case "CommentBlock":
     case "ProcessingInstructionBlock":
-    case "LinkReference":
       return <p className="whitespace-pre-wrap">{content()}</p>;
 
     case "StrongEmphasis":
@@ -254,8 +283,6 @@ function element(node: SyntaxNode, outer: Drawing): ReactNode {
     case "Escape":
     case "Entity":
       return decoded(sliceOf(node, drawing));
-    case "HardBreak":
-      return "\n";
 
     case "HeaderMark":
     case "QuoteMark":
@@ -281,7 +308,9 @@ function decoded(text: string): string {
     // The browser knows every named character; the match holds nothing that could be a tag.
     const reference = document.createElement("textarea");
     reference.innerHTML = match;
-    return reference.value;
+    const { value } = reference;
+    // It also takes an old name from the start of a longer word, as `&para` from `&params;`.
+    return value.length > 1 && value.endsWith(";") ? match : value;
   });
 }
 
@@ -294,7 +323,7 @@ function inlineCode(node: SyntaxNode, drawing: Drawing): ReactNode {
     end -= 1;
   }
   return (
-    <code className="rounded-sm bg-muted px-1 font-mono text-xs whitespace-normal">
+    <code className="rounded-sm bg-muted px-1 font-mono text-xs whitespace-pre-wrap">
       {inline(node, start, end, drawing)}
     </code>
   );
@@ -304,11 +333,7 @@ function inlineCode(node: SyntaxNode, drawing: Drawing): ReactNode {
  * `label` as a link to `address`; null where the page may not open it: inside another link, an
  * address that isn't web or mail, or one that a masked secret leaves incomplete.
  */
-function link(
-  { address, title }: { address: string; title?: string | undefined },
-  label: ReactNode,
-  drawing: Drawing,
-): ReactNode {
+function link(address: string, label: ReactNode, drawing: Drawing): ReactNode {
   if (drawing.isInLink || hasSecret(address) || !URL.canParse(address)) return null;
   const { protocol, href } = new URL(address);
   if (!LINK_PROTOCOLS.has(protocol)) return null;
@@ -317,7 +342,6 @@ function link(
       href={href}
       target="_blank"
       rel="noreferrer"
-      title={title}
       className="text-primary underline underline-offset-2"
     >
       {label}
@@ -335,12 +359,13 @@ function bareLink(node: SyntaxNode, drawing: Drawing): ReactNode {
   let scheme = "";
   if (/^www\./i.test(address)) scheme = "http://";
   else if (!/^[a-z][\w+.-]*:/i.test(address)) scheme = "mailto:";
-  return link({ address: scheme + address }, address, drawing);
+  return link(scheme + address, address, drawing);
 }
 
 /**
- * `[label](address)` as a link. An image, a link that can't open and one that holds a secret, whose
- * reveal can't sit inside a link, show their label and then their address.
+ * `[label](address)` as a link. An image, a link that can't open, one with a title, which could pass
+ * for its address, and one that holds a secret, whose reveal can't sit inside a link, show their
+ * label and then their address.
  */
 function labelledLink(node: SyntaxNode, drawing: Drawing): ReactNode {
   const url = node.getChildren("URL").at(-1);
@@ -350,26 +375,21 @@ function labelledLink(node: SyntaxNode, drawing: Drawing): ReactNode {
   if (url === undefined || open == null || close == null || sliceOf(open, drawing) !== "(") {
     return inline(node, node.from, node.to, drawing);
   }
-  const label = inline(node, node.firstChild?.to ?? node.from, close.from, {
-    ...drawing,
-    isInLink: true,
-  });
+  const labelStart = node.firstChild?.to ?? node.from;
+  const label = inline(node, labelStart, close.from, { ...drawing, isInLink: true });
   const address = decoded(sliceOf(url, drawing).replace(/^<(.*)>$/, "$1"));
-  if (node.name === "Link" && !hasSecret(sliceOf(node, drawing))) {
-    const title = node.getChild("LinkTitle");
-    const opened = link(
-      {
-        address,
-        title: title === null ? undefined : decoded(sliceOf(title, drawing).slice(1, -1)),
-      },
-      label,
-      drawing,
-    );
+  if (
+    node.name === "Link" &&
+    node.getChild("LinkTitle") === null &&
+    drawing.text.slice(labelStart, close.from).trim() !== "" &&
+    !hasSecret(sliceOf(node, drawing))
+  ) {
+    const opened = link(address, label, drawing);
     if (opened !== null) return opened;
   }
   return (
     <>
-      {label} ({link({ address }, address, drawing) ?? written(url.from, url.to, drawing)}
+      {label} ({link(address, address, drawing) ?? written(url.from, url.to, drawing)}
       {/* The title, if any, and the closing `)`. */}
       {written(url.to, node.to, drawing)}
     </>
