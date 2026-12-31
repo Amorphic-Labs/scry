@@ -1033,6 +1033,38 @@ output = "1"
     }
 
     #[test]
+    fn gpt_5_6_prices_follow_openais_price_changes_by_day() {
+        let catalog = price_catalog();
+        // Input and output in cents per million tokens, at standard speed and a short prompt.
+        for (model, on, cents) in [
+            ("gpt-5.6-luna", "2026-07-29", [100, 600]),
+            ("gpt-5.6-luna", "2026-07-30", [20, 120]),
+            ("gpt-5.6-terra", "2026-07-29", [250, 1500]),
+            ("gpt-5.6-terra", "2026-07-30", [200, 1200]),
+            ("gpt-5.6-sol", "2026-08-20", [500, 3000]),
+            ("gpt-5.6-sol", "2026-08-21", [400, 2000]),
+            ("gpt-5.6-sol", "2026-11-30", [400, 2000]),
+            ("gpt-5.6", "2026-12-01", [500, 3000]),
+        ] {
+            let prices = &catalog.resolve(model).expect("priced").prices;
+            let priced = [TokenBucket::InputUncached, TokenBucket::Output].map(|bucket| {
+                prices
+                    .iter()
+                    .filter(|p| {
+                        p.bucket == bucket
+                            && p.speed == PriceSpeed::Standard
+                            && p.prompt_tier == PromptTier::Base
+                            && p.service_tier.is_empty()
+                            && p.effective_from <= day(on)
+                    })
+                    .max_by_key(|p| p.effective_from)
+                    .map(|p| p.nano_usd_per_mtok / 10_000_000)
+            });
+            assert_eq!(priced, cents.map(Some), "{model} on {on}");
+        }
+    }
+
+    #[test]
     fn antigravity_selections_and_responses_resolve_to_the_same_rates() {
         for (selected, response, model) in [
             ("gemini-helium-high", "gemini-4-helium", "gemini-helium"),

@@ -613,6 +613,118 @@ cache_write_1h = "300.00"
 output = "450.00"
 
 [[model]]
+# GPT-6.2 Astra launched November 17 (https://developers.openai.com/api/docs/changelog). Context
+# window from https://developers.openai.com/api/docs/models/gpt-6.2-astra.
+# starts_with empty: the model page gives the bare id alone.
+# The pricing page's Flex table has no row for it, so a flex call takes the Standard rows.
+id = "gpt-6.2-astra"
+equals = ["gpt-6.2-astra"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-12-30"
+effective_from = "2026-11-17"
+
+# verbatim, "Standard" table, short context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "8.00"
+cache_read = "0.40"
+cache_write_5m = "10.00"
+cache_write_1h = "20.00"
+output = "40.00"
+
+# verbatim, "Standard" table, long context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "16.00"
+cache_read = "0.80"
+cache_write_5m = "20.00"
+cache_write_1h = "40.00"
+output = "60.00"
+
+# verbatim, "Fast" table, short context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "16.00"
+cache_read = "0.80"
+cache_write_5m = "20.00"
+cache_write_1h = "40.00"
+output = "80.00"
+
+# verbatim, "Fast" table, long context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "32.00"
+cache_read = "1.60"
+cache_write_5m = "40.00"
+cache_write_1h = "80.00"
+output = "120.00"
+
+# verbatim, "Ultrafast" table, the promotion through February 28, 2027 (Pacific time), short context
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "24.00"
+cache_read = "1.20"
+cache_write_5m = "30.00"
+cache_write_1h = "60.00"
+output = "120.00"
+
+# verbatim, "Ultrafast" table, the promotion through February 28, 2027 (Pacific time), long context
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "48.00"
+cache_read = "2.40"
+cache_write_5m = "60.00"
+cache_write_1h = "120.00"
+output = "180.00"
+
+# from the day the promotion ends, 6 times the Standard rate; UTC days, as GPT-6.2 Sol's, short context
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2027-03-01"
+input_uncached = "48.00"
+cache_read = "2.40"
+cache_write_5m = "60.00"
+cache_write_1h = "120.00"
+output = "240.00"
+
+# from the day the promotion ends, 6 times the Standard rate; UTC days, as GPT-6.2 Sol's, long context
+[[model.price]]
+speed = "ultrafast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2027-03-01"
+input_uncached = "96.00"
+cache_read = "4.80"
+cache_write_5m = "120.00"
+cache_write_1h = "240.00"
+output = "360.00"
+
+[[model]]
 # GPT-6.2 Sol. Context window from https://developers.openai.com/api/docs/models/gpt-6.2-sol.
 # starts_with empty: the model page lists the bare id as its only snapshot.
 # Short context: "<=272K input tokens. Long context: >272K input tokens." (pricing page; model page: "For requests with more than 272K input tokens, input and cache rates double" and "output costs 1.5 times the short-context rate for the full request")
@@ -1084,6 +1196,475 @@ cache_read = "0.80"
 cache_write_5m = "10.00"
 cache_write_1h = "20.00"
 output = "30.00"
+
+[[model]]
+# GPT-5.6 Sol. "GPT-5.6 Sol now costs $4 per million input tokens and $20 per million output
+# tokens" (https://developers.openai.com/api/docs/changelog, August 21), a promotion that the pricing
+# page said ran until November 30. Its other rates are those the page showed then, as a dated copy
+# in https://github.com/jhlee0409/omnilogue/blob/main/docs/pricing-sources/openai.md records them;
+# a 12-hour cache write is 2.5 times the input rate, by the model page.
+# genai-prices prices every day at the list rate.
+id = "gpt-5.6-sol"
+equals = ["gpt-5.6-sol", "gpt-5-6-sol", "gpt-5.6", "gpt-5-6"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-12-30"
+
+# "Standard" table, the list rate, short context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "5.00"
+cache_read = "0.50"
+cache_write_5m = "6.25"
+cache_write_1h = "12.50"
+output = "30.00"
+
+# "Standard" table, the list rate, long context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "10.00"
+cache_read = "1.00"
+cache_write_5m = "12.50"
+cache_write_1h = "25.00"
+output = "45.00"
+
+# "Flex" table, the list rate, half of Standard, short context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+input_uncached = "2.50"
+cache_read = "0.25"
+cache_write_5m = "3.125"
+cache_write_1h = "6.25"
+output = "15.00"
+
+# "Flex" table, the list rate, half of Standard, long context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+input_uncached = "5.00"
+cache_read = "0.50"
+cache_write_5m = "6.25"
+cache_write_1h = "12.50"
+output = "22.50"
+
+# "Fast" table, the list rate, twice Standard, short context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "10.00"
+cache_read = "1.00"
+cache_write_5m = "12.50"
+cache_write_1h = "25.00"
+output = "60.00"
+
+# "Fast" table, the list rate, twice Standard, long context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "20.00"
+cache_read = "2.00"
+cache_write_5m = "25.00"
+cache_write_1h = "50.00"
+output = "90.00"
+
+# "Standard" table, the promotion, short context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2026-08-21"
+input_uncached = "4.00"
+cache_read = "0.40"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "20.00"
+
+# "Standard" table, the promotion, long context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2026-08-21"
+input_uncached = "8.00"
+cache_read = "0.80"
+cache_write_5m = "10.00"
+cache_write_1h = "20.00"
+output = "30.00"
+
+# "Flex" table, the promotion, half of Standard, short context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+effective_from = "2026-08-21"
+input_uncached = "2.00"
+cache_read = "0.20"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "10.00"
+
+# "Flex" table, the promotion, half of Standard, long context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+effective_from = "2026-08-21"
+input_uncached = "4.00"
+cache_read = "0.40"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "15.00"
+
+# "Fast" table, the promotion, twice Standard, short context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2026-08-21"
+input_uncached = "8.00"
+cache_read = "0.80"
+cache_write_5m = "10.00"
+cache_write_1h = "20.00"
+output = "40.00"
+
+# "Fast" table, the promotion, twice Standard, long context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2026-08-21"
+input_uncached = "16.00"
+cache_read = "1.60"
+cache_write_5m = "20.00"
+cache_write_1h = "40.00"
+output = "60.00"
+
+# "Standard" table, the list rate again, short context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2026-12-01"
+input_uncached = "5.00"
+cache_read = "0.50"
+cache_write_5m = "6.25"
+cache_write_1h = "12.50"
+output = "30.00"
+
+# "Standard" table, the list rate again, long context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2026-12-01"
+input_uncached = "10.00"
+cache_read = "1.00"
+cache_write_5m = "12.50"
+cache_write_1h = "25.00"
+output = "45.00"
+
+# "Flex" table, the list rate again, half of Standard, short context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+effective_from = "2026-12-01"
+input_uncached = "2.50"
+cache_read = "0.25"
+cache_write_5m = "3.125"
+cache_write_1h = "6.25"
+output = "15.00"
+
+# "Flex" table, the list rate again, half of Standard, long context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+effective_from = "2026-12-01"
+input_uncached = "5.00"
+cache_read = "0.50"
+cache_write_5m = "6.25"
+cache_write_1h = "12.50"
+output = "22.50"
+
+# "Fast" table, the list rate again, twice Standard, short context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2026-12-01"
+input_uncached = "10.00"
+cache_read = "1.00"
+cache_write_5m = "12.50"
+cache_write_1h = "25.00"
+output = "60.00"
+
+# "Fast" table, the list rate again, twice Standard, long context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2026-12-01"
+input_uncached = "20.00"
+cache_read = "2.00"
+cache_write_5m = "25.00"
+cache_write_1h = "50.00"
+output = "90.00"
+
+[[model]]
+# GPT-5.6 Terra. "Starting July 30, GPT-5.6 Luna costs 80% less, while GPT-5.6 Terra costs 20%
+# less" (https://developers.openai.com/api/docs/changelog, July 30). genai-prices has the rates from
+# before for every day. They stay here up to July 29, without a 12-hour cache write, which it
+# doesn't list.
+id = "gpt-5.6-terra"
+equals = ["gpt-5.6-terra", "gpt-5-6-terra"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-12-30"
+
+# genai-prices' rates before the cut, short context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "2.50"
+cache_read = "0.25"
+cache_write_5m = "3.125"
+output = "15.00"
+
+# genai-prices' rates before the cut, long context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "5.00"
+cache_read = "0.50"
+cache_write_5m = "6.25"
+output = "22.50"
+
+# verbatim, "Standard" table, short context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2026-07-30"
+input_uncached = "2.00"
+cache_read = "0.20"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "12.00"
+
+# verbatim, "Standard" table, long context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2026-07-30"
+input_uncached = "4.00"
+cache_read = "0.40"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "18.00"
+
+# verbatim, "Flex" table, short context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+effective_from = "2026-07-30"
+input_uncached = "1.00"
+cache_read = "0.10"
+cache_write_5m = "1.25"
+cache_write_1h = "2.50"
+output = "6.00"
+
+# verbatim, "Flex" table, long context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+effective_from = "2026-07-30"
+input_uncached = "2.00"
+cache_read = "0.20"
+cache_write_5m = "2.50"
+cache_write_1h = "5.00"
+output = "9.00"
+
+# verbatim, "Fast" table, short context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2026-07-30"
+input_uncached = "4.00"
+cache_read = "0.40"
+cache_write_5m = "5.00"
+cache_write_1h = "10.00"
+output = "24.00"
+
+# verbatim, "Fast" table, long context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2026-07-30"
+input_uncached = "8.00"
+cache_read = "0.80"
+cache_write_5m = "10.00"
+cache_write_1h = "20.00"
+output = "36.00"
+
+[[model]]
+# GPT-5.6 Luna. "Starting July 30, GPT-5.6 Luna costs 80% less, while GPT-5.6 Terra costs 20%
+# less" (https://developers.openai.com/api/docs/changelog, July 30). genai-prices has the rates from
+# before for every day. They stay here up to July 29, without a 12-hour cache write, which it
+# doesn't list.
+id = "gpt-5.6-luna"
+equals = ["gpt-5.6-luna", "gpt-5-6-luna"]
+starts_with = []
+context_window_tokens = 1050000
+long_prompt_above_tokens = 272000
+source = "https://developers.openai.com/api/docs/pricing"
+read_on = "2026-12-30"
+
+# genai-prices' rates before the cut, short context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+input_uncached = "1.00"
+cache_read = "0.10"
+cache_write_5m = "1.25"
+output = "6.00"
+
+# genai-prices' rates before the cut, long context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+input_uncached = "2.00"
+cache_read = "0.20"
+cache_write_5m = "2.50"
+output = "9.00"
+
+# verbatim, "Standard" table, short context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2026-07-30"
+input_uncached = "0.20"
+cache_read = "0.02"
+cache_write_5m = "0.25"
+cache_write_1h = "0.50"
+output = "1.20"
+
+# verbatim, "Standard" table, long context
+[[model.price]]
+speed = "standard"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2026-07-30"
+input_uncached = "0.40"
+cache_read = "0.04"
+cache_write_5m = "0.50"
+cache_write_1h = "1.00"
+output = "1.80"
+
+# verbatim, "Flex" table, short context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "base"
+effective_from = "2026-07-30"
+input_uncached = "0.10"
+cache_read = "0.01"
+cache_write_5m = "0.125"
+cache_write_1h = "0.25"
+output = "0.60"
+
+# verbatim, "Flex" table, long context
+[[model.price]]
+speed = "standard"
+service_tier = "flex"
+region = ""
+prompt_tier = "long"
+effective_from = "2026-07-30"
+input_uncached = "0.20"
+cache_read = "0.02"
+cache_write_5m = "0.25"
+cache_write_1h = "0.50"
+output = "0.90"
+
+# verbatim, "Fast" table, short context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "base"
+effective_from = "2026-07-30"
+input_uncached = "0.40"
+cache_read = "0.04"
+cache_write_5m = "0.50"
+cache_write_1h = "1.00"
+output = "2.40"
+
+# verbatim, "Fast" table, long context
+[[model.price]]
+speed = "fast"
+service_tier = ""
+region = ""
+prompt_tier = "long"
+effective_from = "2026-07-30"
+input_uncached = "0.80"
+cache_read = "0.08"
+cache_write_5m = "1.00"
+cache_write_1h = "2.00"
+output = "3.60"
 
 [[model]]
 # GPT-6 Rosalind (life sciences; trusted-access program only). Only a Standard table is published.
