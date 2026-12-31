@@ -665,7 +665,8 @@ for (const width of [390, 1440]) {
   }) => {
     await page.setViewportSize({ width, height: 900 });
     await load(page, "/", "typical");
-    const trend = page.getByRole("button", { name: "New tokens trend" });
+    // Total tokens has a tile to its left at both widths.
+    const trend = page.getByRole("button", { name: "Total tokens trend" });
     await trend.scrollIntoViewIfNeeded();
     const box = await trend.boundingBox();
     if (box === null) throw new Error("the trend has no bounds");
