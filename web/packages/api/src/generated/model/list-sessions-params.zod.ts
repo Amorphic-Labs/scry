@@ -25,6 +25,7 @@ export const ListSessionsParams = zod.object({
   "direction": zod.enum(['asc', 'desc']).optional(),
   "running_first": zod.boolean().optional(),
   "basis": zod.enum(['total', 'spent', 'plan_value']).optional().describe('Which money a cost counts: `total` (the default), every call at API prices, every billing kind\nadded; `spent`, money spent, the `metered` and `overflow` estimates; or `plan_value`, the\n`included` estimate at API prices.'),
+  "first_prompts": zod.boolean().optional(),
   "page_token": zod.string().optional(),
   "limit": zod.int().min(1).max(listSessionsParamsLimitMax).optional()
 })

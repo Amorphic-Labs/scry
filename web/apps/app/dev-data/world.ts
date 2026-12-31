@@ -323,6 +323,16 @@ const OBJECTS = [
   "Postgres index on settlement_lines",
 ];
 
+const PROMPT_OPENERS = ["can you", "please", "let's", "we need to"];
+
+const PROMPT_DETAILS = [
+  "it broke after the last deploy",
+  "keep the public API as it is",
+  "check what the last PR changed first",
+  "and write a test that fails without it",
+  "the on-call notes have the details",
+];
+
 const LONG_TITLE_TAIL =
   " and then reconcile every downstream consumer of the settlement ledger, including the quarterly export, the auditor's read replica, the webhook relay's dead-letter queue and the three dashboards that still read the legacy column names";
 
@@ -912,12 +922,20 @@ function sessionBuilder(context: BuildContext) {
         : `${rng.pick(VERBS)} ${rng.pick(OBJECTS)}${isLong ? LONG_TITLE_TAIL : ""}`;
     const status = statusFor(isRunning);
     const isOrchestrated = parent === null && rng.chance(0.3);
+    // Codex titles a session only when its person renames it. A stream of its own, so the draws
+    // don't move the rest of the world.
+    const namingRng = rngFor(`${id}/name`);
+    const isUnnamed =
+      rng.chance(0.03) || (parent === null && harness === "codex" && namingRng.chance(0.8));
+    const isUntitled = isUnnamed && !isOrchestrated;
+    const firstPrompt = `${namingRng.pick(PROMPT_OPENERS)} ${namingRng.pick(VERBS).toLowerCase()} ${namingRng.pick(OBJECTS)}, ${namingRng.pick(PROMPT_DETAILS)}`;
     const summary: SessionSummary = {
       id,
       harness,
       harness_version: harness === "codex" ? "0.165.0" : "2.1.312",
       entrypoint: harness === "claude-code" ? "cli" : null,
-      title: rng.chance(0.03) ? null : title,
+      title: isUntitled ? null : title,
+      first_prompt: isUntitled && relation !== "subagent" ? firstPrompt : null,
       cwd,
       git_branch: branch,
       codex_git_commit: harness === "codex" ? rng.hex(40) : null,

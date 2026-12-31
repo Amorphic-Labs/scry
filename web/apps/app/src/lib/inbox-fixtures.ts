@@ -8,6 +8,7 @@ export const SESSION = {
   id: SESSION_ID,
   harness: "claude-code",
   title: "Fix the build",
+  first_prompt: null,
   cwd: "/work/repo",
   git_branch: "feat/x",
 };

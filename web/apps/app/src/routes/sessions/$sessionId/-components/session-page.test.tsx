@@ -3140,6 +3140,18 @@ function pullRequests(count: number, repository = "acme/notes") {
   });
 }
 
+test("an untitled session's page is headed by its first prompt", RENDER_TIMEOUT, async () => {
+  const prompt = "Why does the import stall?";
+  server.use(
+    getGetSessionMockHandler(sessionDetail({ id: SESSION_ID, title: null, first_prompt: prompt })),
+  );
+  renderPage(`/sessions/${SESSION_ID}?tab=timeline`);
+
+  expect(await screen.findByRole("heading", { level: 1, name: prompt })).toBeDefined();
+  const header = screen.getByRole("region", { name: "Session" });
+  expect(within(header).getByText(prompt).className).toContain("muted-to-ellipsis");
+});
+
 test(
   "the header caps its facts: the highest-numbered three of twelve pull requests and +9, the most-used model and +1, a long branch cut in its middle",
   RENDER_TIMEOUT,

@@ -77,6 +77,7 @@ test.each([
       expect(params.get("sort")).toBe("started");
       expect(params.get("direction")).toBe("desc");
       expect(params.get("running_first")).toBe("false");
+      expect(params.get("first_prompts")).toBe("false");
       expect(params.get("background")).toBeNull();
     }
   },

@@ -1,4 +1,5 @@
 import { displayTag } from "#/lib/display-tag";
+import { SessionName } from "#/components/session-name";
 import { parallelSessionNames, sessionName } from "#/lib/session-name";
 import type {
   GetSessionQueryError,
@@ -247,7 +248,7 @@ function NodeRow({
             <TruncatedText
               render={<Link to="/sessions/$sessionId" params={{ sessionId: session.id }} />}
             >
-              {name}
+              <SessionName isPrompt={session.first_prompt !== null}>{name}</SessionName>
             </TruncatedText>
             {session.relation !== null && (
               <Badge className="shrink-0">{displayTag(session.relation)}</Badge>

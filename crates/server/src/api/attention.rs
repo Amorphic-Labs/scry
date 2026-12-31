@@ -16,10 +16,11 @@ use scry_query::{CompiledQuery, Param, ParamValue, Statement};
 use scry_schema::{
     InboxFingerprint, InvalidSubjectRefError, SessionId, SubjectKind, SubjectRef, TenantId,
 };
+use scry_store::ReaderPool;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::sessions::{ToolKind, WaitKind};
+use super::sessions::{ToolKind, WaitKind, first_prompt_lines};
 use super::{JsonBody, ListRange, Params, RangeParams};
 use crate::caller::Caller;
 use crate::monitors::{self, Alert};
@@ -84,6 +85,10 @@ pub(crate) struct InboxSession {
     /// Its title, from the harness, else its orchestrator's thread; null when none.
     #[schema(required = true)]
     pub(crate) title: Option<String>,
+    /// The first line a person typed into it, for the web app to show in the title's place; null
+    /// when it has a title or no readable prompt, and for a subagent.
+    #[schema(required = true)]
+    pub(crate) first_prompt: Option<String>,
     /// Its working folder; null when unknown.
     #[schema(required = true)]
     pub(crate) cwd: Option<String>,
@@ -284,36 +289,13 @@ pub(crate) async fn inbox(
         }))
         .collect();
 
-    // The labels of the sessions the items name, in one read.
     let session_ids: Vec<SessionId> = produced
         .iter()
         .filter_map(|(item, _)| item.session_id)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let sessions: BTreeMap<SessionId, InboxSession> = if session_ids.is_empty() {
-        BTreeMap::new()
-    } else {
-        app.stores
-            .clickhouse
-            .fetch(&attention::inbox_sessions(tenant, &session_ids))
-            .await
-            .map_err(Problem::internal)?
-            .into_iter()
-            .map(|row| {
-                (
-                    row.id,
-                    InboxSession {
-                        id: row.id.to_string(),
-                        harness: Some(row.harness.to_string()),
-                        title: row.title,
-                        cwd: row.cwd,
-                        git_branch: row.git_branch,
-                    },
-                )
-            })
-            .collect()
-    };
+    let sessions = fetch_sessions(&app, caller, tenant, &session_ids).await?;
 
     // Each item with its acknowledgement and the mute in force over it. An item owns a copy of
     // its session's label and of its mute, since the API sends both with each item.
@@ -327,6 +309,7 @@ pub(crate) async fn inbox(
                     id: id.to_string(),
                     harness: None,
                     title: None,
+                    first_prompt: None,
                     cwd: None,
                     git_branch: None,
                 })
@@ -366,6 +349,48 @@ pub(crate) async fn inbox(
             ))
     });
     Ok(Json(Inbox { items }))
+}
+
+/// The labels of the sessions `ids` name, by id, in one read of what names them and one of the
+/// untitled ones' first prompts; none for a session scry holds no row for.
+async fn fetch_sessions(
+    app: &App,
+    caller: Caller,
+    tenant: TenantId,
+    ids: &[SessionId],
+) -> Result<BTreeMap<SessionId, InboxSession>, Problem> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut sessions: BTreeMap<SessionId, InboxSession> = app
+        .stores
+        .clickhouse
+        .fetch(&attention::inbox_sessions(tenant, ids))
+        .await
+        .map_err(Problem::internal)?
+        .into_iter()
+        .map(|row| {
+            (
+                row.id,
+                InboxSession {
+                    id: row.id.to_string(),
+                    harness: Some(row.harness.to_string()),
+                    title: row.title,
+                    first_prompt: None,
+                    cwd: row.cwd,
+                    git_branch: row.git_branch,
+                },
+            )
+        })
+        .collect();
+    let names = sessions
+        .values()
+        .map(|session| (session.id.as_str(), session.title.as_deref()));
+    let prompts = first_prompt_lines(app, caller, ReaderPool::Shared, names).await?;
+    for session in sessions.values_mut() {
+        session.first_prompt = prompts.get(&session.id).cloned();
+    }
+    Ok(sessions)
 }
 
 /// Whether an episode that opened at `opened_at` and resolved at `resolved_at` (null while it is

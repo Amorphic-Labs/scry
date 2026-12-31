@@ -3204,6 +3204,15 @@
             }
           },
           {
+            "name": "first_prompts",
+            "in": "query",
+            "description": "Whether to read the untitled sessions' `first_prompt`: true when absent. A caller that shows no session's name sends false, which leaves each null and reads no message text.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "page_token",
             "in": "query",
             "description": "The previous page's `next_page_token`; absent for the first page. An endpoint whose token\nfixes more of its first page's request says so in its description.",
@@ -6184,11 +6193,15 @@
       "InboxSession": {
         "type": "object",
         "description": "The session an item happened in, as the inbox labels it.",
-        "required": ["id", "harness", "title", "cwd", "git_branch"],
+        "required": ["id", "harness", "title", "first_prompt", "cwd", "git_branch"],
         "properties": {
           "cwd": {
             "type": ["string", "null"],
             "description": "Its working folder; null when unknown."
+          },
+          "first_prompt": {
+            "type": ["string", "null"],
+            "description": "The first line a person typed into it, for the web app to show in the title's place; null\nwhen it has a title or no readable prompt, and for a subagent."
           },
           "git_branch": {
             "type": ["string", "null"],
@@ -9330,6 +9343,7 @@
           "session_id",
           "harness",
           "title",
+          "first_prompt",
           "cwd",
           "model",
           "turn_count",
@@ -9348,6 +9362,10 @@
           "cwd": {
             "type": ["string", "null"],
             "description": "Its working folder; null when unknown or before its facts are stored."
+          },
+          "first_prompt": {
+            "type": ["string", "null"],
+            "description": "The first line a person typed into it, for the web app to show in the title's place; null\nwhen it has a title or no readable prompt, for a subagent, and in every MCP answer."
           },
           "harness": {
             "type": "string",
@@ -9641,6 +9659,7 @@
           "harness_version",
           "entrypoint",
           "title",
+          "first_prompt",
           "cwd",
           "git_branch",
           "codex_git_commit",
@@ -9774,6 +9793,10 @@
             "format": "int64",
             "description": "Its tool calls that ended in an error.",
             "minimum": 0
+          },
+          "first_prompt": {
+            "type": ["string", "null"],
+            "description": "The first line a person typed into it, for the web app to show in the title's place; null\nwhen it has a title or no readable prompt, for a subagent, and in every MCP answer."
           },
           "git_branch": {
             "type": ["string", "null"],

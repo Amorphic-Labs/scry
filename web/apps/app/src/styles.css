@@ -68,6 +68,14 @@
   content: var(--tw-content);
 }
 
+/* Text muted together with the ellipsis that cuts it, which takes the truncating element's colour. */
+@utility muted-to-ellipsis {
+  &,
+  .truncate:has(> &) {
+    color: var(--muted-foreground);
+  }
+}
+
 /* An SVG label's halo: its stroke paints under its fill. */
 @utility paint-stroke {
   paint-order: stroke;

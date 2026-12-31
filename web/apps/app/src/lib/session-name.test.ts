@@ -4,6 +4,7 @@ import { parallelSessionNames, sessionName } from "./session-name";
 
 const session = {
   title: null,
+  first_prompt: null,
   project: "example.org/harbor/ledger",
   cwd: "/work/checkout",
   start: "2026-01-01T12:00:00Z",
@@ -40,4 +41,12 @@ test("only matching untitled sessions get numbers, independent of list order", (
     ["b", `#2 · ${sessionName(session)}`],
   ]);
   expect(parallelSessionNames(rows.toReversed())).toEqual(labels);
+});
+
+test("a first prompt names a session with no title, before its project, and takes no number", () => {
+  const prompted = { ...session, first_prompt: "Why does the import stall?" };
+  expect(sessionName(prompted)).toBe("Why does the import stall?");
+  expect(sessionName({ ...prompted, title: "Review totals" })).toBe("Review totals");
+  const rows = ["a", "b"].map((id) => ({ session: { ...prompted, id } }));
+  expect(parallelSessionNames(rows)).toEqual(new Map());
 });

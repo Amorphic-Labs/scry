@@ -660,3 +660,42 @@ async fn a_tenants_acknowledgements_and_mutes_are_its_own() {
         assert_eq!(subjects, mutes);
     }
 }
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn an_item_names_an_untitled_session_by_its_first_prompt() {
+    let (_database, app) = installed_app("attention-first-prompt").await;
+    let now = super::clock();
+    write_inbox(&app, now).await;
+    let client = client_on(app.stores.clickhouse.database());
+    let row = format!(
+        "'{}', unhex('{:032x}'), '2026-11-01 10:00:00', 'claude-code.transcript', unhex('{SESSION}')",
+        site_tenant(),
+        0xd1
+    );
+    for statement in [
+        format!(
+            "INSERT INTO core_message (tenant_id, event_id, ts, stream, session_id, role, \
+             is_injected) VALUES ({row}, 'user', false)"
+        ),
+        format!(
+            "INSERT INTO core_content_messages (tenant_id, event_id, ts, stream, session_id, \
+             blocks, text) VALUES ({row}, '[]', 'Fix the parser\\nIt drops rows')"
+        ),
+    ] {
+        client.query(&statement).execute().await.expect("inserts");
+    }
+
+    let (status, _, inbox) = send(&app, "GET", &inbox_uri(now), None).await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    for item in inbox["items"].as_array().expect("items") {
+        let session = &item["session"];
+        let expected = if session["id"] == SESSION {
+            json!("Fix the parser")
+        } else {
+            Value::Null
+        };
+        assert_eq!(session["first_prompt"], expected, "{item}");
+        assert_eq!(session["title"], Value::Null);
+    }
+}

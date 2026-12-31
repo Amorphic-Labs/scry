@@ -24,7 +24,9 @@ import { useHasShown } from "#/lib/has-shown";
 import { useImportingMessage } from "#/lib/history-import";
 import { queryPanelState } from "#/lib/query-panel-state";
 import type { TimeWindow } from "#/lib/time-range";
+import { SessionName } from "#/components/session-name";
 import { SpendAmount } from "#/components/spend-amount";
+import { givenName } from "#/lib/session-name";
 import { Swatch } from "#/components/ui/swatch";
 import { figureAnswer } from "#/routes/usage/-components/usage-queries";
 import { billingAmounts } from "#/routes/usage/-components/usage-data";
@@ -141,9 +143,9 @@ function CostliestRow({
   const wholeAmount = basisAmount(whole, basis);
   const own =
     tree === null ? null : basisAmount(dollarAmounts(tree.own_cost_estimated_nano_usd), basis);
-  const hasTitle = row.title !== null && row.title.trim() !== "";
-  const fallback = row.cwd === null ? modelName(row.model) : folderName(row.cwd);
-  const title = hasTitle ? row.title : fallback;
+  const given = givenName(row);
+  const title = given ?? (row.cwd === null ? modelName(row.model) : folderName(row.cwd));
+  const name = <SessionName isPrompt={row.first_prompt !== null}>{title}</SessionName>;
   // The tree's facts as the shared hover card's rows (web/DESIGN.md "Hover cards"): its money per
   // billing kind, then its children, context peak and cache rebuild.
   const facts = tree !== null && (
@@ -221,9 +223,9 @@ function CostliestRow({
           }
           variant="row-link"
           className="flex-1 shrink"
-          {...(hasTitle ? {} : { tip: row.session_id })}
+          {...(given === null ? { tip: row.session_id } : {})}
         >
-          {title}
+          {name}
         </TruncatedText>
         {!isOpen && facts !== false && <div className="sr-only">{facts}</div>}
         {/* The card opens beside the bar's cell, in the row's own line, so it covers no row below
@@ -240,7 +242,7 @@ function CostliestRow({
               {bar}
             </TooltipTrigger>
             <TooltipContent side="right">
-              <CardTitle>{title}</CardTitle>
+              <CardTitle>{name}</CardTitle>
               {facts}
               <CardDivider>{ownRows}</CardDivider>
             </TooltipContent>

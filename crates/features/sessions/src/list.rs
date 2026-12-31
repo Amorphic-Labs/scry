@@ -341,6 +341,8 @@ impl RootPage {
 pub struct RootRow {
     /// The session.
     pub id: SessionId,
+    /// Its title; null when none.
+    pub title: Option<String>,
     /// When it started.
     pub start: DateTime<Utc>,
     /// Whether the root was active at the page's effective clock.
@@ -624,7 +626,7 @@ pub fn root_page(page: RootPage) -> CompiledQuery<RootRow> {
         "toUInt64(0)"
     };
     let sql = format!(
-        "SELECT lower(hex(event_id)) AS id, start, is_running, status, harness, \
+        "SELECT lower(hex(event_id)) AS id, title, start, is_running, status, harness, \
             {text_column} AS sort_text, {number_column} AS sort_number, toBool(isNull(sort_value)) AS sort_null \
          FROM {evaluated} WHERE NOT {{has_after:Bool}} OR {continuation} \
          ORDER BY {pin_order}sort_value {direction} NULLS LAST, start DESC, event_id DESC \
@@ -974,6 +976,7 @@ mod tests {
     fn row() -> RootRow {
         RootRow {
             id: format!("{:032x}", 7).parse().expect("a session id"),
+            title: None,
             start: instant(10),
             is_running: false,
             status: StepStatus::Ok,

@@ -26,6 +26,7 @@ import {
 import type { BillingAmounts, SpendBasis } from "#/lib/billing";
 import { harnessName } from "#/lib/harness";
 import { modelName } from "#/lib/model-name";
+import { givenName } from "#/lib/session-name";
 import { dimensionOf } from "#/lib/metric-pages";
 import {
   bucketedTimes,
@@ -603,8 +604,12 @@ export function modelRows(totals: ModelTotals): ModelRow[] {
 /** One of the range's most expensive sessions, as its table row shows it. */
 export interface SessionRow {
   readonly id: string;
-  /** Its title, or its harness and the first 8 hex digits of its id when nothing named it. */
+  /**
+   * Its title, else its first prompt's line, else its harness and the first 8 hex digits of its id.
+   */
   readonly title: string;
+  /** Whether the title is its first prompt's line. */
+  readonly isPrompt: boolean;
   readonly harness: string;
   /** The model it spent the most on, or null when the API knows none. */
   readonly model: string | null;
@@ -627,7 +632,8 @@ export function sessionRows(sessions: CostliestSessionsOutput, basis: SpendBasis
     const shortId = session.session_id.replaceAll(/[^0-9a-f]/giu, "").slice(0, 8);
     return {
       id: session.session_id,
-      title: session.title ?? `${harnessName(session.harness)} ${shortId}`,
+      title: givenName(session) ?? `${harnessName(session.harness)} ${shortId}`,
+      isPrompt: session.first_prompt !== null,
       harness: session.harness,
       // The costliest sessions' API sends an unknown model as the empty string.
       model: session.model === "" ? null : session.model,
