@@ -749,6 +749,7 @@ pub async fn run(
         owners,
         host,
         build: config.build,
+        expiry: config.delete_sessions_after_days,
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
     });
@@ -1179,6 +1180,8 @@ pub(crate) struct App {
     pub(crate) host: HostContext,
     /// The server's build ([`ServerConfig::build`]).
     pub(crate) build: Option<Build>,
+    /// When the server deletes sessions ([`ServerConfig::delete_sessions_after_days`]).
+    pub(crate) expiry: Option<SessionExpiry>,
     /// The re-price pass a price or model-alias edit marks pending.
     pub(crate) pending_reprice: PendingReprice,
     /// The gate a monitor backtest holds while it replays: one backtest at a time, so backtests

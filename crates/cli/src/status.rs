@@ -14,6 +14,7 @@ use scry_server::{
     Alert, AlertList, AlertState, HEALTH_PROBE_TIMEOUT, ServerConfig, Severity, SignInKey,
 };
 use scry_store::server::monitors::COLLECTOR_QUEUE_MONITOR_ID;
+use serde::Deserialize;
 use tokio::net::TcpStream;
 
 use crate::backup::{BackupsSize, InGib};
@@ -157,7 +158,8 @@ pub(crate) struct Report {
     disk: Option<DiskFree>,
     /// `None` when the backups folder can't be read.
     backups: Option<BackupsSize>,
-    /// When sessions expire; `None`, which prints no line, keeps every one.
+    /// When the running server deletes sessions; `None`, which prints no line, while it keeps every
+    /// one or isn't healthy.
     expiry: Option<SessionExpiry>,
     alerts: AlertsRead,
 }
@@ -310,6 +312,11 @@ pub(crate) async fn report(site: &Site) -> Report {
         Health::NotRunning
     };
     let server = fetch_server_health(config.server.port).await;
+    let expiry = if server == Health::Healthy {
+        fetch_expiry(config.server.port).await
+    } else {
+        None
+    };
     let backups = BackupsSize::measure(site)
         .inspect_err(|error| {
             tracing::warn!(error = %format_args!("{error:#}"), "cannot measure the backups");
@@ -331,7 +338,7 @@ pub(crate) async fn report(site: &Site) -> Report {
         parts,
         disk: fetch_disk_free(&config.server).await,
         backups,
-        expiry: config.server.delete_sessions_after_days,
+        expiry,
         alerts: if server == Health::Healthy {
             fetch_alerts(config.server.port, key.as_ref()).await
         } else {
@@ -390,6 +397,21 @@ async fn fetch_server_health(port: u16) -> Health {
         Some(_) => Health::Unhealthy,
         None => Health::NotRunning,
     }
+}
+
+/// When the server on 127.0.0.1:`port` deletes sessions, as it started with: the config file may
+/// have changed since. `None` while it keeps every one, or doesn't say.
+async fn fetch_expiry(port: u16) -> Option<SessionExpiry> {
+    #[derive(Deserialize)]
+    struct Body {
+        delete_sessions_after_days: Option<SessionExpiry>,
+    }
+
+    let request = loopback::get("/api/v0/health", None);
+    let response = fetch_http(port, &request, SERVER_ANSWER_TIMEOUT).await?;
+    let (_, body) = loopback::parse_response(&response)?;
+    let body: Body = serde_json::from_str(body).ok()?;
+    body.delete_sessions_after_days
 }
 
 /// The server's alerts from `GET /api/v0/alerts` on 127.0.0.1:`port`, within
@@ -823,5 +845,19 @@ mod tests {
         let port = closed.local_addr().expect("bound").port();
         drop(closed);
         assert_eq!(fetch_server_health(port).await, Health::NotRunning);
+    }
+
+    #[tokio::test]
+    async fn the_expiry_is_the_one_the_server_says_it_runs_with() {
+        for (body, days) in [
+            (r#"{"delete_sessions_after_days":90}"#, Some(90)),
+            (r#"{"delete_sessions_after_days":null}"#, None),
+            ("{}", None),
+        ] {
+            let reply = format!("HTTP/1.1 200 OK\r\n\r\n{body}");
+            let (port, server) = serve_once(reply.into_bytes(), Duration::ZERO).await;
+            assert_eq!(fetch_expiry(port).await.map(SessionExpiry::days), days);
+            server.await.expect("server ran");
+        }
     }
 }
