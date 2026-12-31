@@ -205,7 +205,14 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   [
     "GET",
     /^\/api\/v0\/health$/,
-    () => ({ body: { build: null, clickhouse: "up", postgres: "up" } }),
+    () => ({
+      body: {
+        build: null,
+        clickhouse: "up",
+        postgres: "up",
+        delete_sessions_after_days: null,
+      },
+    }),
   ],
   ["GET", /^\/api\/v0\/metrics$/, () => ({ body: METRIC_LIST })],
   ["GET", new RegExp(`^/api/v0/metrics/${ID}$`), metricRead],

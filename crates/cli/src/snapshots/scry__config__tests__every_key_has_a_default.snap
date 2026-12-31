@@ -44,6 +44,7 @@ Config {
         replay_disk_headroom_mib: 4096,
         replay_batch_sessions: 100,
         admin_port: 4321,
+        delete_sessions_after_days: None,
         metric_time_zones: None,
         report_to: None,
         containers: ContainerIds {

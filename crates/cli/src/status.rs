@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use scry_agent::{DISK_FREE_BYTES_MIN, free_bytes_on, is_low_on_space};
+use scry_pipeline::SessionExpiry;
 use scry_pipeline::envelope::Build;
 use scry_server::{
     Alert, AlertList, AlertState, HEALTH_PROBE_TIMEOUT, ServerConfig, Severity, SignInKey,
 };
 use scry_store::server::monitors::COLLECTOR_QUEUE_MONITOR_ID;
+use serde::Deserialize;
 use tokio::net::TcpStream;
 
 use crate::backup::{BackupsSize, InGib};
@@ -147,7 +149,7 @@ enum AlertsRead {
 }
 
 /// What `scry status` prints: the binary's build, a line per part with its health, the free disk
-/// space, the backups' size, then the firing critical alerts.
+/// space, the backups' size, when sessions expire, then the firing critical alerts.
 #[derive(Debug)]
 pub(crate) struct Report {
     /// This binary's build ([`crate::BUILD`]).
@@ -156,6 +158,9 @@ pub(crate) struct Report {
     disk: Option<DiskFree>,
     /// `None` when the backups folder can't be read.
     backups: Option<BackupsSize>,
+    /// When the running server deletes sessions; `None`, which prints no line, while it keeps every
+    /// one or isn't healthy.
+    expiry: Option<SessionExpiry>,
     alerts: AlertsRead,
 }
 
@@ -222,6 +227,15 @@ impl fmt::Display for Report {
                 writeln!(f, "{:<11} {} in {count} {noun}", "backups", InGib(*bytes))?;
             }
             None => writeln!(f, "{:<11} unknown", "backups")?,
+        }
+        if let Some(expiry) = self.expiry {
+            let days = expiry.days();
+            let noun = if days == 1 { "day" } else { "days" };
+            writeln!(
+                f,
+                "{:<11} on: a session is deleted after {days} {noun} without activity",
+                "expiry"
+            )?;
         }
         let alerts = match &self.alerts {
             AlertsRead::Listed(alerts) => alerts,
@@ -298,6 +312,11 @@ pub(crate) async fn report(site: &Site) -> Report {
         Health::NotRunning
     };
     let server = fetch_server_health(config.server.port).await;
+    let expiry = if server == Health::Healthy {
+        fetch_expiry(config.server.port).await
+    } else {
+        None
+    };
     let backups = BackupsSize::measure(site)
         .inspect_err(|error| {
             tracing::warn!(error = %format_args!("{error:#}"), "cannot measure the backups");
@@ -319,6 +338,7 @@ pub(crate) async fn report(site: &Site) -> Report {
         parts,
         disk: fetch_disk_free(&config.server).await,
         backups,
+        expiry,
         alerts: if server == Health::Healthy {
             fetch_alerts(config.server.port, key.as_ref()).await
         } else {
@@ -377,6 +397,21 @@ async fn fetch_server_health(port: u16) -> Health {
         Some(_) => Health::Unhealthy,
         None => Health::NotRunning,
     }
+}
+
+/// When the server on 127.0.0.1:`port` deletes sessions, as it started with: the config file may
+/// have changed since. `None` while it keeps every one, or doesn't say.
+async fn fetch_expiry(port: u16) -> Option<SessionExpiry> {
+    #[derive(Deserialize)]
+    struct Body {
+        delete_sessions_after_days: Option<SessionExpiry>,
+    }
+
+    let request = loopback::get("/api/v0/health", None);
+    let response = fetch_http(port, &request, SERVER_ANSWER_TIMEOUT).await?;
+    let (_, body) = loopback::parse_response(&response)?;
+    let body: Body = serde_json::from_str(body).ok()?;
+    body.delete_sessions_after_days
 }
 
 /// The server's alerts from `GET /api/v0/alerts` on 127.0.0.1:`port`, within
@@ -447,6 +482,7 @@ mod tests {
                 bytes: 25 << 30,
                 count: 2,
             }),
+            expiry: Some(90.try_into().expect("a valid expiry")),
             alerts: AlertsRead::Listed(Alerts {
                 critical: vec![CriticalAlert {
                     name: "Pipeline loop failing".into(),
@@ -497,6 +533,7 @@ mod tests {
                     replay_bytes_min: 9 * gib,
                 }),
                 backups: None,
+                expiry: None,
                 alerts: AlertsRead::NoAnswer,
             };
             assert!(
@@ -516,6 +553,7 @@ mod tests {
             parts,
             disk: None,
             backups: None,
+            expiry: None,
             alerts: AlertsRead::NoAnswer,
         };
         assert!(unknown.to_string().ends_with(
@@ -526,6 +564,7 @@ mod tests {
             parts,
             disk: None,
             backups: Some(BackupsSize { bytes: 0, count: 1 }),
+            expiry: None,
             alerts: AlertsRead::Listed(Alerts {
                 critical: Vec::new(),
                 is_collector_queue_filling: false,
@@ -576,6 +615,7 @@ mod tests {
                 parts: healthy,
                 disk: None,
                 backups: None,
+                expiry: None,
                 alerts: AlertsRead::NoAnswer,
             }
             .is_healthy()
@@ -588,6 +628,7 @@ mod tests {
                 parts: starting,
                 disk: None,
                 backups: None,
+                expiry: None,
                 alerts: AlertsRead::NoAnswer,
             }
             .is_healthy()
@@ -696,6 +737,7 @@ mod tests {
             parts,
             disk: None,
             backups: None,
+            expiry: None,
             alerts,
         };
         assert!(
@@ -730,6 +772,7 @@ mod tests {
                 .map(|name| (name, Health::Healthy)),
             disk: None,
             backups: None,
+            expiry: None,
             alerts: AlertsRead::Listed(Alerts {
                 critical: vec![CriticalAlert {
                     name: "x\u{1b}]52;c;aGk=\u{7}".into(),
@@ -802,5 +845,19 @@ mod tests {
         let port = closed.local_addr().expect("bound").port();
         drop(closed);
         assert_eq!(fetch_server_health(port).await, Health::NotRunning);
+    }
+
+    #[tokio::test]
+    async fn the_expiry_is_the_one_the_server_says_it_runs_with() {
+        for (body, days) in [
+            (r#"{"delete_sessions_after_days":90}"#, Some(90)),
+            (r#"{"delete_sessions_after_days":null}"#, None),
+            ("{}", None),
+        ] {
+            let reply = format!("HTTP/1.1 200 OK\r\n\r\n{body}");
+            let (port, server) = serve_once(reply.into_bytes(), Duration::ZERO).await;
+            assert_eq!(fetch_expiry(port).await.map(SessionExpiry::days), days);
+            server.await.expect("server ran");
+        }
     }
 }

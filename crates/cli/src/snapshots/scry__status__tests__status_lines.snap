@@ -10,5 +10,6 @@ agent       not running
 server      healthy
 disk        12.5 GiB free on /
 backups     25.0 GiB in 2 backups
+expiry      on: a session is deleted after 90 days without activity
 alerts      Pipeline loop failing: critical, firing since 2026-11-18 11:06 UTC
 queue       collector queue filling; a request ClickHouse rejects for good may hold it: see https://github.com/Amorphic-Labs/scry/blob/main/deploy/collector-queue/README.md

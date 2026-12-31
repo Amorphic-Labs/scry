@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use scry_pipeline::SessionExpiry;
 use scry_pipeline::envelope::Build;
 use serde::Serialize;
 use tracing::debug;
@@ -24,7 +25,7 @@ pub(crate) enum PartStatus {
     Down,
 }
 
-/// The server's build and its view of the stores it needs.
+/// The server's build, its view of the stores it needs, and when it deletes sessions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub(crate) struct Health {
     /// The commit the server was built from, with `-dirty` when tracked files differed from it;
@@ -35,9 +36,13 @@ pub(crate) struct Health {
     pub(crate) clickhouse: PartStatus,
     /// Postgres answers a query.
     pub(crate) postgres: PartStatus,
+    /// After how many days without activity the server deletes a session, as it started with; null
+    /// while it keeps every session.
+    #[schema(required = true)]
+    pub(crate) delete_sessions_after_days: Option<u16>,
 }
 
-/// Reports the server's build and whether its stores answer.
+/// Reports the server's build, whether its stores answer and when it deletes sessions.
 #[utoipa::path(
     get,
     path = "/api/v0/health",
@@ -57,6 +62,7 @@ pub(crate) async fn health(State(app): State<Arc<App>>) -> Health {
         build: app.build.map(Build::as_str),
         clickhouse,
         postgres,
+        delete_sessions_after_days: app.expiry.map(SessionExpiry::days),
     }
 }
 
@@ -68,6 +74,7 @@ impl IntoResponse for Health {
             build: _,
             clickhouse,
             postgres,
+            delete_sessions_after_days: _,
         } = self;
         let status = match (clickhouse, postgres) {
             (PartStatus::Up, PartStatus::Up) => StatusCode::OK,
@@ -135,6 +142,7 @@ mod tests {
                 build: None,
                 clickhouse,
                 postgres,
+                delete_sessions_after_days: Some(90),
             }
             .into_response();
             assert_eq!(response.status(), code, "{clickhouse:?}, {postgres:?}");
@@ -143,7 +151,12 @@ mod tests {
                 .expect("reads the body");
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&body).expect("a JSON body"),
-                serde_json::json!({"build": null, "clickhouse": clickhouse, "postgres": postgres}),
+                serde_json::json!({
+                    "build": null,
+                    "clickhouse": clickhouse,
+                    "postgres": postgres,
+                    "delete_sessions_after_days": 90,
+                }),
             );
         }
     }

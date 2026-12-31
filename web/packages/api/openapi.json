@@ -513,7 +513,7 @@
     "/api/v0/health": {
       "get": {
         "tags": ["health"],
-        "summary": "Reports the server's build and whether its stores answer.",
+        "summary": "Reports the server's build, whether its stores answer and when it deletes sessions.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -5919,8 +5919,8 @@
       },
       "Health": {
         "type": "object",
-        "description": "The server's build and its view of the stores it needs.",
-        "required": ["build", "clickhouse", "postgres"],
+        "description": "The server's build, its view of the stores it needs, and when it deletes sessions.",
+        "required": ["build", "clickhouse", "postgres", "delete_sessions_after_days"],
         "properties": {
           "build": {
             "type": ["string", "null"],
@@ -5929,6 +5929,12 @@
           "clickhouse": {
             "$ref": "#/components/schemas/PartStatus",
             "description": "ClickHouse answers a query."
+          },
+          "delete_sessions_after_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "After how many days without activity the server deletes a session, as it started with; null\nwhile it keeps every session.",
+            "minimum": 0
           },
           "postgres": {
             "$ref": "#/components/schemas/PartStatus",
@@ -8347,7 +8353,7 @@
           },
           "requested_by": {
             "type": "string",
-            "description": "Who asked: `local` while every caller is the install's one person."
+            "description": "Who asked: `local` for the install's one person, or `expiry` for a session deleted because\n`delete_sessions_after_days` had passed since its last activity."
           },
           "stall": {
             "oneOf": [

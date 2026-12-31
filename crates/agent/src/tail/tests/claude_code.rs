@@ -11,7 +11,8 @@ fn claude_tailers(home: &Path) -> (Vec<Tailer>, mpsc::Receiver<Line>) {
     let (_held_sender, held) = watch::channel(Held::default());
     let (_cursor_sender, cursors) = watch::channel(SavedCursors::default());
     let (sink, lines) = mpsc::channel(256);
-    let tailers = Tailer::for_harnesses(&harnesses, &roots(home), &cursors, &sink, &held, 64);
+    let roots = roots(home);
+    let tailers = Tailer::for_harnesses(&harnesses, &roots, &cursors, &sink, &held, 64, None);
     (tailers, lines)
 }
 

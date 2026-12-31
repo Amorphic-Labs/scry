@@ -7,11 +7,15 @@
  */
 import * as zod from 'zod';
 
+export const healthDeleteSessionsAfterDaysMin = 0;
+
+
 export const Health = zod.object({
   "build": zod.string().nullable().describe('The commit the server was built from, with `-dirty` when tracked files differed from it;\nnull for a build `just build-release` didn\'t make.'),
   "clickhouse": zod.enum(['up', 'down']).describe('ClickHouse answers a query.'),
+  "delete_sessions_after_days": zod.int().min(healthDeleteSessionsAfterDaysMin).nullable().describe('After how many days without activity the server deletes a session, as it started with; null\nwhile it keeps every session.'),
   "postgres": zod.enum(['up', 'down']).describe('Postgres answers a query.')
-}).describe('The server\'s build and its view of the stores it needs.')
+}).describe('The server\'s build, its view of the stores it needs, and when it deletes sessions.')
 
 export type Health = zod.input<typeof Health>;
 export type HealthOutput = zod.output<typeof Health>;

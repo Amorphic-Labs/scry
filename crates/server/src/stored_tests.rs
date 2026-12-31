@@ -9,6 +9,7 @@
 )]
 
 mod compaction;
+mod expiry;
 mod purge;
 mod request;
 mod slow_thresholds;
@@ -1711,6 +1712,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         owners: Box::new([]),
         host: host(),
         build: None,
+        expiry: None,
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
     })
@@ -7010,6 +7012,7 @@ async fn a_started_server_serves_its_build_and_the_api_until_cancelled() {
         host(),
         ServerConfig {
             build: Some(Build::new("0123abc-dirty")),
+            delete_sessions_after_days: Some(90.try_into().expect("a valid expiry")),
             ..ServerConfig::default()
         },
         crate::Listeners {
@@ -7039,7 +7042,12 @@ async fn a_started_server_serves_its_build_and_the_api_until_cancelled() {
     let (_, body) = response.split_once("\r\n\r\n").expect("a body");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(body).expect("a JSON body"),
-        serde_json::json!({"build": "0123abc-dirty", "clickhouse": "up", "postgres": "up"}),
+        serde_json::json!({
+            "build": "0123abc-dirty",
+            "clickhouse": "up",
+            "postgres": "up",
+            "delete_sessions_after_days": 90,
+        }),
     );
 
     cancel.cancel();

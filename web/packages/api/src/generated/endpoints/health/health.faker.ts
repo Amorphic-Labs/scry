@@ -17,5 +17,5 @@ import type {
 } from '../../model';
 
 
-export const getHealthResponseMock = (overrideResponse: Partial<Extract<Health, object>> = {}): Health => ({build: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), clickhouse: faker.helpers.arrayElement(Object.values(PartStatus)), postgres: faker.helpers.arrayElement(Object.values(PartStatus)), ...overrideResponse})
+export const getHealthResponseMock = (overrideResponse: Partial<Extract<Health, object>> = {}): Health => ({build: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), clickhouse: faker.helpers.arrayElement(Object.values(PartStatus)), delete_sessions_after_days: faker.helpers.arrayElement([faker.number.int({min: 0}), null]), postgres: faker.helpers.arrayElement(Object.values(PartStatus)), ...overrideResponse})
 

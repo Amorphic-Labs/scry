@@ -210,6 +210,7 @@ pub(crate) fn home_dir() -> anyhow::Result<PathBuf> {
 mod tests {
     use std::time::Duration;
 
+    use scry_pipeline::SessionExpiry;
     use scry_store::IDS_PER_QUERY;
     use tempfile::tempdir;
     use tokio::sync::Semaphore;
@@ -244,6 +245,35 @@ mod tests {
             (Duration::from_secs(11), Duration::from_secs(13))
         );
         assert!(toml::from_str::<Config>("[server]\ncall_lines_max_wait_seconds = 9\n").is_err());
+    }
+
+    #[test]
+    fn a_session_expiry_is_a_whole_number_of_days_from_1_to_36500() {
+        let parse = |days: &str| {
+            toml::from_str::<Config>(&format!("[server]\ndelete_sessions_after_days = {days}\n"))
+                .map(|config| {
+                    config
+                        .server
+                        .delete_sessions_after_days
+                        .map(SessionExpiry::days)
+                })
+        };
+        for days in [1, 90, 36_500] {
+            assert_eq!(parse(&days.to_string()).expect("parses"), Some(days));
+        }
+        for days in ["0", "-90", "36501", "9223372036854775807"] {
+            let error = parse(days).expect_err("refused").to_string();
+            assert!(
+                error.contains(&format!(
+                    "sessions can't be deleted after {days} days: set 1 to 36500, or remove the \
+                     key to keep every session"
+                )),
+                "{error}"
+            );
+        }
+        for days in ["1.5", "\"90\"", "true"] {
+            assert!(parse(days).is_err(), "{days}");
+        }
     }
 
     #[test]

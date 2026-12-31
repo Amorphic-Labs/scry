@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use rustc_hash::FxHashMap;
 use scry_pipeline::envelope::Build;
-use scry_pipeline::{AgentCursor, Connector, DatabaseCursor, Harness, Roots, Source, SourceCtx};
+use scry_pipeline::{
+    AgentCursor, Connector, DatabaseCursor, Harness, Roots, SessionExpiry, Source, SourceCtx,
+};
 use scry_sanitizer::{Policy, SecretFingerprint};
 use scry_schema::{HarnessKind, HostId, HostName, Person, StreamName, TenantId};
 use serde::Deserialize;
@@ -121,6 +123,9 @@ pub struct Runtime {
     pub roots: Roots,
     /// The largest request the OTLP receivers accept, in bytes: [`AgentConfig`]'s.
     pub receive_limit_bytes: usize,
+    /// When sessions expire, as the server deletes them: the agent reads no session file without
+    /// a write since the cutoff. `None` reads every one.
+    pub expiry: Option<SessionExpiry>,
     /// Reads the free space on the disk that holds scry's state folder, with the agent's state
     /// folder and the spool in it; `scry up` reads scry's state folder. The agent spools no OTLP
     /// request while it reads less than [`DISK_FREE_BYTES_MIN`] and no hook or live record while it
@@ -187,6 +192,7 @@ pub async fn start(
         connectors,
         roots,
         receive_limit_bytes,
+        expiry,
         state_disk,
         build,
         host_name,
@@ -250,6 +256,7 @@ pub async fn start(
         harnesses,
         connectors,
         roots,
+        expiry,
         host,
         cursors,
         collector,
@@ -273,6 +280,7 @@ pub struct Receiving {
     harnesses: Vec<Arc<dyn Harness>>,
     connectors: Vec<Arc<dyn Connector>>,
     roots: Roots,
+    expiry: Option<SessionExpiry>,
     host: HostId,
     cursors: CursorFile,
     collector: SocketAddr,
@@ -350,6 +358,7 @@ impl Receiving {
             harnesses,
             connectors,
             roots,
+            expiry,
             host,
             cursors,
             collector,
@@ -397,6 +406,7 @@ impl Receiving {
             &sink,
             &held,
             pacing.open_files,
+            expiry,
         );
         for tailer in tailers {
             tasks.spawn(tailer.run(cancel.clone()).instrument(debug_span!("tail")));
@@ -416,7 +426,7 @@ impl Receiving {
         for source in harness_sources.chain(connector_sources) {
             let resume = resume_for(source.as_ref(), cursors.databases());
             let (captured_sink, captured) = mpsc::channel(CAPTURED_QUEUE);
-            let ctx = SourceCtx::new(resume, captured_sink, cancel.clone());
+            let ctx = SourceCtx::new(resume, captured_sink, cancel.clone()).with_expiry(expiry);
             tasks.spawn(run_source(source, ctx).instrument(debug_span!("source")));
             let routing = spool
                 .clone()

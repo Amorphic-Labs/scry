@@ -34,8 +34,8 @@ use async_compression::tokio::bufread::ZstdDecoder;
 use rustc_hash::{FxHashMap, FxHashSet};
 use rustix::fs::{AtFlags, CWD, StatxFlags, makedev, statx};
 use scry_pipeline::{
-    FileContext, FileCursor, FileFingerprint, Harness, JsonlTail, Roots, SinkClosedError,
-    SurfaceSpec, is_compressed,
+    FileContext, FileCursor, FileFingerprint, Harness, JsonlTail, Roots, SessionExpiry,
+    SinkClosedError, SurfaceSpec, is_compressed,
 };
 use scry_schema::{ExtId, StreamName};
 use thiserror::Error;
@@ -154,6 +154,8 @@ pub(crate) struct Tailer {
     sink: mpsc::Sender<Line>,
     /// Files the delivery holds after a permanent refusal; they aren't read until released.
     held: watch::Receiver<Held>,
+    /// When sessions expire; `None` reads files of any age.
+    expiry: Option<SessionExpiry>,
 }
 
 /// A file being read: its current name and how far it has been read.
@@ -199,7 +201,8 @@ impl Tracked {
 
 impl Tailer {
     /// One tailer per JSONL surface of `harnesses`, each resuming from `cursors` and keeping
-    /// an equal share of `open_files` handles. A surface's root comes from `roots`.
+    /// an equal share of `open_files` handles. A surface's root comes from `roots`. With an
+    /// `expiry`, a file not written since its cutoff isn't read.
     pub(crate) fn for_harnesses(
         harnesses: &[Arc<dyn Harness>],
         roots: &Roots,
@@ -207,6 +210,7 @@ impl Tailer {
         sink: &mpsc::Sender<Line>,
         held: &watch::Receiver<Held>,
         open_files: usize,
+        expiry: Option<SessionExpiry>,
     ) -> Vec<Self> {
         let surfaces: Vec<(&Arc<dyn Harness>, &JsonlTail, PathBuf)> = harnesses
             .iter()
@@ -237,6 +241,7 @@ impl Tailer {
                 open_cap: share,
                 sink: sink.clone(),
                 held: held.clone(),
+                expiry,
             })
             .collect()
     }
@@ -394,6 +399,7 @@ impl Tailer {
                 || (held && oldest_open(&mut files, &present, &self.held.borrow()).is_some());
             let tracked = match files.entry(fingerprint) {
                 Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(_) if self.is_expired(listed.modified) => continue,
                 Entry::Vacant(entry) => {
                     let (offset, context) = self.start_of(&listed.path, fingerprint, listed.len);
                     entry.insert(Tracked {
@@ -493,6 +499,14 @@ impl Tailer {
             }
             _ => (0, FileContext::default()),
         }
+    }
+
+    /// Whether a file last written at `modified` holds an expired session, which the server would
+    /// only delete again. One written again later is read then.
+    fn is_expired(&self, modified: Option<SystemTime>) -> bool {
+        self.expiry
+            .zip(modified)
+            .is_some_and(|(expiry, modified)| modified < expiry.cutoff(observed_time()))
     }
 
     fn is_held(&self, fingerprint: FileFingerprint) -> bool {
@@ -964,8 +978,9 @@ mod tests {
         let harnesses: Vec<Arc<dyn Harness>> = vec![Arc::new(harness)];
         let (sink, lines) = mpsc::channel(64);
         let (_cursor_sender, cursors) = watch::channel(cursors.clone());
+        let roots = roots(home);
         let tailer =
-            Tailer::for_harnesses(&harnesses, &roots(home), &cursors, &sink, held, open_files)
+            Tailer::for_harnesses(&harnesses, &roots, &cursors, &sink, held, open_files, None)
                 .pop()
                 .expect("one JSONL surface");
         (tailer, lines)
@@ -1196,6 +1211,31 @@ mod tests {
         assert!(lines.recv().await.is_none());
     }
 
+    /// The tailer has no cursor of the expired file, as after its session was deleted and the cursor
+    /// file lost.
+    #[tokio::test]
+    async fn an_expired_file_is_read_only_once_it_is_written_again() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let folder = home.path().join("transcripts");
+        std::fs::create_dir_all(&folder).expect("creates");
+        let (expired, kept) = (folder.join("expired.jsonl"), folder.join("kept.jsonl"));
+        append(&expired, "one\n");
+        append(&kept, "kept\n");
+        let day_ago = unix_nanos_now() / 1_000_000_000 - 24 * 60 * 60;
+        set_modified(&expired, day_ago - 1);
+        // A minute inside, so a slow run doesn't pass the cutoff.
+        set_modified(&kept, day_ago + 60);
+        let (mut tailer, mut read) = tailer(home.path());
+        tailer.expiry = Some(1.try_into().expect("a valid expiry"));
+        assert_eq!(poll(&mut tailer, &mut read).await, lines_of(&[("kept", 0)]));
+
+        append(&expired, "two\n");
+        assert_eq!(
+            poll(&mut tailer, &mut read).await,
+            lines_of(&[("one", 0), ("two", 4)])
+        );
+    }
+
     #[tokio::test]
     async fn a_cursor_resumes_only_the_file_it_was_saved_for() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -1261,8 +1301,8 @@ mod tests {
         let (sink, mut lines) = mpsc::channel(64);
         let (_held_sender, held) = watch::channel(Held::default());
         let (_cursor_sender, cursors) = watch::channel(SavedCursors::from_iter([saved]));
-        let tailers =
-            Tailer::for_harnesses(&harnesses, &roots(home.path()), &cursors, &sink, &held, 64);
+        let roots = roots(home.path());
+        let tailers = Tailer::for_harnesses(&harnesses, &roots, &cursors, &sink, &held, 64, None);
         let mut read = Vec::new();
         for mut tailer in tailers {
             read.extend(poll(&mut tailer, &mut lines).await);

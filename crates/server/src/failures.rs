@@ -22,6 +22,8 @@ pub(crate) enum LoopKey {
     Replay,
     /// The loop that re-prices the stored sessions after a price edit.
     Reprice,
+    /// The loop that deletes expired sessions.
+    Expiry,
 }
 
 impl fmt::Display for LoopKey {
@@ -31,6 +33,7 @@ impl fmt::Display for LoopKey {
             Self::Settle(settle) => write!(f, "{} v{} settle", settle.id, settle.version),
             Self::Replay => f.write_str("replay"),
             Self::Reprice => f.write_str("re-price"),
+            Self::Expiry => f.write_str("session expiry"),
         }
     }
 }
@@ -225,12 +228,20 @@ mod tests {
             version: 1,
         });
         assert_eq!(
-            [cursor, settle, LoopKey::Replay, LoopKey::Reprice].map(|key| key.to_string()),
+            [
+                cursor,
+                settle,
+                LoopKey::Replay,
+                LoopKey::Reprice,
+                LoopKey::Expiry
+            ]
+            .map(|key| key.to_string()),
             [
                 "test/scan raw_otel_logs live",
                 "test.l v1 settle",
                 "replay",
-                "re-price"
+                "re-price",
+                "session expiry"
             ]
         );
     }
