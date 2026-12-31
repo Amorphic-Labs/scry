@@ -62,6 +62,8 @@ overrides:
   vite@*: "catalog:"
   # shadcn and typescript-eslint still ask for minimatch 10, which has two open advisories.
   minimatch@10: ^11.0.8
+  # Orval pins 4.3.2, which can be made to use up the processor (GHSA-2xrw-5p2q-h55j).
+  js-yaml@4: ^4.3.3
 # Orval bundles its config with esbuild; pnpm fails the install on an unapproved build script.
 allowBuilds:
   esbuild: true
