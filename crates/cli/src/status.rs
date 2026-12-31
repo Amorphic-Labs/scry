@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use scry_agent::{DISK_FREE_BYTES_MIN, free_bytes_on, is_low_on_space};
+use scry_agent::{AgentConfig, DISK_FREE_BYTES_MIN, free_bytes_on, is_low_on_space};
 use scry_pipeline::SessionExpiry;
 use scry_pipeline::envelope::Build;
 use scry_server::{
@@ -21,11 +21,13 @@ use crate::backup::{BackupsSize, InGib};
 use crate::docker::{self, ContainerState, Part};
 use crate::files::CLICKHOUSE_DISK_RESERVE_BYTES;
 use crate::loopback;
+use crate::port_holder::PortHolder;
 use crate::secrets::Secrets;
+use crate::service;
 use crate::site::Site;
 
 /// A part's health, as `scry status` shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Health {
     Healthy,
     Starting,
@@ -33,6 +35,11 @@ enum Health {
     Unhealthy,
     Stopped,
     NotRunning,
+    /// Not running, with something else on one of its ports, so it can't start.
+    PortHeld {
+        port: u16,
+        holder: PortHolder,
+    },
     /// A container part's health when `docker ps` fails.
     DockerUnreachable,
 }
@@ -45,6 +52,9 @@ impl fmt::Display for Health {
             Self::Unhealthy => "unhealthy",
             Self::Stopped => "stopped",
             Self::NotRunning => "not running",
+            Self::PortHeld { port, holder } => {
+                return write!(f, "not running; port {port} is held by {holder}");
+            }
             Self::DockerUnreachable => "down (Docker isn't reachable)",
         })
     }
@@ -170,7 +180,7 @@ impl Report {
     pub(crate) fn is_healthy(&self) -> bool {
         self.parts
             .iter()
-            .all(|&(_, health)| health == Health::Healthy)
+            .all(|(_, health)| *health == Health::Healthy)
             && self
                 .disk
                 .as_ref()
@@ -281,9 +291,10 @@ impl fmt::Display for Report {
 }
 
 /// The report: the stores by their compose health checks (ClickHouse's `/ping`, Postgres's
-/// `pg_isready`), the collector by its `health_check`, the agent by its OTLP port and the server
-/// by its health route. When `docker ps` fails, the container parts read down and it still checks
-/// the agent and the server; the disk then reads unknown, since only Docker names its data folder.
+/// `pg_isready`), the collector by its `health_check`, the agent by its hook receiver and the
+/// server by its health route. When `docker ps` fails, the container parts read down and it still
+/// checks the agent and the server; the disk then reads unknown, since only Docker names its data
+/// folder.
 pub(crate) async fn report(site: &Site) -> Report {
     let config = site.config();
     let containers = fetch_containers(site).await;
@@ -303,14 +314,7 @@ pub(crate) async fn report(site: &Site) -> Report {
         }
         other => other,
     };
-    let agent = if TcpStream::connect(("127.0.0.1", config.agent.otlp_grpc_port))
-        .await
-        .is_ok()
-    {
-        Health::Healthy
-    } else {
-        Health::NotRunning
-    };
+    let agent = fetch_agent_health(&config.agent).await;
     let server = fetch_server_health(config.server.port).await;
     let expiry = if server == Health::Healthy {
         fetch_expiry(config.server.port).await
@@ -326,6 +330,11 @@ pub(crate) async fn report(site: &Site) -> Report {
     let key = Secrets::read(&site.secrets_path())
         .ok()
         .map(|secrets| secrets.sign_in_key());
+    let alerts = if server == Health::Healthy {
+        fetch_alerts(config.server.port, key.as_ref()).await
+    } else {
+        AlertsRead::NotAsked
+    };
     let parts = [
         (Part::ClickHouse.service(), state(Part::ClickHouse)),
         (Part::Postgres.service(), state(Part::Postgres)),
@@ -339,11 +348,7 @@ pub(crate) async fn report(site: &Site) -> Report {
         disk: fetch_disk_free(&config.server).await,
         backups,
         expiry,
-        alerts: if server == Health::Healthy {
-            fetch_alerts(config.server.port, key.as_ref()).await
-        } else {
-            AlertsRead::NotAsked
-        },
+        alerts,
     }
 }
 
@@ -382,6 +387,44 @@ async fn fetch_disk_free(server: &ServerConfig) -> Option<DiskFree> {
         free_bytes,
         replay_bytes_min: CLICKHOUSE_DISK_RESERVE_BYTES.saturating_add(headroom_bytes),
     })
+}
+
+/// The agent's health: healthy when it answers, unhealthy when a scry process holds one of its ports
+/// but doesn't answer, else not running, with the first of its ports that another program listens
+/// on and what holds it.
+async fn fetch_agent_health(agent: &AgentConfig) -> Health {
+    let is_open = async |port| TcpStream::connect(("127.0.0.1", port)).await.is_ok();
+    // Any OTLP receiver answers on the OTLP ports as the agent does, but only the agent has a route
+    // for hooks, which refuses a GET. It binds its three ports together, so one answers for all.
+    let is_agent = async || {
+        let path = "/v1/hooks/claude-code";
+        fetch_http_status(agent.hook_port, path, Duration::from_secs(2)).await == Some(405)
+    };
+    if is_open(agent.otlp_grpc_port).await && is_agent().await {
+        return Health::Healthy;
+    }
+    for port in [agent.otlp_grpc_port, agent.otlp_http_port, agent.hook_port] {
+        if !is_open(port).await {
+            continue;
+        }
+        // It reads every process's fds, so off the runtime.
+        let holder = tokio::task::spawn_blocking(move || PortHolder::find(port))
+            .await
+            .unwrap_or(PortHolder::Unknown);
+        let comm = match &holder {
+            PortHolder::Process { comm, .. } => Some(&**comm),
+            PortHolder::Unknown => None,
+        };
+        match comm {
+            Some("scry") => return Health::Unhealthy,
+            // While the service restarts, systemd itself holds the OTLP listeners, and a recent
+            // systemd's fds can't be read. They don't keep scry from starting.
+            Some("systemd") | None
+                if port != agent.hook_port && service::keeps_listeners().await => {}
+            _ => return Health::PortHeld { port, holder },
+        }
+    }
+    Health::NotRunning
 }
 
 /// How long `scry status` waits for an answer from the server's API: its health route can take
@@ -526,7 +569,7 @@ mod tests {
         ] {
             let report = Report {
                 build: None,
-                parts,
+                parts: parts.clone(),
                 disk: Some(DiskFree {
                     path: "/".into(),
                     free_bytes,
@@ -550,7 +593,7 @@ mod tests {
         }
         let unknown = Report {
             build: None,
-            parts,
+            parts: parts.clone(),
             disk: None,
             backups: None,
             expiry: None,
@@ -612,7 +655,7 @@ mod tests {
         assert!(
             Report {
                 build: None,
-                parts: healthy,
+                parts: healthy.clone(),
                 disk: None,
                 backups: None,
                 expiry: None,
@@ -734,7 +777,7 @@ mod tests {
             .map(|name| (name, Health::Healthy));
         let report = |alerts| Report {
             build: None,
-            parts,
+            parts: parts.clone(),
             disk: None,
             backups: None,
             expiry: None,
@@ -799,6 +842,56 @@ mod tests {
             stream.write_all(&reply).await.expect("writes");
         });
         (port, server)
+    }
+
+    // Another program's listener takes the connection too, and an OTLP receiver answers as well as
+    // the agent does on the OTLP ports, so only the hook receiver's answer counts.
+    #[tokio::test]
+    async fn the_agent_is_healthy_only_when_its_hook_receiver_answers() {
+        let listen = async || {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+            let port = listener.local_addr().expect("bound").port();
+            (listener, port)
+        };
+        let (grpc, otlp_grpc_port) = listen().await;
+        let (http, otlp_http_port) = listen().await;
+        let held = |port| Health::PortHeld {
+            port,
+            holder: PortHolder::find(port),
+        };
+        for (reply, is_agent) in [
+            (&b"HTTP/1.0 405 Method Not Allowed\r\n\r\n"[..], true),
+            (b"HTTP/1.0 200 OK\r\n\r\n<!doctype html>", false),
+            (b"HTTP/1.0 404 Not Found\r\n\r\n", false),
+        ] {
+            let (hook_port, server) = serve_once(reply, Duration::ZERO).await;
+            let agent = AgentConfig {
+                otlp_grpc_port,
+                otlp_http_port,
+                hook_port,
+                ..AgentConfig::default()
+            };
+            let health = if is_agent {
+                Health::Healthy
+            } else {
+                held(otlp_grpc_port)
+            };
+            assert_eq!(fetch_agent_health(&agent).await, health);
+            server.await.expect("server ran");
+        }
+
+        let (hook, hook_port) = listen().await;
+        drop(hook);
+        let agent = AgentConfig {
+            otlp_grpc_port,
+            otlp_http_port,
+            hook_port,
+            ..AgentConfig::default()
+        };
+        drop(grpc);
+        assert_eq!(fetch_agent_health(&agent).await, held(otlp_http_port));
+        drop(http);
+        assert_eq!(fetch_agent_health(&agent).await, Health::NotRunning);
     }
 
     #[tokio::test]

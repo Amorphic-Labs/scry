@@ -1,13 +1,14 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { MockDataset } from "../dev-data/datasets.ts";
+import { accessibilityFaults } from "./accessibility";
 import { DATASETS, PARAMETER_ROUTES, STATIC_ROUTES, load } from "./pages";
 import { PATHS_VARIABLE, parseParameterPaths } from "./route-paths";
 
 // Every route on the typical and rough synthetic data sets, at a phone's width, a laptop's and a
-// desktop's: no sideways scroll, no control cut off by a clipping box, no console error and no
-// failed mock read. Each check waits on the page's own readiness (no read in flight, no loading
-// marker), never on a fixed delay.
+// desktop's: no sideways scroll, no control cut off by a clipping box, no accessibility fault, no
+// console error and no failed mock read. Each check waits on the page's own readiness (no read in
+// flight, no loading marker), never on a fixed delay.
 
 /** A phone, the laptop width the Backtest header overflowed at, and a desktop. */
 const WIDTHS = [390, 1280, 1440] as const;
@@ -57,6 +58,7 @@ async function checkPage(
   );
   expect.soft(overflow, "sideways scroll in px").toBeLessThanOrEqual(0);
   expect.soft(await clippedControls(page), "controls past a clipping edge").toEqual([]);
+  expect.soft(await accessibilityFaults(page, path), "accessibility faults").toEqual([]);
   expect.soft(faults.consoleErrors, "console errors").toEqual([]);
   expect.soft(faults.failedReads, "failed mock reads").toEqual([]);
 }

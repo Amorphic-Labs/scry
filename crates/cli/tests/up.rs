@@ -184,6 +184,10 @@ fn the_receivers_answer_while_up_waits_for_docker() {
     wait_until("the OTLP/HTTP receiver answers 200", || {
         logs_status_line(otlp_http_port).is_some_and(|line| line.contains(" 200 "))
     });
+
+    let status = install.scry(&["status"]).output().expect("runs scry");
+    let report = String::from_utf8_lossy(&status.stdout);
+    assert!(report.contains("\nagent       healthy\n"), "{report}");
 }
 
 /// The status line of the answer to an empty OTLP/HTTP logs export on `port`, or `None` while

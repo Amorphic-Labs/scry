@@ -482,6 +482,105 @@ fn both_surfaces_split_cache_writes_into_five_minute_and_one_hour_buckets_by_one
     }
 }
 
+#[test]
+fn an_iteration_with_only_its_cache_write_total_takes_the_calls_split_when_it_leaves_one_answer() {
+    // The call's (total, 5-minute part, 1-hour part), each iteration's total and own 1-hour part,
+    // and each iteration's (5-minute, 1-hour) buckets.
+    let cases = [
+        // One iteration wrote everything the call did, whatever the mix.
+        (
+            (700, Some(100), Some(600)),
+            vec![(Some(700), None)],
+            vec![(Some(100), Some(600))],
+        ),
+        (
+            (700, Some(100), Some(600)),
+            vec![(Some(0), None), (Some(700), None)],
+            vec![(Some(0), None), (Some(100), Some(600))],
+        ),
+        // Every write of the call lasts equally long.
+        (
+            (700, Some(0), Some(700)),
+            vec![(Some(300), None), (Some(400), None)],
+            vec![(Some(0), Some(300)), (Some(0), Some(400))],
+        ),
+        (
+            (700, Some(700), None),
+            vec![(Some(300), None), (Some(400), None)],
+            vec![(Some(300), Some(0)), (Some(400), Some(0))],
+        ),
+        // Two iterations share a mix, so which wrote what isn't known.
+        (
+            (700, Some(100), Some(600)),
+            vec![(Some(300), None), (Some(400), None)],
+            vec![(Some(300), None), (Some(400), None)],
+        ),
+        // The totals disagree, one is missing, or they overflow.
+        (
+            (700, Some(0), Some(700)),
+            vec![(Some(700), None), (Some(700), None)],
+            vec![(Some(700), None), (Some(700), None)],
+        ),
+        (
+            (700, Some(0), Some(700)),
+            vec![(Some(700), None), (None, None)],
+            vec![(Some(700), None), (None, None)],
+        ),
+        (
+            (700, Some(0), Some(700)),
+            vec![(Some(u64::MAX), None), (Some(701), None)],
+            vec![(Some(u64::MAX), None), (Some(701), None)],
+        ),
+        // Neither has a split, and an iteration's own split wins.
+        (
+            (700, None, None),
+            vec![(Some(700), None)],
+            vec![(Some(700), None)],
+        ),
+        (
+            (700, Some(700), Some(0)),
+            vec![(Some(700), Some(600))],
+            vec![(Some(100), Some(600))],
+        ),
+    ];
+    for ((total, five_minutes, one_hour), written, want) in cases {
+        let iterations: Vec<Value> = written
+            .iter()
+            .map(|(total, one_hour)| {
+                let split = one_hour.map(|one| json!({ "ephemeral_1h_input_tokens": one }));
+                json!({
+                    "input_tokens": 3, "output_tokens": 9,
+                    "cache_creation_input_tokens": total, "cache_creation": split,
+                })
+            })
+            .collect();
+        let usage = json!({
+            "input_tokens": 3, "output_tokens": 9, "cache_creation_input_tokens": total,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": five_minutes, "ephemeral_1h_input_tokens": one_hour,
+            },
+            "iterations": iterations,
+        });
+        let rows = rows(&transcript(&[answer(
+            "u-1",
+            "req_1",
+            Some("end_turn"),
+            &usage,
+        )]));
+        let got: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                CoreRow::ClaudeCodeLlmCallIteration(iteration) => Some((
+                    iteration.tokens.cache_write_5m,
+                    iteration.tokens.cache_write_1h,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got, want, "{usage}");
+    }
+}
+
 fn agent_launch() -> Value {
     let mut launch: Value = serde_json::from_str(&answer(
         "launch",
@@ -533,6 +632,10 @@ fn a_fork_keeps_usage_evidence_without_claiming_a_second_call() {
     assert_eq!(saved["iterations"][0]["model"], "other-model");
     assert_eq!(saved["iterations"][0]["tokens"], saved["tokens"]);
     assert!(!saved.to_string().contains("not usage evidence"));
+
+    launch["message"]["usage"]["iterations"][0]["cache_creation"] = Value::Null;
+    let split = evidence(&launch).expect("an iteration without its cache write split");
+    assert_eq!(split["iterations"][0]["tokens"], saved["tokens"]);
 
     launch["message"]["stop_reason"] = Value::Null;
     let partial = evidence(&launch).expect("the streaming copy already has input counts");
@@ -1406,7 +1509,7 @@ fn every_conversation_normalizer_is_at_its_version() {
         .map(|normalizer| (normalizer.id().to_string(), normalizer.version()))
         .collect();
     let expected = [
-        ("transcript", 16),
+        ("transcript", 17),
         ("otel", 16),
         ("hook", 4),
         ("metric", 2),

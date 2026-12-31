@@ -24,6 +24,8 @@ function contentAttributes(label: string, isReadOnly: boolean, errorId: string |
   return EditorView.contentAttributes.of({
     "aria-label": label,
     "aria-readonly": String(isReadOnly),
+    // An editable area takes focus without it, but axe looks for it in a box that scrolls.
+    tabindex: "0",
     ...(errorId === null ? {} : { "aria-describedby": errorId, "aria-invalid": "true" }),
   });
 }

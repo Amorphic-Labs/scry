@@ -26,7 +26,7 @@
 //! - each assistant line with a final `stop_reason`, and each interrupt marker, reports its
 //!   loop's end, and the latest report is the turn's end;
 //! - cache writes split into their 5-minute and 1-hour buckets from `usage.cache_creation`
-//!   (agentsview #1520).
+//!   (agentsview #1520), an iteration without its own from its call's ([`Usage::iterations`]).
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -190,7 +190,7 @@ impl Normalizer for TranscriptNormalizer {
     }
 
     fn version(&self) -> u32 {
-        16
+        17
     }
 
     fn inputs(&self) -> &[RawInput] {
@@ -835,15 +835,43 @@ impl Iteration {
     }
 }
 
+impl Usage {
+    /// Each iteration with its buckets, output included. Claude Code writes the call's cache write
+    /// split on each iteration; one that has only the total takes its split from the call's, where
+    /// the iterations' totals add up to the call's and leave it only one.
+    fn iterations(&self) -> impl Iterator<Item = (&Iteration, TokenBuckets)> {
+        let iterations = self.iterations.as_deref().unwrap_or_default();
+        let total = iterations.iter().try_fold(0_u64, |total, iteration| {
+            total.checked_add(iteration.counts.cache_creation_input_tokens?)
+        });
+        let call = (total.is_some() && total == self.counts.cache_creation_input_tokens)
+            .then(|| self.counts.cache_writes());
+        iterations.iter().map(move |iteration| {
+            let mut tokens = iteration.counts.buckets(true);
+            if let (Some(written), None) = (tokens.cache_write_5m, tokens.cache_write_1h)
+                && let Some(split) = call.and_then(|call| call.part(written))
+            {
+                tokens.cache_write_5m = split.five_minutes;
+                tokens.cache_write_1h = split.one_hour;
+            }
+            (iteration, tokens)
+        })
+    }
+}
+
 impl Counts {
-    /// The buckets, output only when `with_output`.
-    fn buckets(&self, with_output: bool) -> TokenBuckets {
+    fn cache_writes(&self) -> CacheWrites {
         let nested = self.cache_creation.as_ref();
-        let cache_writes = CacheWrites::split(
+        CacheWrites::split(
             self.cache_creation_input_tokens,
             nested.and_then(|nested| nested.ephemeral_5m_input_tokens),
             nested.and_then(|nested| nested.ephemeral_1h_input_tokens),
-        );
+        )
+    }
+
+    /// The buckets, output only when `with_output`.
+    fn buckets(&self, with_output: bool) -> TokenBuckets {
+        let cache_writes = self.cache_writes();
         TokenBuckets {
             input_uncached: self.input_tokens,
             cache_read: self.cache_read_input_tokens,
@@ -890,20 +918,17 @@ impl WrittenCall<'_> {
             return None;
         }
         let has_stopped = self.message.stop_reason.is_some();
-        let iterations = match (has_stopped, &self.usage.iterations) {
-            (true, Some(parts)) => Some(
-                parts
-                    .iter()
-                    .map(|part| {
-                        serde_json::json!({
-                            "model": part.effective_model(self.message),
-                            "tokens": part.counts.buckets(has_stopped),
-                        })
+        let iterations = (has_stopped && self.usage.iterations.is_some()).then(|| {
+            self.usage
+                .iterations()
+                .map(|(iteration, tokens)| {
+                    serde_json::json!({
+                        "model": iteration.effective_model(self.message),
+                        "tokens": tokens,
                     })
-                    .collect::<Vec<_>>(),
-            ),
-            _ => None,
-        };
+                })
+                .collect::<Vec<_>>()
+        });
         Some(
             serde_json::json!({
                 "call_id": self.id().to_string(),
@@ -1767,8 +1792,6 @@ impl Line<'_> {
             return rows;
         };
 
-        // Only a stop line's iterations are final; earlier lines hold the placeholder.
-        let iterations = usage.iterations.as_deref();
         let attributes = is_cut
             .then(|| (EMPTY_ITERATIONS.to_owned(), "true".to_owned()))
             .into_iter()
@@ -1783,7 +1806,8 @@ impl Line<'_> {
                 output_reasoning,
             },
         )));
-        for (index, iteration) in (0_u32..).zip(iterations.unwrap_or_default()) {
+        // Only a stop line's iterations are final; earlier lines hold the placeholder.
+        for (index, (iteration, tokens)) in (0_u32..).zip(usage.iterations()) {
             let index_id: NativeId = index.to_string().parse().expect("a number is a native id");
             let event_id = EventId::derive_in(
                 CoreTable::ClaudeCodeLlmCallIteration,
@@ -1800,7 +1824,7 @@ impl Line<'_> {
                     parent_event_id: id,
                     iteration: index,
                     model: iteration.effective_model(message).cloned(),
-                    tokens: iteration.counts.buckets(true),
+                    tokens,
                 },
             )));
         }

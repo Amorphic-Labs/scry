@@ -228,8 +228,8 @@ export function TopBar({
       <Tooltip>
         <TooltipTrigger
           render={
+            // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger's text below names it
             <Button
-              aria-label="Search or jump to"
               disabled={!isReady}
               aria-keyshortcuts={ariaKeyShortcuts(PALETTE_HOTKEY)}
               size="search"
@@ -239,7 +239,10 @@ export function TopBar({
           onClick={onOpenPalette}
         >
           <SearchIcon />
-          <span className="hidden text-fg-1 min-[1360px]:inline">Search or jump to…</span>
+          {/* The icon-only form keeps it for screen readers, as the button's name. */}
+          <span className="text-fg-1 max-[1360px]:sr-only">
+            Search or jump to<span className="max-[1360px]:hidden">…</span>
+          </span>
           {/* Rendered after hydration: the build can't know the reader's platform (⌘ or Ctrl). */}
           <ClientOnly>
             <span className="ml-auto hidden min-[1360px]:inline-flex">

@@ -1,10 +1,11 @@
-//! The process that holds a TCP port, read from Linux's `/proc`, so `scry up` can name it.
+//! The process that holds a TCP port, read from Linux's `/proc`, so `scry up` and `scry status` can
+//! name it.
 
 use std::fmt;
 use std::fs;
 
-/// What listens on a TCP port, as `scry up`'s error names it.
-#[derive(Debug, PartialEq, Eq)]
+/// What listens on a TCP port, as `scry up`'s error and `scry status` name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PortHolder {
     Process {
         comm: Box<str>,

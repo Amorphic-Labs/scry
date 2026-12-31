@@ -20,6 +20,7 @@ import Trash2Icon from "lucide-react/icons/trash-2";
 import XIcon from "lucide-react/icons/x";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { Alert, AlertDescription } from "#/components/ui/alert";
 import { Button } from "#/components/ui/button";
 import {
   Dialog,
@@ -402,6 +403,12 @@ function MonitorEditor({ monitor, initial, monitors, metrics, nowMs }: MonitorEd
         {cancel}
         {save}
       </HeaderActions>
+      {/* A save keeps the switch as it is, and the form doesn't show it. */}
+      {monitor?.is_enabled === false && (
+        <Alert role="note">
+          <AlertDescription>This monitor is off, and saving leaves it off.</AlertDescription>
+        </Alert>
+      )}
       <div className="grid min-w-0 section-gap min-[1101px]:grid-cols-2">
         <fieldset
           ref={formRef}
