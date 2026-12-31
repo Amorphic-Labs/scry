@@ -9,6 +9,9 @@ import type { TurnFacts } from "./session-steps";
 import { turnDurationText } from "./session-steps";
 import { CardDivider, CardNote, CardRow, CardTitle } from "#/components/ui/hover-card";
 
+// The transcript's height keeps still this long before the rail places its ticks again.
+const SETTLED_MS = 100;
+
 /** One turn as its tick on the rail shows it. */
 export interface RailTurn {
   /** The id of the turn's section in the conversation, which the tick scrolls to. */
@@ -49,10 +52,11 @@ export function TurnRail({ turns, conversationRef, scrollRef }: TurnRailProps) {
   useEffect(() => {
     const conversation = conversationRef.current;
     const scrollPane = scrollRef.current;
-    if (conversation === null || scrollPane === null) return undefined;
+    const rail = railRef.current;
+    if (conversation === null || scrollPane === null || rail === null) return undefined;
     let ticks: ReadonlyMap<string, number> = new Map();
-    let height = 0;
     const paintScroll = () => {
+      const { height } = conversation.getBoundingClientRect();
       if (height === 0) return;
       const top = Math.max(0, scrollPane.scrollTop / height);
       const bottom = Math.min(1, (scrollPane.scrollTop + scrollPane.clientHeight) / height);
@@ -64,15 +68,14 @@ export function TurnRail({ turns, conversationRef, scrollRef }: TurnRailProps) {
       for (const [id, at] of ticks) {
         if (activeId === null || at <= readingAt) activeId = id;
       }
-      for (const tick of railRef.current?.querySelectorAll<HTMLElement>("[data-turn-id]") ?? []) {
+      for (const tick of rail.querySelectorAll<HTMLElement>("[data-turn-id]")) {
         if (tick.dataset["turnId"] === activeId) tick.setAttribute("aria-current", "location");
         else tick.removeAttribute("aria-current");
       }
     };
     const measure = () => {
       const box = conversation.getBoundingClientRect();
-      if (box.height === 0) return;
-      height = box.height;
+      if (box.height === 0 || !rail.checkVisibility()) return;
       ticks = new Map(
         sectionIds.split(" ").map((sectionId) => {
           const section = document.getElementById(sectionId);
@@ -83,13 +86,20 @@ export function TurnRail({ turns, conversationRef, scrollRef }: TurnRailProps) {
       setLayout({ ticks });
       paintScroll();
     };
-    const observer = new ResizeObserver(measure);
+    // A turn takes its real height as it first comes near the view, so a scroll changes the height
+    // on most frames, and to place the ticks takes longer than a frame.
+    let settled: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(settled);
+      settled = setTimeout(measure, SETTLED_MS);
+    });
     observer.observe(conversation);
     observer.observe(scrollPane);
     measure();
     scrollPane.addEventListener("scroll", paintScroll, { passive: true });
     window.addEventListener("resize", measure);
     return () => {
+      clearTimeout(settled);
       observer.disconnect();
       scrollPane.removeEventListener("scroll", paintScroll);
       window.removeEventListener("resize", measure);
