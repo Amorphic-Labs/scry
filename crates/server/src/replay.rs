@@ -49,6 +49,7 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::caller::Caller;
+use crate::expiry::ExpiryError;
 use crate::failures::error_chain;
 use crate::live::{LiveEvent, SessionChange, SessionPart};
 use crate::normalize::{
@@ -57,9 +58,9 @@ use crate::normalize::{
 };
 use crate::repeat::Progress;
 use crate::scan::{PassBlocks, read_fitting};
-use crate::session_index::{SESSION_INDEX_VERSION, record_session, session_blocks};
+use crate::session_index::{SESSION_INDEX_VERSION, record_session, record_time, session_blocks};
 use crate::{App, Problem, ProblemKind, ServerConfig, SignInKey, Stores};
-use crate::{host, link};
+use crate::{expiry, host, link};
 
 /// The target of a replay run's progress events.
 ///
@@ -1847,7 +1848,8 @@ impl Runner {
     /// the session's rows, links and index, and empties staging. Its step's end also marks done
     /// every other run's step of the session not done yet, but another session purge's, so nothing
     /// queued then replays or relinks the purged session. The runner rewrites the partitions
-    /// without the deleted bytes once the step is done.
+    /// without the deleted bytes once the step is done. A session expiry queued that has gone on
+    /// since is replayed instead ([`expiry::keep_resumed`]).
     async fn purge_session(
         &self,
         stores: &Stores,
@@ -1897,6 +1899,14 @@ impl Runner {
             Permit::Held,
         )
         .await?;
+        // Under the locks, so a session that goes on while its purge waits keeps its history.
+        if expiry::keep_resumed(stores, queued, tenant, session, records.newest)
+            .await
+            .map_err(ReplayError::CheckExpiry)?
+        {
+            cursors.release().await.map_err(ReplayError::Release)?;
+            return Ok(Progress::Advanced);
+        }
         let turns = clickhouse
             .read_session_turns(tenant, &[session], CoreTable::ALL)
             .await
@@ -2134,12 +2144,13 @@ impl Runner {
     }
 }
 
-/// A session purge's raw records found so far: their places per raw table, and the last block
-/// read in each.
+/// A session purge's raw records found so far: their places per raw table, the last block read in
+/// each, and when the newest record came.
 #[derive(Default)]
 struct SessionRecords {
     found: BTreeMap<RawTable, Vec<RawPlace>>,
     reached: BTreeMap<RawTable, u64>,
+    newest: Option<DateTime<Utc>>,
 }
 
 impl SessionRecords {
@@ -2153,6 +2164,7 @@ impl SessionRecords {
             offset: record.offset,
         });
         self.found.entry(table).or_default().extend(places);
+        self.newest = self.newest.max(records.iter().map(record_time).max());
     }
 }
 
@@ -3161,6 +3173,9 @@ pub(crate) enum ReplayError {
     /// Recording what a session's step waits for failed.
     #[error("cannot record what the step waits for")]
     WaitStep(#[source] PostgresError),
+    /// Checking whether an expired session has gone on, or keeping one that has, failed.
+    #[error("cannot check whether the expired session has gone on")]
+    CheckExpiry(#[source] ExpiryError),
     /// Reading the raw tables' heads failed.
     #[error("cannot read the raw tables' heads")]
     ReadHeads(#[source] ClickHouseError),
