@@ -1,3 +1,4 @@
+import { SessionName } from "#/components/session-name";
 import { parallelSessionNames, sessionName } from "#/lib/session-name";
 import { cn } from "cn";
 import { useGetSession } from "@scry/api/endpoints/sessions/sessions";
@@ -604,7 +605,9 @@ function SessionRow({ item, row, depth, childToggle }: SessionRowProps) {
               variant="row-link"
               className="shrink"
             >
-              {row.parallel.get(session.id) ?? sessionName(session)}
+              <SessionName isPrompt={session.first_prompt !== null}>
+                {row.parallel.get(session.id) ?? sessionName(session)}
+              </SessionName>
             </TruncatedText>
             <div className="flex max-w-2/3 shrink-0 items-center gap-3 overflow-hidden empty:hidden">
               {childToggle !== null && tree.child_session_count > 0 && (

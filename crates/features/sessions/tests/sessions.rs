@@ -39,6 +39,9 @@ mod list_contract;
 #[path = "sessions/hot_reads.rs"]
 mod hot_reads;
 
+#[path = "sessions/first_prompt.rs"]
+mod first_prompt;
+
 fn at(text: &str) -> DateTime<Utc> {
     text.parse().expect("an RFC 3339 time")
 }

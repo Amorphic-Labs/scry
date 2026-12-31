@@ -136,6 +136,8 @@ export function startsOptions(
       basis: undefined,
       direction: "desc",
       running_first: false,
+      // The strip names no session, so it reads no message text.
+      first_prompts: false,
       limit: listSessionsParamsLimitMax,
     }),
   );

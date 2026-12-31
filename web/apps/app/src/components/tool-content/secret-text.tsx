@@ -159,7 +159,10 @@ function MaskedSecret({
       return secret === undefined ? (
         part.text
       ) : (
-        <code className="rounded-sm bg-muted px-1 font-mono text-xs">{secret}</code>
+        // Exactly as stored, in text that collapses its spaces too.
+        <code className="rounded-sm bg-muted px-1 font-mono text-xs whitespace-pre-wrap">
+          {secret}
+        </code>
       );
     }
     default: {

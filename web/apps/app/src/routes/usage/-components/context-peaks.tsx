@@ -1,4 +1,5 @@
-import { parallelSessionNames, sessionName } from "#/lib/session-name";
+import { SessionName } from "#/components/session-name";
+import { givenName, parallelSessionNames, sessionName } from "#/lib/session-name";
 import { cn } from "cn";
 import { TruncatedText } from "#/components/ui/truncated-text";
 import { getGetSessionQueryOptions } from "@scry/api/endpoints/sessions/sessions";
@@ -126,11 +127,15 @@ export function ContextPeaksPanel({
                     >
                       {detail !== undefined && <HarnessMark harness={detail.harness} />}
                       <TruncatedText
-                        {...((detail?.title?.trim() ?? "") === ""
+                        {...(detail === undefined || givenName(detail) === null
                           ? { tip: session.sessionId }
                           : {})}
                       >
-                        {title}
+                        <SessionName
+                          isPrompt={detail !== undefined && detail.first_prompt !== null}
+                        >
+                          {title}
+                        </SessionName>
                       </TruncatedText>
                     </Link>
                   </TableCell>

@@ -1,4 +1,5 @@
-import { parallelSessionNames, sessionName } from "#/lib/session-name";
+import { SessionName } from "#/components/session-name";
+import { givenName, parallelSessionNames, sessionName } from "#/lib/session-name";
 import type { SessionListItemOutput } from "@scry/api/model";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -102,9 +103,9 @@ function RunningRow({ row, name }: { row: SessionListItemOutput; name: string })
             render={<Link to="/sessions/$sessionId" params={{ sessionId: session.id }} />}
             variant="row-link"
             className="shrink"
-            {...((session.title?.trim() ?? "") === "" ? { tip: session.id } : {})}
+            {...(givenName(session) === null ? { tip: session.id } : {})}
           >
-            {name}
+            <SessionName isPrompt={session.first_prompt !== null}>{name}</SessionName>
           </TruncatedText>
         </span>
       </TableCell>

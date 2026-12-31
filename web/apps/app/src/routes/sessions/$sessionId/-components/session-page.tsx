@@ -60,6 +60,7 @@ import { SessionTimeline } from "./session-timeline";
 import type { TraceView } from "./session-timeline";
 import { SessionTree } from "./session-tree";
 import { LiveDot } from "#/components/live-dot";
+import { givenName, sessionName } from "#/lib/session-name";
 import { RUNNING_IDLE_MS, hasCallSummary } from "#/routes/sessions/-components/session-list";
 import { openLiveFeed } from "#/lib/live-feed";
 import { useSessionLive } from "./use-session-live";
@@ -407,9 +408,8 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     ),
   };
   const treeNodes = detail.data === undefined ? undefined : rootTree(detail.data.data).nodes;
-  const parentTitle =
-    treeNodes?.find((node) => node.session.id === session?.parent_session_id)?.session.title ??
-    null;
+  const parent = treeNodes?.find((node) => node.session.id === session?.parent_session_id)?.session;
+  const parentTitle = parent === undefined ? null : givenName(parent);
   const adjacent = useAdjacentSessions(session, treeNodes);
   const adjacentLabels = ADJACENT_LABELS[adjacent.list];
   // The tab bar's right end, where the open tab puts its controls.
@@ -567,7 +567,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
   return (
     // The page's landmark; the shell's `#main` around it is the skip link's target.
     <main className={cn("flex min-w-0 flex-col page-grid", isPane && "h-page-fill min-h-min")}>
-      <h1 className="sr-only">{session?.title ?? "Session"}</h1>
+      <h1 className="sr-only">{session === undefined ? "Session" : sessionName(session)}</h1>
       {/* The header bar carries the page's place and its buttons (web/DESIGN.md "Page layout"):
           "Sessions › id", then the arrows and Copy link before the time button. */}
       <HeaderCrumbs>

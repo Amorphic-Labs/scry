@@ -9,6 +9,7 @@ import * as zod from 'zod';
 
 export const InboxSession = zod.object({
   "cwd": zod.string().nullable().describe('Its working folder; null when unknown.'),
+  "first_prompt": zod.string().nullable().describe('The first line a person typed into it, for the web app to show in the title\'s place; null\nwhen it has a title or no readable prompt, and for a subagent.'),
   "git_branch": zod.string().nullable().describe('Its git branch at the start; null when unknown.'),
   "harness": zod.string().nullable().describe('The harness, such as `claude-code`; null when scry holds no row for the session.'),
   "id": zod.string().describe('The session\'s id.'),

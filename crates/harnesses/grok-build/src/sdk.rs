@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
@@ -77,6 +77,15 @@ type Stamp = (u64, u64, i64, i64);
 fn stamp(metadata: &fs::Metadata) -> Stamp {
     let (seconds, nanos) = (metadata.mtime(), metadata.mtime_nsec());
     (metadata.len(), metadata.ino(), seconds, nanos)
+}
+
+/// Whether a commit changed the store since `cutoff`. An empty log doesn't count: the first read of
+/// a closed store creates one.
+fn is_since(revision: &Revision, cutoff: DateTime<Utc>) -> bool {
+    revision
+        .iter()
+        .flatten()
+        .any(|&(len, _, seconds, _)| len > 0 && seconds >= cutoff.timestamp())
 }
 
 #[derive(Default)]
@@ -154,10 +163,13 @@ struct Batch {
     is_full: bool,
 }
 
+/// The store's next finished runs after `after`, without those of an agent, a session here, that has
+/// done nothing since `cutoff`, in Unix seconds: one store holds many agents' runs.
 fn read_batch(
     path: &Path,
     mut after: Watermark,
     stream: &StreamName,
+    cutoff: Option<i64>,
     cancel: &CancellationToken,
 ) -> rusqlite::Result<Batch> {
     // Release the handle before waiting on delivery or another store. Keeping
@@ -202,7 +214,9 @@ fn read_batch(
                 THEN json_object('invalid_row', rowid)
                 ELSE json_object('run_id',run_id, 'agent_id',agent_id, 'turn_number',turn_number,
                     'status',status, 'model',model, 'usage_json',usage_json, 'result',result,
-                    'started_at',started_at, 'finished_at',coalesce(finished_at,cancelled_at,expired_at)) END
+                    'started_at',started_at, 'finished_at',coalesce(finished_at,cancelled_at,expired_at)) END,
+                ifnull(agent_id IN (SELECT agent_id FROM runs GROUP BY agent_id HAVING
+                    max(unixepoch(coalesce(finished_at,cancelled_at,expired_at,started_at))) < ?4), FALSE)
            FROM runs
           WHERE rowid IN (
               SELECT rowid FROM runs WHERE rowid IN (SELECT value FROM json_each(?2))
@@ -212,7 +226,8 @@ fn read_batch(
           ORDER BY rowid"
     )?;
     let pending = serde_json::to_string(&after.pending).expect("integer keys serialize");
-    let mut rows = statement.query(params![after.last, pending, BATCH_ROWS_MAX])?;
+    // Without a cutoff the comparison to it is null, so no agent is idle.
+    let mut rows = statement.query(params![after.last, pending, BATCH_ROWS_MAX, cutoff])?;
     let mut records = Vec::new();
     let mut bytes = 0;
     let mut rows_read = 0;
@@ -231,6 +246,11 @@ fn read_batch(
             continue;
         }
         after.pending.remove(&index);
+        // Passed for good: an agent that goes on later brings its later runs alone, as a session
+        // deleted before it goes on does.
+        if row.get(4)? {
+            continue;
+        }
         let body = row.get_ref(3)?.as_bytes().map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
                 3,
@@ -307,10 +327,18 @@ impl Source for Stores {
                 .await
                 .map_err(SourceError::new)?;
             let mut failed = scan.failed;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "expiry compares the stores' modification times to the clock"
+            )]
+            let cutoff = ctx
+                .expiry()
+                .map(|expiry| DateTime::<Utc>::from(expiry.cutoff(SystemTime::now())));
             let mut ready: VecDeque<_> = scan
                 .stores
                 .into_iter()
                 .filter(|(path, revision)| read.get(path) != Some(revision))
+                .filter(|(_, revision)| cutoff.is_none_or(|cutoff| is_since(revision, cutoff)))
                 .map(|(path, revision)| (path, revision, 1))
                 .collect();
             while let Some((path, revision, batch_number)) = ready.pop_front() {
@@ -324,7 +352,8 @@ impl Source for Stores {
                 let cancel = ctx.cancellation().clone();
                 let stream = stream.clone();
                 let (path, batch) = tokio::task::spawn_blocking(move || {
-                    let batch = read_batch(&path, after, &stream, &cancel);
+                    let cutoff = cutoff.map(|cutoff| cutoff.timestamp());
+                    let batch = read_batch(&path, after, &stream, cutoff, &cancel);
                     (path, batch)
                 })
                 .await
@@ -633,6 +662,59 @@ mod tests {
     }
 
     #[test]
+    fn an_expired_store_or_agent_is_not_read() {
+        let home = tempfile::tempdir().expect("temporary SDK home");
+        for store in ["expired", "kept"] {
+            let dir = home
+                .path()
+                .join(".cursor/projects/test/sdk-agent-store")
+                .join(store);
+            fs::create_dir_all(&dir).expect("store directory");
+            create_index(&dir.join("index.db"))
+                .execute_batch(&format!(
+                    "INSERT INTO runs (run_id,agent_id,finished_at) VALUES
+                        ('{store}-idle','idle','2026-01-01T00:00:02Z'),
+                        ('{store}-first','active','2026-01-01T00:00:02Z'),
+                        ('{store}-last','active',strftime('%Y-%m-%dT%H:%M:%fZ','now'));"
+                ))
+                .expect("three finished runs");
+        }
+        let expired = home
+            .path()
+            .join(".cursor/projects/test/sdk-agent-store/expired");
+        fs::write(expired.join("index.db-wal"), "").expect("the log a read creates");
+        fs::File::options()
+            .write(true)
+            .open(expired.join("index.db"))
+            .expect("opens")
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .expect("an old store");
+        let source = source(&Roots::new(home.path().into(), |_| None, None));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+                let cancel = CancellationToken::new();
+                let ctx = SourceCtx::new(Box::default(), sender, cancel.clone())
+                    .with_expiry(Some(1.try_into().expect("a valid expiry")));
+                let task = tokio::spawn(async move { source.run(ctx).await });
+                for run in ["kept-first", "kept-last"] {
+                    let read = receiver.recv().await.expect("the source runs");
+                    let body: serde_json::Value = serde_json::from_slice(&read.body).expect("run");
+                    assert_eq!(body["run_id"], run);
+                }
+                tokio::time::timeout(POLL * 2, receiver.recv())
+                    .await
+                    .expect_err("the expired store and the idle agent are left out");
+                cancel.cancel();
+                task.await.expect("source joined").expect("read succeeded");
+            });
+    }
+
+    #[test]
     fn an_unreadable_store_is_reported_on_its_second_failed_poll_in_a_row_then_hourly() {
         let home = tempfile::tempdir().expect("temporary SDK home");
         let dir = home
@@ -697,7 +779,7 @@ mod tests {
             .expect("three concurrent runs");
         let stream = SDK.parse().expect("stream");
         let cancel = CancellationToken::new();
-        let read = |after| read_batch(&path, after, &stream, &cancel).expect("read only");
+        let read = |after| read_batch(&path, after, &stream, None, &cancel).expect("read only");
         let first = read(Watermark::default());
         let names = |batch: &Batch| {
             batch

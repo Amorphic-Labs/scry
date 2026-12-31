@@ -30,6 +30,7 @@ use crate::clickhouse::{
     BLOCK_RANGE, IDS, IDS_PER_QUERY, SESSIONS, call_sessions_sql, refusal_code,
 };
 use crate::postgres::{LockKey, XACT_LOCK_SQL};
+use crate::server::expiry;
 use crate::server::replay::{
     ListedBlock, ReplayId, ReplayKey, ReplayScope, ReplayStall, ReplayStep, ReplayTrigger,
     ReplayTriggerKind, STEP_COUNTS, StartedReplay, block_steps,
@@ -1806,7 +1807,8 @@ impl Postgres {
     }
 
     /// The purges whose run has done its last step and whose partitions aren't rewritten yet,
-    /// oldest first.
+    /// oldest first. Expiry's wait until no other of its steps is left but held ones, since a
+    /// batch's sessions share partitions, which one rewrite then covers.
     pub async fn read_unrewritten_purges(&self) -> Result<Vec<UnrewrittenPurge>, PostgresError> {
         let sql = format!(
             "SELECT p.replay_id, r.run_key, \
@@ -1817,10 +1819,14 @@ impl Postgres {
              FROM purges p JOIN replays r USING (replay_id) {STEP_COUNTS} \
              LEFT JOIN purge_partitions t USING (replay_id) \
              WHERE r.ended_at IS NULL AND n.steps_done = n.steps_total \
+               AND NOT (p.requested_by = $1 AND EXISTS ( \
+                 SELECT FROM purges q JOIN replay_steps s USING (replay_id) \
+                 WHERE q.requested_by = $1 AND s.state <> 'done' AND s.held_at IS NULL)) \
              GROUP BY p.replay_id, r.run_key ORDER BY p.replay_id"
         );
         let rows: Vec<(i64, Uuid, Vec<String>, Vec<String>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(expiry::REQUESTED_BY)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| self.error(e))?;

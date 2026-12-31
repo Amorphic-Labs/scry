@@ -28,6 +28,7 @@ import {
   formatDuration,
   NO_VALUE,
 } from "#/components/charts/format";
+import { SessionName } from "#/components/session-name";
 import { Badge } from "#/components/ui/badge";
 import { Button, buttonVariants } from "#/components/ui/button";
 import { HarnessBadge } from "#/components/ui/harness-badge";
@@ -275,7 +276,14 @@ export function InboxItemSheet({
             <FactGrid
               columns={2}
               facts={[
-                { label: "Title", value: sessionLabel(item) },
+                {
+                  label: "Title",
+                  value: (
+                    <SessionName isPrompt={item.session.first_prompt !== null}>
+                      {sessionLabel(item)}
+                    </SessionName>
+                  ),
+                },
                 {
                   label: "Harness",
                   value:
@@ -341,7 +349,7 @@ function SessionMeta({
             params={{ sessionId: session.id }}
             className="min-w-0 truncate text-foreground hover:underline"
           >
-            {sessionLabel(item)}
+            <SessionName isPrompt={session.first_prompt !== null}>{sessionLabel(item)}</SessionName>
           </Link>
         ) : (
           <span className="min-w-0 truncate text-foreground">{sessionLabel(item)}</span>

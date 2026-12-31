@@ -61,6 +61,7 @@ test.each([
             session_id: "ses-1",
             harness: "claude-code",
             title: "Ship the release",
+            first_prompt: null,
             cwd: null,
             model: "claude-opus-4-1",
             turn_count: 12,

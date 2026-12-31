@@ -21,6 +21,7 @@
     "@fontsource-variable/ibm-plex-sans": "catalog:",
     "@fontsource/ibm-plex-mono": "catalog:",
     "@lezer/highlight": "catalog:",
+    "@lezer/markdown": "catalog:",
     "@scry/api": "workspace:*",
     "@tanstack/react-hotkeys": "catalog:",
     "@tanstack/react-query": "catalog:",

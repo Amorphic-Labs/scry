@@ -16,6 +16,9 @@ const COPIED_MS = 1500;
 // The text keeps this clear of the controls before it: the width of their left fade, `before:w-4`.
 const CONTROLS_CLEAR_PX = 16;
 
+// The room Wrap and Copy take alone: two 24px buttons, 2px between them, 8px after, and the clearance.
+const CONTROLS_ROOM_PX = 74;
+
 interface ControlsRoomStyle extends CSSProperties {
   "--controls-room": string;
 }
@@ -50,7 +53,8 @@ export function CodeBlock({ code, inset, actions, isWrappedAtFirst = false }: Co
   const copy = copied?.code === code ? copied.outcome : "idle";
   const controlsRef = useRef<HTMLDivElement>(null);
   // The controls' width with their edge padding, and the text's clearance: the room they take.
-  const [controlsRoomPx, setControlsRoomPx] = useState(0);
+  const [controlsRoomPx, setControlsRoomPx] = useState(CONTROLS_ROOM_PX);
+  const hasActions = actions !== undefined;
   const isLong = code.split("\n").length > CLIP_LINE_COUNT;
   const isClipped = isLong && !isExpanded;
   const controlsRoomStyle: ControlsRoomStyle = { "--controls-room": `${controlsRoomPx}px` };
@@ -60,11 +64,13 @@ export function CodeBlock({ code, inset, actions, isWrappedAtFirst = false }: Co
     const controls = controlsRef.current;
     if (controls === null) return undefined;
     const measure = () => setControlsRoomPx(controls.offsetWidth + CONTROLS_CLEAR_PX);
-    measure();
+    // Each measure here lays out the page so far, too slow for a transcript of a thousand blocks, so
+    // a block with no more than Wrap and Copy starts at their known room.
+    if (hasActions) measure();
     const observer = new ResizeObserver(measure);
     observer.observe(controls);
     return () => observer.disconnect();
-  }, []);
+  }, [hasActions]);
 
   useEffect(() => {
     if (copied === null) return undefined;

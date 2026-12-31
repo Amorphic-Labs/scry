@@ -1,7 +1,7 @@
 import type { MessageOutput, TimelineStepOutput } from "@scry/api/model";
 import type { ComponentProps } from "react";
 import { harnessName } from "#/lib/harness";
-import { contentNote, isBlocksMessage, messageSource } from "./conversation-entries";
+import { contentNote, isBlocksMessage, isModelReply, messageSource } from "./conversation-entries";
 import { BlockView } from "./block-view";
 import type { SessionConversation } from "./session-conversation";
 import { MessagesRead } from "./messages-read";
@@ -79,8 +79,9 @@ function ResponseMessage({
         <BlockView
           key={key}
           block={block}
-          tone="reply"
+          tone={isModelReply(message) ? "reply" : "other"}
           source={messageSource(sessionId, message)}
+          isWrappedAtFirst
         />
       );
     }

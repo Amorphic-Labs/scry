@@ -23,6 +23,7 @@ import { folderName } from "#/lib/folder-name";
 import { useHasShown } from "#/lib/has-shown";
 import { harnessName } from "#/lib/harness";
 import { queryPanelState } from "#/lib/query-panel-state";
+import { givenName } from "#/lib/session-name";
 import { SLOW_READ } from "#/lib/slow-read";
 import { windowQueryOptions } from "#/lib/time-range";
 import type { TimeWindow } from "#/lib/time-range";
@@ -51,7 +52,7 @@ function buildRoot(
     note: countOf(trees.length, "session"),
     children: trees.map((row) => ({
       id: `${SESSION}${row.session_id}`,
-      label: row.title ?? row.session_id.slice(0, 12),
+      label: givenName(row) ?? row.session_id.slice(0, 12),
       note: harnessName(row.harness),
       value: basisAmount(dollarAmounts(row.cost_estimated_nano_usd), basis),
     })),

@@ -85,7 +85,7 @@ export const getHealthUrl = () => {
 }
 
 /**
- * @summary Reports the server's build and whether its stores answer.
+ * @summary Reports the server's build, whether its stores answer and when it deletes sessions.
  */
 export const health = async ( options?: Parameters<typeof apiFetch>[1]): Promise<healthResponseSuccess> => {
 
@@ -157,7 +157,7 @@ export function useHealth<TData = Awaited<ReturnType<typeof health>>, TError = E
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Reports the server's build and whether its stores answer.
+ * @summary Reports the server's build, whether its stores answer and when it deletes sessions.
  */
 
 export function useHealth<TData = Awaited<ReturnType<typeof health>>, TError = ErrorType<Problem | Health>>(

@@ -52,6 +52,7 @@ function olderParams(session: SessionSummaryOutput): ListSessionsParams {
     sort: "started",
     direction: "desc",
     running_first: false,
+    first_prompts: false,
     limit: OLDER_READ_LIMIT,
   };
 }
@@ -69,6 +70,7 @@ function newerParams(session: SessionSummaryOutput): ListSessionsParams {
     sort: "started",
     direction: "desc",
     running_first: false,
+    first_prompts: false,
     limit: listSessionsParamsLimitMax,
   };
 }

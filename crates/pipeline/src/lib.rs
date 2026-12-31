@@ -8,6 +8,7 @@ pub mod envelope;
 pub use async_trait::async_trait;
 
 mod cursor;
+mod expiry;
 mod failure;
 mod fields;
 mod harness;
@@ -21,6 +22,7 @@ mod source;
 pub mod test_util;
 
 pub use cursor::{AgentCursor, DatabaseCursor, FileContext, FileCursor, FileFingerprint};
+pub use expiry::{InvalidSessionExpiryError, SessionExpiry};
 pub use failure::message_template;
 pub use fields::{ExtraField, Field, FieldFate};
 pub use harness::{

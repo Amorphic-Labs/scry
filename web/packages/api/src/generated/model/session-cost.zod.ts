@@ -58,6 +58,7 @@ export const SessionCost = zod.object({
   "unknown": zod.int().min(sessionCostCostEstimatedNanoUsdUnknownMin).describe('No evidence of how it bills.')
 }).describe('Its estimated cost, per billing kind.'),
   "cwd": zod.string().nullable().describe('Its working folder; null when unknown or before its facts are stored.'),
+  "first_prompt": zod.string().nullable().describe('The first line a person typed into it, for the web app to show in the title\'s place; null\nwhen it has a title or no readable prompt, for a subagent, and in every MCP answer.'),
   "harness": zod.string().describe('The harness that ran it, such as `claude-code`.'),
   "llm_call_count": zod.int().min(sessionCostLlmCallCountMin).describe('Its model calls in the range.'),
   "model": zod.string().describe('The model it spent the most on.'),

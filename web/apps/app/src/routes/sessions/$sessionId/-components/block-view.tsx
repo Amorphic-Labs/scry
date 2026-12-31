@@ -6,15 +6,21 @@ import { CodeBlock } from "#/components/ui/code-block";
 import { SecretText } from "#/components/tool-content/secret-text";
 import type { RevealSource } from "#/components/tool-content/secret-text";
 import { Disclosure } from "./disclosure";
+import { MarkdownText } from "./markdown-text";
 
-/** How a message's text reads: a person's prompt, a prompt the harness wrote, or anything else. */
-export type TextTone = "prompt" | "harness" | "reply";
+/**
+ * How a message's text reads: a person's prompt, a prompt the harness wrote, a model's reply,
+ * formatted from its Markdown, or anything else. All but a reply read exactly as written.
+ */
+export type TextTone = "prompt" | "harness" | "reply" | "other";
 
 interface BlockViewProps {
   block: ContentBlockOutput;
   tone: TextTone;
   /** The content row that holds `block`, whose secrets a reveal reads. */
   source: RevealSource;
+  /** Opens a reply's code with its lines wrapped, for a narrow column such as a side panel. */
+  isWrappedAtFirst?: boolean;
 }
 
 /**
@@ -22,16 +28,17 @@ interface BlockViewProps {
  * another type. It draws nothing for a `tool_use` or `tool_result` block, which a caller draws
  * itself.
  */
-export function BlockView({ block, tone, source }: BlockViewProps) {
+export function BlockView({ block, tone, source, isWrappedAtFirst = false }: BlockViewProps) {
   switch (block.type) {
     case "text":
-      return (
+      return tone === "reply" ? (
+        <MarkdownText text={block.text} source={source} isWrappedAtFirst={isWrappedAtFirst} />
+      ) : (
         <p
           className={cn(
-            "max-w-reading-measure wrap-break-word whitespace-pre-wrap",
-            tone === "prompt" && "text-sm/5 font-medium",
-            tone === "harness" && "text-sm/5 text-muted-foreground",
-            tone === "reply" && "text-sm/5",
+            "max-w-reading-measure text-sm/5 wrap-break-word whitespace-pre-wrap",
+            tone === "prompt" && "font-medium",
+            tone === "harness" && "text-muted-foreground",
           )}
         >
           <SecretText text={block.text} source={source} />

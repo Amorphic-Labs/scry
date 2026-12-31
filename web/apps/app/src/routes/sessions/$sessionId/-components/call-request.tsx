@@ -19,9 +19,11 @@ import { Button } from "#/components/ui/button";
 import { harnessName } from "#/lib/harness";
 import { indentedJson } from "#/lib/tool-arguments";
 import { BlockView } from "./block-view";
+import type { TextTone } from "./block-view";
 import {
   contentNote,
   isBlocksMessage,
+  isModelReply,
   messageSource,
   requestPartSource,
   requestSettingsSource,
@@ -442,6 +444,7 @@ function RequestMessage({
               <SentBlocks
                 key={message.id}
                 blocks={message.content.blocks}
+                tone={isModelReply(message) ? "reply" : "other"}
                 source={messageSource(sessionId, message)}
                 steps={steps}
               />
@@ -458,6 +461,7 @@ function RequestMessage({
         <SentMessage role={item.role}>
           <SentBlocks
             blocks={item.blocks}
+            tone={item.role === "assistant" ? "reply" : "other"}
             source={requestPartSource(sessionId, item.part_id, item.revision)}
             steps={steps}
           />
@@ -503,10 +507,13 @@ function SentMessage({
 /** A message's blocks, each tool call named as the response names it, revealed from `source`. */
 function SentBlocks({
   blocks,
+  tone,
   source,
   steps,
 }: {
   blocks: readonly ContentBlockOutput[];
+  /** How the blocks' text reads: a reply for a model's message, else as sent. */
+  tone: TextTone;
   /** The content row that holds the blocks. */
   source: RevealSource;
   steps: ReadonlyMap<string, TimelineStepOutput>;
@@ -529,7 +536,7 @@ function SentBlocks({
       case "other":
         return (
           <div key={key} className="min-w-0 px-5">
-            <BlockView block={block} tone="reply" source={source} />
+            <BlockView block={block} tone={tone} source={source} isWrappedAtFirst />
           </div>
         );
       default: {

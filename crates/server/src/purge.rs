@@ -42,7 +42,8 @@ pub struct Purge {
     /// The purge, the same id as its run in the pipeline lag's `replays`.
     #[schema(value_type = String, format = Uuid)]
     pub id: ReplayKey,
-    /// Who asked: `local` while every caller is the install's one person.
+    /// Who asked: `local` for the install's one person, or `expiry` for a session deleted because
+    /// `delete_sessions_after_days` had passed since its last activity.
     pub(crate) requested_by: String,
     /// When.
     pub(crate) requested_at: DateTime<Utc>,
