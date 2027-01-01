@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use scry_pipeline::{Harness, RawRecord, RawSignal, record_session, record_text_session};
+use scry_pipeline::{Harness, RawRecord, record_session, record_text_session};
 use scry_schema::{RawTable, SessionBlockRow, SessionId, StreamName, TenantId};
 use scry_store::server::replay::IndexedStream;
 use scry_store::{Postgres, PostgresError};
@@ -18,7 +18,7 @@ use crate::normalize::streams_by_table;
 /// the current version's rows; raise it whenever a harness's `ids` would place a stored record
 /// in another session, or [`record_text_session`] a line that names none. The runner also
 /// rebuilds new streams, which have no recorded version yet.
-pub(crate) const SESSION_INDEX_VERSION: u32 = 4;
+pub(crate) const SESSION_INDEX_VERSION: u32 = 5;
 
 /// Deletes the recorded index version of every stream none of `harnesses`' normalizers read, so
 /// the runner rebuilds a stream that a later start reads again: its scan skips the stream's
@@ -84,7 +84,7 @@ impl SessionBlocks {
             record.stream.clone(),
             record.block,
         );
-        let time = record_time(record);
+        let time = record.time();
         let (listed, newest) = self.0.entry(key).or_insert((0, time));
         *listed += count;
         *newest = (*newest).max(time);
@@ -108,15 +108,6 @@ impl SessionBlocks {
                 },
             )
             .collect()
-    }
-}
-
-/// When a record happened: a log's time, a span's start, or a metric point's time.
-pub(crate) fn record_time(record: &RawRecord) -> DateTime<Utc> {
-    match &record.signal {
-        RawSignal::Log(log) => log.timestamp,
-        RawSignal::Span(span) => span.start,
-        RawSignal::Metric(metric) => metric.time,
     }
 }
 

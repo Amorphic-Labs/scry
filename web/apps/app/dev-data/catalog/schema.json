@@ -4174,6 +4174,77 @@
         },
         {
           "name": "session_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "record_kind",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "llm_call_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "reason",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "file",
+          "type": "Nullable(String)"
+        },
+        {
+          "name": "line",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "source_offset",
+          "type": "Nullable(UInt64)"
+        }
+      ],
+      "engine": "MergeTree",
+      "name": "core_uncounted_record",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
           "type": "FixedString(16)"
         },
         {

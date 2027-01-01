@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::DateTime;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{KeyValue, any_value};
@@ -110,7 +112,7 @@ impl Import {
         let (mut calls, mut ends) = (Vec::new(), HashMap::new());
         let mut iterations: HashMap<EventId, Vec<_>> = HashMap::new();
         for record in &self.records {
-            for row in test_util::rows(&normalizers, record) {
+            for row in test_util::rows(&normalizers, &record.readable()) {
                 if !stored.insert((row.table(), row.header().event_id)) {
                     continue;
                 }
@@ -233,8 +235,9 @@ fn records(request: &ExportLogsServiceRequest) -> Vec<RawRecord> {
         for log in logs.scope_logs.iter().flat_map(|scope| &scope.log_records) {
             let body = match log.body.as_ref().and_then(|body| body.value.as_ref()) {
                 Some(any_value::Value::StringValue(text)) => text.clone(),
-                // The collector stores other bytes as text that is no JSON.
-                other => format!("{other:?}"),
+                // The collector stores bytes that are no UTF-8 as base64.
+                Some(any_value::Value::BytesValue(bytes)) => STANDARD.encode(bytes),
+                other => panic!("a body the agent doesn't write: {other:?}"),
             };
             records.push(RawRecord {
                 block: 1,
@@ -650,11 +653,12 @@ fn assert_no_row_from_half_a_line(
     record: &RawRecord,
     seed: u64,
 ) {
+    let record = record.readable();
     let RawSignal::Log(log) = &record.signal else {
         panic!("a tailed line is a log record")
     };
     if serde_json::from_str::<serde::de::IgnoredAny>(&log.body).is_err() {
-        let rows = test_util::rows(normalizers, record);
+        let rows = test_util::rows(normalizers, &record);
         assert!(
             rows.is_empty(),
             "{DAMAGE_SEED}={seed}: {rows:?} from {log:?}"

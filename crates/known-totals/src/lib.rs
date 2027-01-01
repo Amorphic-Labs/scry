@@ -182,12 +182,6 @@ pub const MISCOUNTED: &[Miscount] = &[
     },
     Miscount {
         harness: Harness::ClaudeCode,
-        troubles: &[Trouble::HalfAnEmoji],
-        differences: "call 4 1/0",
-        instead: "a line with half a surrogate pair doesn't parse, so a reply of one line is missing",
-    },
-    Miscount {
-        harness: Harness::ClaudeCode,
         troubles: &[Trouble::DecimalCounts],
         differences: "call 1 1/0, call 2 1/0, call 3 1/0",
         instead: "a count with a decimal point makes its line malformed, so no reply counts",

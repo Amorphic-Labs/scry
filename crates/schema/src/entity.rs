@@ -19,6 +19,7 @@ mod session_metric;
 mod span;
 mod tool_call;
 mod turn;
+mod uncounted;
 
 use std::collections::BTreeMap;
 
@@ -48,12 +49,13 @@ pub use link::{
     InvalidLinkRowError, Link, LinkBatch, LinkRow, MarkKind, Unit, UnitKind,
 };
 pub use llm_call::{
-    AntigravityGenerationRow, CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE, ClaudeCodeApiRequestRow,
-    ClaudeCodeAttribution, ClaudeCodeLlmCallEndRow, ClaudeCodeLlmCallIterationRow,
-    ClaudeCodeModelFallbackRow, ClaudeCodeRequestPartKind, ClaudeCodeRequestPartRow,
-    CodexLlmCallSpanRow, CodexSpanKind, ContentClaudeCodeRequestPartRow,
-    ContentClaudeCodeRequestRow, InferenceGeo, InvalidRequestBaseError, LlmCallOtelRow, LlmCallRow,
-    ModelFallbackScope, ReasoningEffort, RequestBase, ServiceTier, Speed, TokenBuckets, TokenCheck,
+    AntigravityGenerationRow, CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE,
+    CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE, ClaudeCodeApiRequestRow, ClaudeCodeAttribution,
+    ClaudeCodeLlmCallEndRow, ClaudeCodeLlmCallIterationRow, ClaudeCodeModelFallbackRow,
+    ClaudeCodeRequestPartKind, ClaudeCodeRequestPartRow, CodexLlmCallSpanRow, CodexSpanKind,
+    ContentClaudeCodeRequestPartRow, ContentClaudeCodeRequestRow, InferenceGeo,
+    InvalidRequestBaseError, LlmCallOtelRow, LlmCallRow, ModelFallbackScope, ReasoningEffort,
+    RequestBase, ServiceTier, Speed, TokenBuckets, TokenCheck, USAGE_SOURCE_ATTRIBUTE, UsageSource,
 };
 pub use message::{
     CLAUDE_CODE_ATTACHMENT_TYPE, CaptureSetting, ContentMessageRow, MessageRole, MessageRow,
@@ -86,6 +88,7 @@ pub use tool_call::{
     ToolName, WaitEndRow, WaitKind, WaitRow,
 };
 pub use turn::{CodexTurnCostRow, FastModeState, TurnEndRow, TurnRow, TurnStarter};
+pub use uncounted::{UncountedReason, UncountedRecordRow};
 
 string_enum! {
     /// A core table a normalizer writes, in database `scry`.
@@ -185,6 +188,8 @@ string_enum! {
         ContentErrors => "core_content_errors",
         /// The fields of a record no column reads.
         ContentExtraFields => "core_content_extra_fields",
+        /// The records no total counts, each with the reason.
+        UncountedRecord => "core_uncounted_record",
         /// Quota samples.
         QuotaSample => "core_quota_sample",
         /// Points of the metrics scry's own agent and collector report.
@@ -214,6 +219,7 @@ impl CoreTable {
             Self::CodexLlmCallSpan
             | Self::QuotaSample
             | Self::ContentExtraFields
+            | Self::UncountedRecord
             | Self::ScryMetric
             | Self::Host => SessionColumn::NullableSessionId,
             Self::SessionEnd
@@ -337,6 +343,7 @@ impl CoreTable {
             Self::Error => (HEADER_COLUMNS, &[], error::COLUMNS),
             Self::ContentErrors => (HEADER_COLUMNS, &[], error::CONTENT_COLUMNS),
             Self::ContentExtraFields => (HEADER_COLUMNS, &[], extra_field::COLUMNS),
+            Self::UncountedRecord => (HEADER_COLUMNS, &[], uncounted::COLUMNS),
             Self::QuotaSample => (HEADER_COLUMNS, &[], quota::COLUMNS),
             Self::ScryMetric => (HEADER_COLUMNS, &[], scry_metric::COLUMNS),
             Self::Host => (HEADER_COLUMNS, &[], host::COLUMNS),
@@ -550,6 +557,8 @@ pub enum CoreRow {
     ContentErrors(Box<ContentErrorRow>),
     /// A `core_content_extra_fields` row.
     ContentExtraFields(Box<ContentExtraFieldRow>),
+    /// A `core_uncounted_record` row.
+    UncountedRecord(Box<UncountedRecordRow>),
     /// A `core_quota_sample` row.
     QuotaSample(Box<QuotaSampleRow>),
     /// A `core_scry_metric` row.
@@ -608,6 +617,7 @@ impl CoreRow {
             Self::Error(_) => CoreTable::Error,
             Self::ContentErrors(_) => CoreTable::ContentErrors,
             Self::ContentExtraFields(_) => CoreTable::ContentExtraFields,
+            Self::UncountedRecord(_) => CoreTable::UncountedRecord,
             Self::QuotaSample(_) => CoreTable::QuotaSample,
             Self::ScryMetric(_) => CoreTable::ScryMetric,
             Self::Host(_) => CoreTable::Host,
@@ -664,6 +674,7 @@ impl CoreRow {
             | Self::CodexToolHook(_)
             | Self::Compaction(_)
             | Self::Error(_)
+            | Self::UncountedRecord(_)
             | Self::QuotaSample(_)
             | Self::ScryMetric(_)
             | Self::Host(_)
@@ -744,6 +755,7 @@ impl CoreRow {
             Self::Error(row) => &row.header,
             Self::ContentErrors(row) => &row.header,
             Self::ContentExtraFields(row) => &row.header,
+            Self::UncountedRecord(row) => &row.header,
             Self::QuotaSample(row) => &row.header,
             Self::ScryMetric(row) => &row.header,
             Self::Host(row) => &row.header,
@@ -801,6 +813,7 @@ impl CoreRow {
             Self::CodexLlmCallSpan(row) => row.session_id,
             Self::QuotaSample(row) => row.session_id,
             Self::ContentExtraFields(row) => row.session_id,
+            Self::UncountedRecord(row) => row.session_id,
             Self::ScryMetric(row) => row.session_id,
             Self::Host(row) => row.session_id,
             Self::SessionMetric(row) => Some(row.session_id),
@@ -826,6 +839,7 @@ impl CoreRow {
             | Self::ContentToolResults(_)
             | Self::ContentErrors(_)
             | Self::ContentExtraFields(_)
+            | Self::UncountedRecord(_)
             | Self::ToolCallShell(_)
             | Self::QuotaSample(_)
             | Self::ScryMetric(_)
@@ -896,6 +910,7 @@ impl CoreRow {
             | Self::Error(_)
             | Self::ContentErrors(_)
             | Self::ContentExtraFields(_)
+            | Self::UncountedRecord(_)
             | Self::QuotaSample(_)
             | Self::ScryMetric(_)
             | Self::Host(_)
@@ -964,6 +979,7 @@ impl CoreRow {
             | Self::Error(_)
             | Self::ContentErrors(_)
             | Self::ContentExtraFields(_)
+            | Self::UncountedRecord(_)
             | Self::Artifact(_) => [None; 5],
             Self::Turn(row) => [
                 Some(row.step.start_time),
@@ -1141,7 +1157,7 @@ mod tests {
     use super::{
         CoreRow, CoreTable, RowHeader, SessionEndRow, SessionRow, TableRows, TurnEndRow, artifact,
         compaction, error, extra_field, host, llm_call, message, quota, scry_metric, session,
-        session_metric, span, tool_call, turn,
+        session_metric, span, tool_call, turn, uncounted,
     };
     use crate::test_util::row_json;
     use crate::{ContentMut, DataClass, StepStatus, TenantId};
@@ -1356,6 +1372,7 @@ mod tests {
             CoreRow::Error(Box::new(error::tests::error_row())),
             CoreRow::ContentErrors(Box::new(error::tests::content_error_row())),
             CoreRow::ContentExtraFields(Box::new(extra_field::tests::content_extra_field_row())),
+            CoreRow::UncountedRecord(Box::new(uncounted::tests::uncounted_record_row())),
             CoreRow::QuotaSample(Box::new(quota::tests::quota_sample_row())),
             CoreRow::ScryMetric(Box::new(scry_metric::tests::scry_metric_row())),
             CoreRow::Host(Box::new(host::tests::host_row())),
@@ -1460,6 +1477,7 @@ mod tests {
             CoreTable::Error => CoreRow::Error(read(json)),
             CoreTable::ContentErrors => CoreRow::ContentErrors(read(json)),
             CoreTable::ContentExtraFields => CoreRow::ContentExtraFields(read(json)),
+            CoreTable::UncountedRecord => CoreRow::UncountedRecord(read(json)),
             CoreTable::QuotaSample => CoreRow::QuotaSample(read(json)),
             CoreTable::ScryMetric => CoreRow::ScryMetric(read(json)),
             CoreTable::Host => CoreRow::Host(read(json)),

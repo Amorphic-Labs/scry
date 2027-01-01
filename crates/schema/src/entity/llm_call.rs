@@ -45,6 +45,24 @@ string_newtype! {
     pub struct ReasoningEffort, checked by check_non_empty;
 }
 
+string_enum! {
+    /// Where the tokens of a `core_llm_call` row come from, in its [`USAGE_SOURCE_ATTRIBUTE`]
+    /// attribute when they aren't one recorded response's.
+    pub enum UsageSource {
+        /// The harness recorded the response and its usage. Its row carries no attribute.
+        Recorded => "recorded",
+        /// The rise of a running total between two readings, of one model and day, that no recorded
+        /// response explains.
+        WorkedOut => "worked_out",
+        /// What a running total holds that no response explains and no two readings place: its model
+        /// and day are unknown, and the row's time is when the total showed it.
+        Unexplained => "unexplained",
+    }
+}
+
+/// The attribute of a `core_llm_call` row that isn't one recorded response: its [`UsageSource`].
+pub const USAGE_SOURCE_ATTRIBUTE: &str = "scry.usage_source";
+
 /// The five exclusive token buckets of a call. Null means unknown on that harness version:
 /// `sum` skips it and coverage counts it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +247,10 @@ pub struct ClaudeCodeAttribution {
 /// The status of a Claude Code reply that ended early, on its call's OTel facet: `error` or
 /// `cancelled`. A complete reply's facet has none.
 pub const CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE: &str = "claude-code.request_status";
+
+/// The mark of a Claude Code OTel facet whose call has a transcript line that can't share its key:
+/// the response, a cloud provider's or a gateway's, had no request id for either to name.
+pub const CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE: &str = "claude-code.unkeyed_call";
 
 /// A `core_llm_call_otel` row: what OTel knows about a call that its owner doesn't.
 ///
