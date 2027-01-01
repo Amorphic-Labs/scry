@@ -323,6 +323,28 @@ pub struct FiguresQuery {
     pub time_zone: TimeZone,
 }
 
+/// When the reading tenant's stored calls begin and end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallSpanRow {
+    /// The earliest call line's time; null without a call.
+    pub first_at: Option<DateTime<Utc>>,
+    /// The latest one's; null without a call.
+    pub last_at: Option<DateTime<Utc>>,
+}
+
+/// The span of the reading tenant's stored calls, one row, which narrows a range longer than a
+/// series of days can answer to the part that holds any.
+pub fn call_span() -> CompiledQuery<CallSpanRow> {
+    CompiledQuery::new(
+        format!(
+            "SELECT minOrNull(ts) AS first_at, maxOrNull(ts) AS last_at \
+             FROM core_llm_call_line WHERE {TENANT_SQL}"
+        ),
+        Vec::new(),
+    )
+}
+
 /// A figures query the one statement can't answer.
 ///
 /// A figure's metric refuses one of the period's queries ([`MetricDef::compile`]): a range

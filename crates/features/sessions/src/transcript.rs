@@ -505,6 +505,8 @@ pub struct TranscriptPage {
     pub session: SessionId,
     /// Where the page starts; `None` for the first page.
     pub after: Option<ThreadCursor>,
+    /// How many messages it passes over from there.
+    pub skip: u32,
     /// The most messages it holds.
     pub limit: u32,
 }
@@ -532,7 +534,8 @@ impl TranscriptPage {
              WHERE NOT {{has_after:Bool}} OR (thread_offset, message_ts, message_id) > \
                 ({{after_offset:UInt64}}, fromUnixTimestamp64Nano({{after_ts:Int64}}, 'UTC'), \
                  toFixedString(unhex({{after_id:String}}), 16)) \
-             ORDER BY thread_offset, message_ts, message_id LIMIT {{limit:UInt32}})",
+             ORDER BY thread_offset, message_ts, message_id \
+             LIMIT {{limit:UInt32}} OFFSET {{skip:UInt32}})",
             grouped = grouped_messages_sql("true")
         )
     }
@@ -543,6 +546,7 @@ impl TranscriptPage {
             tenant,
             session,
             after,
+            skip,
             limit,
         } = *self;
         vec![
@@ -561,9 +565,49 @@ impl TranscriptPage {
                 "after_id",
                 ParamValue::Text(after.map_or_default(|cursor| cursor.id.to_string())),
             ),
+            Param::new("skip", ParamValue::UInt32(skip)),
             Param::new("limit", ParamValue::UInt32(limit)),
         ]
     }
+}
+
+/// How long a session's transcript is, and where in it an instant falls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptExtentRow {
+    /// Its messages.
+    pub message_count: u32,
+    /// How many come, in thread order, before the first one written from the instant asked about on;
+    /// all of them when none was.
+    pub position: u32,
+}
+
+/// The extent of `tenant`'s session `session`'s transcript, as [`TranscriptPage`] pages it, with
+/// the position of the first message written at `at` or later.
+pub fn transcript_extent(
+    tenant: TenantId,
+    session: SessionId,
+    at: DateTime<Utc>,
+) -> CompiledQuery<TranscriptExtentRow> {
+    // A thread's lines don't always follow its clock, so the earliest message from `at` on is
+    // found by time and placed by its line.
+    CompiledQuery::new(
+        format!(
+            "SELECT toUInt32(count()) AS message_count, \
+                if(countIf(is_from_at) = 0, message_count, \
+                    argMinIf(earlier, (message_ts, earlier), is_from_at)) AS position \
+             FROM (SELECT message_ts, toUInt32(row_number() \
+                    OVER (ORDER BY thread_offset, message_ts, message_id) - 1) AS earlier, \
+                message_ts >= fromUnixTimestamp64Nano({{at:Int64}}, 'UTC') AS is_from_at \
+                FROM {grouped})",
+            grouped = grouped_messages_sql("true")
+        ),
+        vec![
+            TenantCondition::param(tenant),
+            Param::new("session_id", ParamValue::Text(session.to_string())),
+            Param::new("at", ParamValue::Instant(at)),
+        ],
+    )
 }
 
 /// A read of the messages `ids` of `tenant`'s session `session`, in thread order, as a transcript

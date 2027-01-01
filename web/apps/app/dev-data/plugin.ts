@@ -70,8 +70,11 @@ export function devData({ hasLiveServer }: { hasLiveServer: boolean }) {
         }
         // A failed body read reaches Vite's error handler, which answers 500.
         respond(request, url, stateOf(dataset)).then(
-          ({ status, body, delayMs }) =>
-            setTimeout(() => sendJson(response, status, body), delayMs),
+          ({ status, body, file, delayMs }) =>
+            setTimeout(() => {
+              if (file === undefined) sendJson(response, status, body);
+              else sendFile(response, file);
+            }, delayMs),
           next,
         );
       });
@@ -103,6 +106,15 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   }
   const text = Buffer.concat(chunks).toString("utf8");
   return text === "" ? null : JSON.parse(text);
+}
+
+/** Sends an export as the server does: an attachment, which the browser saves. */
+function sendFile(response: ServerResponse, file: NonNullable<Answer["file"]>) {
+  const headers = {
+    "content-type": file.contentType,
+    "content-disposition": `attachment; filename="scry-export.${file.extension}"`,
+  };
+  response.writeHead(200, headers).end(file.text);
 }
 
 function sendJson(response: ServerResponse, status: number, body: unknown) {

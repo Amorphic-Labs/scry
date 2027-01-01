@@ -80,6 +80,7 @@ use crate::replay::Runner;
 use crate::reprice::PendingReprice;
 use crate::scan::Scan;
 
+pub use crate::api::export::Export;
 pub use crate::api::pipeline_health::{
     HarnessInstall, HarnessList, HarnessStatus, SettingsEdit, UncountedList, UncountedReason,
     UncountedRecord, UnreadPath, UnreadPathReason,
@@ -141,6 +142,8 @@ use crate::sign_in::SignInScheme;
         api::usage_cost::delete_person,
         api::usage_cost::get_shared_accounts,
         api::usage_cost::put_shared_accounts,
+        api::export::sessions_csv,
+        api::export::usage_csv,
         api::usage_cost::costliest_sessions,
         api::usage_cost::work_costs,
         api::usage_cost::usage_figures,
@@ -155,6 +158,7 @@ use crate::sign_in::SignInScheme;
         api::sessions::timeline,
         api::sessions::turn_cost::turn_costs,
         api::sessions::messages,
+        api::sessions::markdown::session_markdown,
         api::sessions::request::call_request,
         api::sessions::tool_content::tool_content,
         api::sessions::reveal_secrets,
@@ -1449,6 +1453,8 @@ fn api_routes() -> Router<Arc<App>> {
         .route("/api/v0/quota/route-hint", get(api::quota::route_hint))
         .route("/api/v0/quota/extra-usage", get(api::quota::extra_usage))
         .merge(api::sessions::routes())
+        .route("/api/v0/sessions.csv", get(api::export::sessions_csv))
+        .route("/api/v0/usage.csv", get(api::export::usage_csv))
         .merge(attention_routes())
         .route("/api/v0/tools/error-groups", get(api::tools::error_groups))
         .route("/api/v0/changes", get(api::changes::change_markers))

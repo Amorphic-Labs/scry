@@ -79,6 +79,7 @@ export function treeRollup(overrides: Partial<TreeRollup>): TreeRollup {
     duration_ms: 0,
     llm_call_count: 0,
     tool_call_count: 0,
+    failed_tool_call_count: 0,
     error_count: 0,
     tokens: NO_TOKENS,
     cost_estimated_nano_usd: NO_COST,

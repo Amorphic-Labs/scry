@@ -21,8 +21,9 @@ mod work_costs;
 
 pub use costliest_sessions::{SessionCostRow, TreeCostRow, costliest_sessions, costliest_trees};
 pub use figures::{
-    CompileFiguresError, CompiledFigures, Figure, FigureAnswer, FigureRow, FiguresAnswer,
-    FiguresQuery, GroupedAnswer, Groupings, Period, PeriodAnswer, QueryAnswer,
+    CallSpanRow, CompileFiguresError, CompiledFigures, Figure, FigureAnswer, FigureRow,
+    FiguresAnswer, FiguresQuery, GroupedAnswer, Groupings, Period, PeriodAnswer, QueryAnswer,
+    call_span,
 };
 pub use people::{
     HostMapping, Identity, PersonRow, SharedAccountRow, add_person, delete_person, get_person,

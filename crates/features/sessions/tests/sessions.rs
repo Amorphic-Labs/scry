@@ -8,10 +8,10 @@ use chrono::{DateTime, Utc};
 use scry_feature_sessions::{
     ContentBlock, Cursor, FacetCount, FacetRow, MessageContent, Origin, PageTools, RootCursor,
     RootFilter, RootOrder, RootPage, RootSort, ShellStageRow, SortDirection, StepFacts, StepRow,
-    StoredSessionRow, ThreadCursor, ToolResultContent, ToolResultRow, TranscriptPage, call_costs,
-    count_facets, normalizer_versions, root_facets, root_page as ordered_root_page,
-    search_messages, session_facts_insert_sql, session_roots, step_page, stored_sessions,
-    tool_call_ids,
+    StoredSessionRow, ThreadCursor, ToolResultContent, ToolResultRow, TranscriptExtentRow,
+    TranscriptPage, call_costs, count_facets, named_sessions, normalizer_versions, root_facets,
+    root_page as ordered_root_page, search_messages, session_facts_insert_sql, session_roots,
+    step_page, stored_sessions, tool_call_ids, transcript_extent,
 };
 use scry_query::{
     SESSION_STEPS_CONSUMER, SESSION_STEPS_VERSION, SESSIONS_PARAM_SQL, SpendBasis, TimeRange,
@@ -2690,7 +2690,7 @@ fn search_finds_messages_holding_every_word_newest_first() {
     );
     let hits = ch
         .reading(tenant)
-        .fetch_rows(&search_messages(day(), "Resume path", None, 1));
+        .fetch_rows(&search_messages(day(), "Resume path", None, None, 1));
     let [newest] = hits.as_slice() else {
         panic!("one hit, not {hits:?}");
     };
@@ -2701,15 +2701,25 @@ fn search_finds_messages_holding_every_word_newest_first() {
         at: newest.ts,
         id: newest.message_id,
     };
-    let hits =
-        ch.reading(tenant)
-            .fetch_rows(&search_messages(day(), "Resume path", Some(cursor), 10));
+    let hits = ch.reading(tenant).fetch_rows(&search_messages(
+        day(),
+        "Resume path",
+        None,
+        Some(cursor),
+        10,
+    ));
     let [older] = hits.as_slice() else {
         panic!("one hit, not {hits:?}");
     };
     assert_eq!(older.role, Some(MessageRole::User));
     assert_eq!(older.is_injected, Some(true));
     assert_eq!(older.session_id, session(31));
+
+    // A session's own search keeps only its messages.
+    for (n, found) in [(31, 2), (32, 0)] {
+        let query = search_messages(day(), "Resume path", Some(session(n)), None, 10);
+        assert_eq!(ch.reading(tenant).fetch_rows(&query).len(), found, "{n}");
+    }
 }
 
 #[test]
@@ -2747,7 +2757,7 @@ fn search_finds_an_otel_prompt_only_while_its_session_has_no_rollout_prompt() {
     }
     let mut found: Vec<_> = ch
         .reading(tenant)
-        .fetch_rows(&search_messages(day(), "purge route", None, 10))
+        .fetch_rows(&search_messages(day(), "purge route", None, None, 10))
         .into_iter()
         .map(|hit| (hit.session_id, hit.message_id))
         .collect();
@@ -2790,7 +2800,7 @@ fn search_matches_a_word_in_any_case_of_any_script_through_the_text_index() {
         "2026-11-01 02:00:00",
         "Kein Treffer hier",
     );
-    let query = search_messages(day(), "überblick PLANS", None, 10);
+    let query = search_messages(day(), "überblick PLANS", None, None, 10);
     let reader = ch.reading(tenant);
     let hits = reader.fetch_rows(&query);
     let ids: Vec<_> = hits.iter().map(|hit| hit.message_id).collect();
@@ -2816,7 +2826,7 @@ fn a_snippet_starts_80_characters_before_the_first_word_and_holds_240() {
     insert_message_text(&ch, tenant, 2201, "2026-11-01 01:00:00", &text);
     let hits = ch
         .reading(tenant)
-        .fetch_rows(&search_messages(day(), "overview", None, 10));
+        .fetch_rows(&search_messages(day(), "overview", None, None, 10));
     let [hit] = hits.as_slice() else {
         panic!("one hit, not {hits:?}");
     };
@@ -4472,6 +4482,7 @@ fn page(tenant: TenantId, n: u32, after: Option<ThreadCursor>, limit: u32) -> Tr
         tenant,
         session: session(n),
         after,
+        skip: 0,
         limit,
     }
 }
@@ -4562,6 +4573,78 @@ fn a_page_after_a_cursor_reads_its_own_messages_text() {
             Some(r#"[{"type":"tool_result","tool_use_id":"toolu_5","content":"ok"}]"#)
         )]
     );
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn a_page_passes_over_messages_and_the_extent_says_how_many_there_are() {
+    let ch = ClickHouse::connect();
+    let tenant = ch.new_tenant();
+    insert_threads(&ch, tenant);
+    let skipped = TranscriptPage {
+        skip: 3,
+        ..page(tenant, 51, None, 1)
+    };
+    let ids: Vec<EventId> = ch
+        .fetch_rows(&skipped.messages())
+        .iter()
+        .map(|message| message.id)
+        .collect();
+    assert_eq!(ids, [event(5001)]);
+    // Session 51's five messages were written at seconds 5, 1, 3, 2 and 6, in thread order, so each
+    // time finds the message of that time wherever it stands.
+    for (second, position) in [(0, 1), (1, 1), (2, 3), (3, 2), (4, 0), (6, 4), (59, 5)] {
+        assert_eq!(
+            ch.fetch_rows(&transcript_extent(tenant, session(51), instant(second))),
+            [TranscriptExtentRow {
+                message_count: 5,
+                position,
+            }],
+            "{second}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn a_session_is_found_by_the_start_of_its_id_or_of_its_harness() {
+    let ch = ClickHouse::connect();
+    let (tenant, other) = (ch.new_tenant(), ch.new_tenant());
+    let id = |start: &str| format!("{start:0<32}");
+    for (owner, start, native) in [
+        (tenant, "ab01", "5e55a0e1-0000-4000-8000-000000000001"),
+        (tenant, "ab02", "5e55b0e1-0000-4000-8000-000000000002"),
+        (other, "ab03", "5e55a0e1-0000-4000-8000-000000000003"),
+    ] {
+        ch.run(
+            &format!(
+                "INSERT INTO core_session (tenant_id, event_id, ts, stream, harness, native_id) \
+                 VALUES ('{owner}', unhex('{}'), {}, 'claude-code.transcript', 'claude-code', \
+                 '{native}')",
+                id(start),
+                sql_second(1)
+            ),
+            &[],
+        );
+    }
+    for owner in [tenant, other] {
+        store_and_read(&ch, owner, &[]);
+    }
+    let (first, second) = (id("ab01"), id("ab02"));
+    for (text, found) in [
+        ("ab01", vec![&first]),
+        ("AB", vec![&first, &second]),
+        ("5e55b0e1", vec![&second]),
+        ("5e55a0e1-0000-4000-8000-000000000001", vec![&first]),
+        // A start, not any part of an id, and never a pattern.
+        ("0e1", vec![]),
+        ("%", vec![]),
+    ] {
+        let rows = ch.fetch_rows(&named_sessions(tenant, text, 10));
+        let ids: Vec<String> = rows.iter().map(|row| row.id.to_string()).collect();
+        assert_eq!(ids.iter().collect::<Vec<_>>(), found, "{text}");
+    }
+    assert_eq!(ch.fetch_rows(&named_sessions(tenant, "", 1)).len(), 1);
 }
 
 #[test]

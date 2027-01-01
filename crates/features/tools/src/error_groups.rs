@@ -309,7 +309,11 @@ impl ErrorGroupList {
 /// The range's failures, one row each, with their call's facts, message template and shell
 /// stages, the refusal rule that matched them and whether they are probes, as a subquery.
 fn classified_failures_sql() -> String {
-    let in_range = tenant_and_range_sql();
+    let in_range = format!(
+        "{} AND (NOT {{has_sessions:Bool}} OR session_id IN \
+            (SELECT toFixedString(unhex(arrayJoin({{session_ids:Array(String)}})), 16)))",
+        tenant_and_range_sql()
+    );
     let no_text = "CAST(NULL AS Nullable(String))";
     // Only a failure for good carries a fingerprint (a try, or an interrupted turn's error,
     // carries none), so the fingerprint alone picks the failures.
@@ -389,8 +393,12 @@ fn classified_failures_sql() -> String {
 /// before it cuts the groups to the list. With `is_actionable_only`, it keeps only the groups a
 /// person would act on: every request's and hook's, and a tool call's (not a refusal's) with
 /// [`ACTIONABLE_IN_SESSION_MIN`] failures in one session or failures in
-/// [`ACTIONABLE_SESSIONS_MIN`] sessions.
-pub fn error_groups(range: TimeRange, is_actionable_only: bool) -> CompiledQuery<ErrorGroupRow> {
+/// [`ACTIONABLE_SESSIONS_MIN`] sessions; with `sessions`, only those sessions' failures.
+pub fn error_groups(
+    range: TimeRange,
+    is_actionable_only: bool,
+    sessions: Option<&[SessionId]>,
+) -> CompiledQuery<ErrorGroupRow> {
     let classified = classified_failures_sql();
 
     // The group key: a probe's last stage and exit code; a refusal's rule; else the fingerprint,
@@ -452,6 +460,17 @@ pub fn error_groups(range: TimeRange, is_actionable_only: bool) -> CompiledQuery
     let mut params = vec![
         Param::new("probes", text_list(PROBE_COMMANDS)),
         Param::new("actionable_only", ParamValue::Bool(is_actionable_only)),
+        Param::new("has_sessions", ParamValue::Bool(sessions.is_some())),
+        Param::new(
+            "session_ids",
+            ParamValue::TextList(
+                sessions
+                    .unwrap_or_default()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+        ),
     ];
     params.extend(
         RefusalRule::ALL
