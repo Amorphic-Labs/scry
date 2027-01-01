@@ -1957,6 +1957,11 @@ impl Source for LiveSample {
     }
 
     async fn run(&self, ctx: SourceCtx) -> Result<(), SourceError> {
+        // A program a source starts finds no project's settings where the agent has it run.
+        let empty_folder = ctx.empty_folder();
+        assert_ne!(empty_folder, Path::new("/"), "the agent's own folder");
+        let held = std::fs::read_dir(empty_folder).expect("a folder").count();
+        assert_eq!(held, 0);
         if !self.is_emitted.swap(true, Ordering::Relaxed) {
             let record = Captured {
                 stream: LIVE_STREAM.parse().expect("a valid stream"),

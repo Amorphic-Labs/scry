@@ -279,6 +279,25 @@ async fn a_stale_cache_is_refreshed_through_the_usage_request_without_a_prompt()
     assert_eq!(subtypes, ["initialize", "get_usage"]);
 }
 
+/// In a project's folder, `claude` would run the `apiKeyHelper` of the project's settings.
+#[tokio::test]
+async fn the_usage_request_runs_claude_in_the_agents_empty_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let empty = tempfile::tempdir().expect("tempdir");
+    let empty_folder = empty.path().canonicalize().expect("a real path");
+    let on_usage = format!("pwd -P > '{}/folder'; exit", dir.path().display());
+    let binary = scripted_claude(dir.path(), "claude", &on_usage);
+
+    let sent = UsageRequest::new(binary, None).send(&empty_folder).await;
+
+    assert!(
+        matches!(sent, Err(UsageRequestError::Unanswered)),
+        "{sent:?}"
+    );
+    let folder = std::fs::read_to_string(dir.path().join("folder")).expect("recorded");
+    assert_eq!(Path::new(folder.trim_end()), empty_folder);
+}
+
 /// Waits up to 10 s for the fake `claude` in `dir` to have received `count` usage requests.
 async fn wait_for_usage_requests(dir: &Path, count: usize) {
     for _ in 0..200 {
@@ -628,7 +647,7 @@ async fn a_missing_silent_or_refusing_claude_fails_the_request_only() {
     let home = tempfile::tempdir().expect("tempdir");
     let missing = UsageRequest::new(home.path().join("absent"), None);
     assert!(matches!(
-        missing.send().await,
+        missing.send(Path::new("/")).await,
         Err(UsageRequestError::Start { .. })
     ));
     let script = |name: &str, body: &str| {
@@ -637,12 +656,12 @@ async fn a_missing_silent_or_refusing_claude_fails_the_request_only() {
         UsageRequest::new(path, None)
     };
     assert!(matches!(
-        script("silent", "exit 0").send().await,
+        script("silent", "exit 0").send(Path::new("/")).await,
         Err(UsageRequestError::Unanswered | UsageRequestError::Exchange(_))
     ));
     let refusing = UsageRequest::new(scripted_claude(home.path(), "refusing", REFUSE), None);
     assert!(matches!(
-        refusing.send().await,
+        refusing.send(Path::new("/")).await,
         Err(UsageRequestError::Refused(reason)) if reason == "rate limited"
     ));
 }
