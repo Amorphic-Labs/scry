@@ -4,7 +4,7 @@
 //! de-duplication. Path rules, commit and path allowlists, decoding and multi-part rules don't
 //! apply to a text field.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
@@ -367,7 +367,7 @@ impl RuleSet {
     }
 
     /// `findings` without each generic finding whose secret lies inside a specific rule's
-    /// secret.
+    /// secret, or is the secret of a generic rule before its own.
     fn without_superseded(
         &self,
         findings: impl IntoIterator<Item = Finding>,
@@ -387,12 +387,14 @@ impl RuleSet {
                 Some(*end)
             })
             .collect();
+        let mut generic_spans = HashSet::new();
         let kept: Vec<Finding> = generic
             .into_iter()
             .filter(|finding| {
                 let before = specific.partition_point(|s| s.span.start <= finding.span.start);
                 before == 0 || reach[before - 1] < finding.span.end
             })
+            .filter(|finding| generic_spans.insert(finding.span.clone()))
             .collect();
         specific.into_iter().chain(kept)
     }
@@ -741,8 +743,8 @@ mod tests {
     #[test]
     fn every_vendored_text_rule_compiles() {
         // 222 rules, less the 5 that also need a file path (pkcs12-file matches a path only),
-        // plus scry's two added rules.
-        assert_eq!(RuleSet::local(&[]).rules.len(), 219);
+        // plus scry's seven added rules.
+        assert_eq!(RuleSet::local(&[]).rules.len(), 224);
     }
 
     /// The transform in `allow_json_escapes` reads four shapes of the vendored regexes; a

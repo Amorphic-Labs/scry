@@ -502,7 +502,9 @@ mod tests {
     use scry_pipeline::envelope::OVERSIZED;
     use scry_pipeline::{Connector, RawSignal, RawSpan, RawSpanEvent};
     use scry_sanitizer::TaggedField;
-    use scry_schema::{ContentMessageRow, SessionEventRow};
+    use scry_schema::{
+        ANTIGRAVITY_TITLE_EVENT_KIND, ContentMessageRow, GIT_BRANCH_EVENT_KIND, SessionEventRow,
+    };
 
     use super::*;
     use crate::fixtures::{EventsConnector, EventsHarness, SessionEnds, transcript_record};
@@ -1249,6 +1251,46 @@ mod tests {
             Some(&*body),
             "a meta column keeps its text"
         );
+    }
+
+    #[test]
+    fn titles_and_branches_mask_each_value_without_keeping_it() {
+        const SECRET: &str = "tok-synthetic-value-0123";
+        let body = format!("rotate {SECRET} now");
+        let mut record = transcript_record(0, 1, at(), &body, &[]);
+        let RawSignal::Log(log) = &mut record.signal else {
+            unreachable!("a log record")
+        };
+        let (key, tag) =
+            crate::fixtures::secret_tag("test-rule", 7..7 + SECRET.len(), TaggedField::Body);
+        log.attributes.insert(key, tag);
+
+        for (kind, is_masked) in [
+            ("custom-title", true),
+            (GIT_BRANCH_EVENT_KIND, true),
+            (ANTIGRAVITY_TITLE_EVENT_KIND, true),
+            ("relocated", false),
+        ] {
+            let mut rows = rows_holding(&record, &body);
+            let Some(CoreRow::SessionEvent(event)) = rows.last_mut() else {
+                panic!("an event row, got {rows:?}");
+            };
+            event.kind = kind.parse().expect("a valid kind");
+            // As an event of a session that entered a worktree holds its branch.
+            let attributes = &mut event.header.attributes;
+            attributes.insert("claude-code.worktree_branch".to_owned(), body.clone());
+            record.mask_secrets_in(&mut rows);
+            let Some(CoreRow::SessionEvent(event)) = rows.last() else {
+                panic!("an event row, got {rows:?}");
+            };
+            let masked = "rotate [secret:test-rule] now";
+            let expected = if is_masked { masked } else { &*body };
+            assert_eq!(event.title.as_deref(), Some(expected), "{kind}");
+            assert_eq!(
+                event.header.attributes["claude-code.worktree_branch"], masked,
+                "{kind}"
+            );
+        }
     }
 
     /// Raw stores a list or map as its JSON text, which a tag names a range of like any other.
