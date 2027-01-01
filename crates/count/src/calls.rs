@@ -41,6 +41,9 @@ pub enum Held {
     LaunchedBy(EventId),
     /// Copied history has no usage readings to recover if its parent is missing.
     CopiedWithoutCounts,
+    /// A response id already accounts for this thread-and-total id. A fork
+    /// may copy just the total, leaving out the response record.
+    CoveredTotal(LlmCallId),
 }
 
 /// The observations for one version. Only the winning version supplies usage.

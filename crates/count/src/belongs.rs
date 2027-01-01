@@ -118,6 +118,46 @@ fn repeated<T: Copy>(
     hits
 }
 
+fn skip_fallbacks<'a>(
+    list: &CallList,
+    decision: &mut Decisions<'_>,
+    find: impl Fn(SessionId) -> Option<&'a CallList>,
+) {
+    if !list.details.iter().any(|(d, _)| {
+        matches!(
+            d.origin,
+            LineOrigin::SessionTelemetry | LineOrigin::ModelTelemetry
+        ) || d.offset_high.is_some() && matches!(d.origin, LineOrigin::Copied { .. })
+    }) {
+        return;
+    }
+    for (slot, row) in list.calls.iter().enumerate() {
+        let detail = list.detail(row);
+        let same_model = match detail.origin {
+            LineOrigin::SessionTelemetry => false,
+            LineOrigin::ModelTelemetry => true,
+            // A forked subagent can inherit totals without response ids.
+            // Count those totals only while the responses are missing.
+            LineOrigin::Copied {
+                from: Some(parent), ..
+            } => {
+                if let crate::CallKey::RunningTotal { call, .. } = row.id(detail) {
+                    decision.skip[slot] =
+                        find(parent).is_some_and(|p| p.covered.binary_search(&call).is_ok());
+                }
+                continue;
+            }
+            LineOrigin::Own | LineOrigin::Copied { from: None, .. } | LineOrigin::Telemetry => {
+                continue;
+            }
+        };
+        decision.skip[slot] = list.details.iter().any(|(d, _)| {
+            matches!(d.origin, LineOrigin::Own | LineOrigin::Copied { .. })
+                && (!same_model || d.model == detail.model)
+        });
+    }
+}
+
 pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
     let find = |id| lists.binary_search_by_key(&id, |l| l.session).ok();
     let mut histories = Histories {
@@ -140,26 +180,7 @@ pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
                 ..Decisions::default()
             };
             decision.marks.copied_without_counts = list.copied_without_counts && parent.is_none();
-            if !list.details.iter().any(|(d, _)| {
-                matches!(
-                    d.origin,
-                    LineOrigin::SessionTelemetry | LineOrigin::ModelTelemetry
-                )
-            }) {
-                return decision;
-            }
-            for (slot, row) in list.calls.iter().enumerate() {
-                let detail = list.detail(row);
-                let same_model = match detail.origin {
-                    LineOrigin::SessionTelemetry => false,
-                    LineOrigin::ModelTelemetry => true,
-                    LineOrigin::Own | LineOrigin::Copied { .. } | LineOrigin::Telemetry => continue,
-                };
-                decision.skip[slot] = list.details.iter().any(|(d, _)| {
-                    matches!(d.origin, LineOrigin::Own | LineOrigin::Copied { .. })
-                        && (!same_model || d.model == detail.model)
-                });
-            }
+            skip_fallbacks(list, &mut decision, |id| find(id).map(|p| &*lists[p]));
             decision
         })
         .collect();
@@ -372,9 +393,17 @@ impl Histories<'_> {
 
     fn resolve<'a>(&mut self, mut versions: Vec<Version<'a>>, output: &mut [Decisions<'a>]) {
         // Most shared ids have the same concrete request in every holder.
+        // Without a message id a repeated response gets its model from the
+        // preceding turn. A moved line or a copy can have lost that context.
+        let own = versions.iter().find(|v| !v.holder.copied);
         if versions.first().is_some_and(|first| {
             versions.iter().all(|v| {
-                v.is_request() && v.key == first.key && v.detail.model == first.detail.model
+                v.is_request()
+                    && v.key == first.key
+                    && (v.detail.model == first.detail.model
+                        || first.key == 0
+                            && (v.holder.copied
+                                || own.is_some_and(|o| v.holder.index == o.holder.index)))
             })
         }) {
             self.choose(&versions, output);
@@ -388,6 +417,8 @@ impl Histories<'_> {
             .inspect(|v| billing = billing.join(v.attribution))
             .min_by_key(|v| {
                 (
+                    // Offsets order readings within a file, never across a copy and its original.
+                    v.holder.copied,
                     v.row.total_offset(v.detail),
                     v.row.at(),
                     v.holder.index,
@@ -497,6 +528,7 @@ impl Histories<'_> {
         let rank = |v: &Version<'a>| {
             let counts = v.counts().unwrap_or_default();
             (
+                v.detail.model.is_some(),
                 v.row.at(),
                 counts.into_iter().sum::<u64>(),
                 counts,

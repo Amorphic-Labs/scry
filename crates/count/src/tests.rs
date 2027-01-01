@@ -55,6 +55,7 @@ fn lists_bytes(lists: &[Arc<CallList>]) -> usize {
     for list in lists {
         bytes += size_of::<CallList>() + 2 * size_of::<usize>();
         bytes += size_of_val(&*list.calls)
+            + size_of_val(&*list.covered)
             + size_of_val(&*list.own_times)
             + size_of_val(&*list.details)
             + size_of_val(&*list.tools)
@@ -597,6 +598,7 @@ fn distinct(mut line: CallLine, case: u8) -> CallLine {
                 CallKey::Message { message, .. } => *message = event(*message),
             }
         }
+        Held::CoveredTotal(id) => *id = LlmCallId::from_bytes(prefix(*id.as_bytes())),
         Held::Parent(id) => *id = holder(*id),
         Held::Tool { id, .. } | Held::LaunchedBy(id) => *id = event(*id),
         Held::Own | Held::CopiesEnd | Held::CopiedWithoutCounts => {}
@@ -1237,5 +1239,53 @@ fn local_hours_days_models_projects_and_sessions_keep_exact_money() {
             );
             check(groups.into_values(), whole);
         }
+    }
+}
+
+#[test]
+fn inherited_totals_count_only_while_their_response_is_missing() {
+    let call = LlmCallId::from_bytes(*call(1).id.event().as_bytes());
+    let copied = version(2, 2, |r| {
+        r.id = CallKey::RunningTotal { call, offset: 1 };
+        r.origin = copy(1);
+    });
+    let own = version(1, 1, |r| {
+        r.id = CallKey::RunningTotal {
+            call,
+            offset: 1 << 32,
+        }
+    });
+    assert_eq!(
+        table(&[own, copied.clone()]).calls(session(1))[0].at,
+        time(1)
+    );
+    let covered = line(1, 1, Held::CoveredTotal(call));
+    let result = table(&[covered, held(1, 2), copied.clone()]);
+    assert_eq!(result.calls(session(2)), []);
+    assert_eq!(table(&[copied]).calls(session(2)).len(), 1);
+}
+
+#[test]
+fn a_response_copied_without_its_turn_keeps_its_original_model() {
+    let response = |holder, origin, missing| {
+        version(holder, 1, |v| {
+            if let CallKey::Request { message, .. } = &mut v.id {
+                *message = 0;
+            }
+            v.origin = origin;
+            if missing {
+                v.model = None;
+            }
+        })
+    };
+    let own = response(1, LineOrigin::Own, false);
+    for repeat in [
+        response(2, copy(1), true),
+        response(1, LineOrigin::Own, true),
+    ] {
+        let result = table(&[own.clone(), repeat]);
+        assert_eq!(result.calls(session(1)).len(), 1);
+        assert!(result.calls(session(1))[0].cell.model.is_some());
+        assert_eq!(result.calls(session(2)), []);
     }
 }
