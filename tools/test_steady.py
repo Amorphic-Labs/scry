@@ -34,6 +34,18 @@ fn resume() { sleep(period); }
 """
         self.assertEqual([n for n, _ in test_policy.violations(Path("src/main.rs"), source)], [3, 9, 12])
 
+    def test_a_paused_clock_skips_an_imported_sleep(self):
+        source = """
+#[tokio::test(start_paused = true)]
+async fn advance() {
+    use %s;
+    sleep(period).await;
+    std::thread::sleep(period);
+}
+"""
+        for name, lines in [("tokio::time::sleep", [6]), ("tokio::time::{Instant, sleep}", [6]), ("std::thread::sleep", [5, 6])]:
+            self.assertEqual([n for n, _ in test_policy.violations(Path("tests/a.rs"), source % name)], lines, name)
+
     def test_web_timers_and_skips(self):
         source = """
 test.skip("skipped", visit);

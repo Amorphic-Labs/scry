@@ -37,6 +37,10 @@ def violations(path, source):
                     or path.stem in {"test_util", "tests", "stored_tests"} or path.stem.startswith("test-")
                     or (rust and "#![cfg(test)]" in source)
                     or bool(re.search(r"\.(test|spec|browser)\.[jt]sx?$", path.name)))
+    # A paused clock skips Tokio's sleep, also under the name a `use` gives it.
+    paused_sleep = r"\btokio::time::sleep\s*\("
+    if re.search(r"\buse tokio::time::(?:\{[^}]*\b)?sleep\b(?! as)", source):
+        paused_sleep += r"|(?<!:)\bsleep\s*\("
     scope = paused = None
     marked = False
     previous = ""
@@ -69,7 +73,7 @@ def violations(path, source):
             # SQL sleep() holds a database query open. Only the Rust caller can block here.
             wait = (calls.search(statement)
                     and not re.search(r"\bSELECT (?:throwIf\()?sleep\(\d+\)", code)
-                    and (paused is None or "thread::" in statement or not re.search(r"\btokio::time::sleep\s*\(", statement)))
+                    and (paused is None or "thread::" in statement or not re.search(paused_sleep, statement)))
         else:
             skip = file_is_test and re.search(r"\b(?:describe|it|test)(?:\.\w+)*\.(?:skip|skipIf|fixme)\s*[.(]", statement)
             wait = calls.search(statement) and not re.search(r"""\bdelay\(["']infinite["']\)""", code)

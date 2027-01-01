@@ -40,7 +40,7 @@ import { getRouter } from "#/router";
 import { shellHandlers } from "#/test-shell";
 import { sessionDetail } from "../$sessionId/-components/session-fixtures";
 import { listItem, sessionSummary, treeRollup } from "./session-fixtures";
-import { SEARCH_PAUSE_MS } from "./sessions-page";
+import { SEARCH_PAUSE_MS, listMemory } from "./sessions-page";
 
 // The Sessions tab's count reads the unfiltered list as well; these tests count the page's own reads.
 vi.mock(import("./running-count"), () => ({ RunningCount: () => null }));
@@ -79,6 +79,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  Object.assign(listMemory, { query: null, pages: [null], scrollTop: 0, openedId: null });
   focusManager.setFocused(undefined);
   server.resetHandlers();
 });

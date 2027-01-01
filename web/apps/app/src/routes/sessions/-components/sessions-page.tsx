@@ -273,7 +273,7 @@ interface SessionListProps {
  * to the same page of rows, scrolled as it was, with the session opened marked: for the list's
  * range and filters (`query`) only.
  */
-const listMemory: {
+export const listMemory: {
   query: string | null;
   pages: ReadonlyArray<string | null>;
   scrollTop: number;
