@@ -24,6 +24,8 @@ string_enum! {
 
 string_enum! {
     /// What the harness is waiting for.
+    #[derive(utoipa::ToSchema)]
+    #[schema(rename_all = "snake_case")]
     pub enum OwnWorkKind {
         /// Background command.
         Command => "command",
@@ -39,18 +41,19 @@ string_enum! {
 }
 
 /// One task that can restart the agent loop.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OwnWork {
     /// The source of the next turn.
     pub kind: OwnWorkKind,
     /// A description when the harness provides one.
+    #[schema(value_type = Option<String>, required = true)]
     pub name: Option<Box<str>>,
     /// When the task began.
     pub since: DateTime<Utc>,
 }
 
 /// What a session is doing, or how it was left.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionState {
     /// Needs approval.
@@ -58,6 +61,7 @@ pub enum SessionState {
         /// When this state began.
         since: DateTime<Utc>,
         /// The descendant waiting on a person, if any.
+        #[schema(value_type = Option<String>, required = true)]
         in_subagent: Option<SessionId>,
     },
     /// Asked a question.
@@ -65,6 +69,7 @@ pub enum SessionState {
         /// When this state began.
         since: DateTime<Utc>,
         /// The descendant waiting on a person, if any.
+        #[schema(value_type = Option<String>, required = true)]
         in_subagent: Option<SessionId>,
     },
     /// Hit a limit.
@@ -72,8 +77,10 @@ pub enum SessionState {
         /// When this state began.
         since: DateTime<Utc>,
         /// When the quota resets, if known.
+        #[schema(required = true)]
         resets_at: Option<DateTime<Utc>>,
         /// When the harness expects to resume on its own.
+        #[schema(required = true)]
         continues_at: Option<DateTime<Utc>>,
     },
     /// Went on without your answer.
@@ -123,6 +130,8 @@ pub enum SessionState {
 
 string_enum! {
     /// Symbol paired with a state label.
+    #[derive(utoipa::ToSchema)]
+    #[schema(rename_all = "snake_case")]
     pub enum StateIcon {
         /// Hand.
         Hand => "hand",
@@ -150,6 +159,8 @@ string_enum! {
 }
 string_enum! {
     /// How prominently to show the state.
+    #[derive(utoipa::ToSchema)]
+    #[schema(rename_all = "snake_case")]
     pub enum StateTone {
         /// Waiting for a person.
         YourTurn => "your_turn",

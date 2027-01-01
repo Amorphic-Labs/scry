@@ -19,6 +19,7 @@ import type {
   RouteHint,
   SessionCost,
   SessionListItem,
+  LiveSession,
   SettleLoopHealth,
   Tightness,
   UsageFigure,
@@ -26,6 +27,7 @@ import type {
   WorkGroup,
   WorkPullRequest,
 } from "@scry/api/model";
+import { activity } from "./activity.ts";
 import pipelineCatalog from "./catalog/pipeline.json" with { type: "json" };
 import priceCatalog from "./catalog/prices.json" with { type: "json" };
 import schemaCatalog from "./catalog/schema.json" with { type: "json" };
@@ -230,10 +232,52 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   ["GET", /^\/api\/v0\/schema$/, () => ({ body: SQL_SCHEMA })],
   ["POST", /^\/api\/v0\/query$/, queryResult],
   ["POST", /^\/api\/v0\/monitors\/backtest$/, backtestResult],
+  [
+    "GET",
+    /^\/api\/v0\/activity\/(buckets|sessions|repositories)$/,
+    ({ world, url }) => {
+      const body = activity(world, url);
+      return body === null
+        ? { status: 400, body: problem(400, "Invalid request", "/problems/invalid-request", null) }
+        : { body };
+    },
+  ],
   ["GET", /^\/api\/v0\/sessions$/, sessionPage],
   ["GET", /^\/api\/v0\/sessions\.csv$/, sessionsCsv],
   ["GET", /^\/api\/v0\/usage\.csv$/, usageCsv],
   ["GET", new RegExp(`^/api/v0/sessions/${ID}/markdown$`), sessionMarkdown],
+  [
+    "GET",
+    /^\/api\/v0\/sessions\/states$/,
+    ({ world }) => {
+      const sessions = new Map<string, LiveSession>();
+      for (const { summary } of world.sessions.values()) {
+        if (!summary.is_running) continue;
+        sessions.set(summary.id, {
+          harness: summary.harness,
+          native_id: summary.id,
+          root: summary.root_session_id,
+          state: {
+            kind: "working",
+            since: summary.start,
+            can_see_approvals: true,
+            label: "Working",
+            short: "Working",
+            icon: "live_dot",
+            tone: "running",
+            needs_person: false,
+          },
+        });
+      }
+      return {
+        body: {
+          number: 1,
+          last_event_id: "0000000000000001.0",
+          sessions: Object.fromEntries(sessions),
+        },
+      };
+    },
+  ],
   ["GET", new RegExp(`^/api/v0/sessions/${ID}$`), sessionDetail],
   [
     "GET",

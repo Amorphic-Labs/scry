@@ -49,9 +49,11 @@ proptest.workspace = true
 rusqlite.workspace = true
 scry-harness-claude-code = { workspace = true, features = ["test-util"] }
 scry-feature-pipeline-health.workspace = true
+scry-known-totals.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tonic.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true

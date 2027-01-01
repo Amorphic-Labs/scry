@@ -18,7 +18,7 @@ use crate::normalize::streams_by_table;
 /// the current version's rows; raise it whenever a harness's `ids` would place a stored record
 /// in another session. A stream a harness's normalizers start reading needs no raise: the
 /// runner rebuilds each stream whose recorded index version isn't this one.
-pub(crate) const SESSION_INDEX_VERSION: u32 = 2;
+pub(crate) const SESSION_INDEX_VERSION: u32 = 3;
 
 /// Deletes the recorded index version of every stream none of `harnesses`' normalizers read, so
 /// the runner rebuilds a stream that a later start reads again: its scan skips the stream's

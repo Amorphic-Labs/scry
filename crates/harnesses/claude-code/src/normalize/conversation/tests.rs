@@ -1509,7 +1509,7 @@ fn every_conversation_normalizer_is_at_its_version() {
         .map(|normalizer| (normalizer.id().to_string(), normalizer.version()))
         .collect();
     let expected = [
-        ("transcript", 17),
+        ("transcript", 18),
         ("otel", 16),
         ("hook", 4),
         ("metric", 2),
@@ -2036,6 +2036,81 @@ fn a_forked_sessions_copied_lines_collapse_onto_the_originals_rows() {
         assert_eq!(fork.parent_session_id, Some(original_session));
         assert_eq!(fork.relation, Some(Relation::Fork));
     }
+}
+
+#[test]
+fn a_copied_reply_keeps_its_request_even_when_the_original_never_arrives() {
+    let answer = answer("u-2", "req_1", Some("end_turn"), &usage(3, 9, 0, 0, 0));
+    let mut copy: Value = serde_json::from_str(&answer).expect("an answer");
+    copy["requestSessionId"] = json!("s-1");
+    copy["sessionId"] = json!("s-fork");
+    let fork = copy.to_string();
+    copy["sessionId"] = json!("s-next");
+    let copies = transcript(&[fork, copy.to_string()]);
+    let original = transcript(&[answer]);
+    let owner = session_id(&native("s-1"));
+    for records in [
+        copies.clone(),
+        copies.iter().chain(&original).cloned().collect(),
+        original.iter().chain(&copies).cloned().collect(),
+    ] {
+        let mapped = rows(&records);
+        let [call] = calls(&mapped)[..] else {
+            panic!("one call: {mapped:?}");
+        };
+        assert_eq!(call.step.session_id, owner);
+        assert_eq!(call.tokens.input_uncached, Some(3));
+        assert_eq!(ends(&mapped)[0].output, Some(9));
+        test_util::assert_rows_name_their_records_session(&crate::ClaudeCode::default(), records);
+    }
+}
+
+#[test]
+fn a_cleared_session_or_an_unusable_request_session_cannot_claim_a_reply() {
+    let answer = answer("u-2", "req_1", Some("end_turn"), &usage(3, 9, 0, 0, 0));
+    let mut reply: Value = serde_json::from_str(&answer).expect("an answer");
+    reply["session_id"] = json!("cleared");
+    for requester in [Value::Null, json!(""), json!(42), json!("s-1")] {
+        reply["requestSessionId"] = requester;
+        let records = transcript(&[reply.to_string()]);
+        let mapped = rows(&records);
+        assert_eq!(
+            calls(&mapped)[0].step.session_id,
+            session_id(&native("s-1"))
+        );
+        assert_eq!(sessions(&mapped)[0].parent_session_id, None);
+        test_util::assert_rows_name_their_records_session(&crate::ClaudeCode::default(), records);
+    }
+}
+
+#[test]
+fn a_request_session_on_another_kind_or_a_subagent_does_not_discard_the_line() {
+    let prompt = line(
+        "user",
+        "u-1",
+        1,
+        json!({
+            "requestSessionId": "unrelated", "promptId": "p-1",
+            "message": { "role": "user", "content": "Rename it." }
+        }),
+    );
+    let mut reply: Value = serde_json::from_str(&answer(
+        "u-2",
+        "req_1",
+        Some("end_turn"),
+        &usage(3, 9, 0, 0, 0),
+    ))
+    .expect("an answer");
+    reply["isSidechain"] = json!(true);
+    reply["agentId"] = json!("agent");
+    reply["requestSessionId"] = json!("agent");
+    let mapped = rows(&transcript(&[prompt, reply.to_string()]));
+    assert_eq!(messages(&mapped).len(), 2);
+    assert_eq!(
+        calls(&mapped)[0].step.session_id,
+        session_id(&native("agent"))
+    );
+    assert_eq!(sessions(&mapped)[0].parent_session_id, None);
 }
 
 #[test]

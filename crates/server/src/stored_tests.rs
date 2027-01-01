@@ -1706,6 +1706,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         failures: Arc::default(),
         freshness: Freshness::default(),
         live: live::record(broadcast::channel(1).1, 1).0,
+        states: (tenant, watch::Sender::default().subscribe()),
         open_feeds: watch::Sender::default(),
         harnesses: Vec::new().into(),
         connectors: Vec::new().into(),
@@ -1715,6 +1716,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         expiry: None,
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
+        activity: crate::api::sessions::activity::Reads::default(),
     })
 }
 
@@ -7112,6 +7114,7 @@ async fn a_started_server_serves_its_build_and_the_api_until_cancelled() {
             admin,
             sign_in_key: SignInKey::new("synthetic-key"),
             delivery_notice: Arc::default(),
+            states: Arc::default(),
             open_feeds: watch::Sender::default(),
         },
         cancel.clone(),
@@ -7174,6 +7177,7 @@ async fn a_server_refuses_to_start_with_a_metric_time_zone_clickhouse_doesnt_kno
             admin,
             sign_in_key: SignInKey::new("synthetic-key"),
             delivery_notice: Arc::default(),
+            states: Arc::default(),
             open_feeds: watch::Sender::default(),
         },
         CancellationToken::new(),
@@ -8700,6 +8704,98 @@ async fn a_version_bump_replays_only_records_of_the_streams_its_changed_normaliz
         (2, Some(2)),
         "session a and the block of the events stream's record of no session"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_claude_forks_copied_request_survives_an_upgrade_and_a_late_original() {
+    let fixture = Replaying::new("copied-request").await;
+    let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+    let stream: StreamName = "claude-code.transcript".parse().expect("a valid stream");
+    let mut reply = serde_json::json!({
+        "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": "fork",
+        "uuid": "answer", "requestId": "request", "requestSessionId": "original",
+        "message": {
+            "model": "claude-opus-5-5", "role": "assistant", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "Done."}],
+            "usage": {"input_tokens": 8, "output_tokens": 5}
+        }
+    });
+    let client = client_on(&fixture.database);
+    let calls = || async {
+        client
+            .query(
+                "SELECT lower(hex(session_id)), input_uncached, output FROM core_llm_call \
+                 WHERE tenant_id = {tenant:UUID} ORDER BY ALL",
+            )
+            .param("tenant", fixture.tenant.to_string())
+            .fetch_all::<(String, Option<u64>, Option<u64>)>()
+            .await
+            .expect("reads all calls")
+    };
+    let owner = Owner::Harness(&harness.def().kind);
+    let session = |name: &str| SessionId::derive(owner, &[&name.parse().expect("a valid session")]);
+    let id = ExtId::from(&harness.def().kind);
+    let mut versions = running_normalizers(&harness.normalizers());
+    let transcript = versions
+        .iter_mut()
+        .find(|v| v.normalizer.as_str() == "claude-code.conversation.transcript")
+        .expect("the transcript reader");
+    transcript.version = 17;
+    store_scan_versions(&fixture.stores.postgres, &id, &versions).await;
+    // The old reader charged the copied request to the fork before seeing the original.
+    fixture
+        .insert_on(&stream, &[(fixture.tenant, &reply.to_string())])
+        .await;
+    // The copy is the fork's only surviving record. Reindexing moves its entire block
+    // to the requester, leaving nothing indexed under the old owner.
+    client
+        .query(
+            "INSERT INTO core_session_block \
+             SELECT {tenant:UUID}, 'claude-code', unhex({fork:String}), 'raw_otel_logs', \
+             {stream:String}, _block_number, 1, 2, Timestamp FROM raw_otel_logs",
+        )
+        .param("tenant", fixture.tenant.to_string())
+        .param("fork", session("fork").to_string())
+        .param("stream", stream.as_str())
+        .execute()
+        .await
+        .expect("seeds the old session index");
+    let call = scry_schema::LlmCallId::derive(owner, &[&"request".parse().expect("a request")]);
+    client
+        .query(
+            "INSERT INTO core_llm_call (tenant_id, event_id, ts, stream, session_id, \
+            request_id, input_uncached, output) VALUES ({tenant:UUID}, unhex({call:String}), \
+            '2026-01-02 03:04:05', {stream:String}, unhex({fork:String}), 'request', 8, 5)",
+        )
+        .param("tenant", fixture.tenant.to_string())
+        .param("call", call.to_string())
+        .param("stream", stream.as_str())
+        .param("fork", session("fork").to_string())
+        .execute()
+        .await
+        .expect("seeds the old call");
+    assert_eq!(
+        calls().await,
+        [(session("fork").to_string(), Some(8), Some(5))]
+    );
+
+    fixture.start(&harness).await;
+    let runner = runner(&harness);
+    fixture.replay(&runner).await;
+    let expected = [(session("original").to_string(), Some(8), Some(5))];
+    assert_eq!(calls().await, expected);
+
+    reply["sessionId"] = serde_json::json!("original");
+    reply["requestSessionId"] = serde_json::Value::Null;
+    fixture
+        .insert_on(&stream, &[(fixture.tenant, &reply.to_string())])
+        .await;
+    fixture.normalize(&harness).await;
+    assert_eq!(calls().await, expected);
+    fixture.start_owner(&id).await;
+    fixture.replay(&runner).await;
+    assert_eq!(calls().await, expected);
 }
 
 #[tokio::test]

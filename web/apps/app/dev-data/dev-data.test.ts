@@ -1,5 +1,8 @@
 // @vitest-environment node
 import {
+  ActivityBuckets,
+  ActivityRepositories,
+  ActivitySessions,
   AlertList,
   CallRequestPage,
   ChangeMarkerList,
@@ -35,6 +38,7 @@ import {
   SearchPage,
   SessionDetail,
   SessionPage,
+  SessionStateTable,
   SessionTurnCosts,
   SharedAccounts,
   SqlSchema,
@@ -46,6 +50,7 @@ import {
 import type { CostByBillingKindOutput } from "@scry/api/model";
 import { describe, expect, it } from "vite-plus/test";
 import type { ZodType } from "zod";
+import { timeSplit, stepsSpan } from "#/routes/sessions/$sessionId/-components/session-steps";
 import { answer, initialEdits } from "./api.ts";
 import { DATASETS } from "./datasets.ts";
 import type { MockDataset } from "./datasets.ts";
@@ -111,9 +116,14 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
   });
   return [
     ["/api/v0/health", Health],
+    ["/api/v0/sessions/states", SessionStateTable],
     ["/api/v0/metrics", MetricList],
     ...metricReads,
     ["/api/v0/schema", SqlSchema],
+    [`/api/v0/activity/buckets?${week}&bucket_seconds=3600`, ActivityBuckets],
+    [`/api/v0/activity/repositories?${week}`, ActivityRepositories],
+    [`/api/v0/activity/sessions?${week}&pixels=80`, ActivitySessions],
+    [`/api/v0/activity/sessions?session_id=${root.summary.id}&pixels=3`, ActivitySessions],
     [
       `/api/v0/sessions?${week}&sort=started&direction=desc&running_first=true&origin=all`,
       SessionPage,
@@ -200,6 +210,51 @@ describe.each(MOCK_DATASETS)("the %s data set", (dataset) => {
     // Every read of a whole synthetic week and its schema check: seconds of work alone, and more
     // when the suite's other files share the cores.
   }, 20_000);
+
+  it("refuses invalid activity selections", () => {
+    for (const query of [
+      "session_id=bad&pixels=1",
+      "pixels=1&pixels=2",
+      "pixels=1e2",
+      "pixels=1&harness=unknown",
+    ]) {
+      const range = "from=2026-11-01T00:00:00Z&to=2026-11-12T00:00:00Z";
+      expect(read(world, `/api/v0/activity/sessions?${range}&${query}`).status).toBe(400);
+    }
+  });
+
+  it("uses the timeline's model and permission intervals for activity", () => {
+    for (const record of [...world.sessions.values()].slice(0, 10)) {
+      const steps = timelineSteps(world, record);
+      const path = `/api/v0/activity/sessions?session_id=${record.summary.id}&pixels=10`;
+      const { items } = ActivitySessions.parse(read(world, path).body);
+      const modelMs = sumOf(steps, (step) =>
+        step.detail.kind === "llm_call" && step.end !== null && step.status !== "error"
+          ? Date.parse(step.end) - Date.parse(step.start)
+          : 0,
+      );
+      const span = stepsSpan(steps, record.summary.is_running ? world.nowMs : null);
+      if (span === null) throw new Error("no steps");
+      const stats = timeSplit(steps, span, record.summary.is_running ? world.nowMs : null);
+      expect(items[0]?.seconds.waiting).toBeCloseTo(stats.waiting / 1000);
+      expect(items[0]?.seconds.model).toBeCloseTo(modelMs / 1000);
+    }
+  });
+
+  it("keeps the full session time when the activity strip is one pixel wide", () => {
+    for (const record of [...world.sessions.values()].slice(0, 10)) {
+      const path = `/api/v0/activity/sessions?session_id=${record.summary.id}&pixels=1`;
+      const { items } = ActivitySessions.parse(read(world, path).body);
+      const row = items[0];
+      if (row === undefined) throw new Error("missing session");
+      expect(row.segments).toHaveLength(1);
+      expect(row.segments[0]?.start_ms).toBe(Math.floor(record.startMs));
+      expect(row.segments[0]?.end_ms).toBe(Math.floor(record.endMs));
+      expect(sumOf(Object.values(row.seconds), (seconds) => seconds)).toBeCloseTo(
+        (Math.floor(record.endMs) - Math.floor(record.startMs)) / 1000,
+      );
+    }
+  });
 
   it("answers a query with a grid the client parses, or a rough week's SQL error", () => {
     const statements = [

@@ -275,6 +275,10 @@ pub const GIT_REPOSITORY_URL_EVENT_KIND: &str = "git_repository_url";
 /// later one a change; a return to an earlier branch keeps that branch's one row.
 pub const GIT_BRANCH_EVENT_KIND: &str = "git_branch";
 
+/// The [`SessionEventKind`]s whose `title` is a name for a Claude Code session, lowest rank first.
+/// Grok Build's titles are of the first too. Others, such as `git_branch`, never name the session.
+pub const TITLE_EVENT_KINDS: [&str; 3] = ["ai-title", "custom-title", "agent-name"];
+
 /// The explicit Antigravity conversation title. A null value clears a previous title.
 pub const ANTIGRAVITY_TITLE_EVENT_KIND: &str = "antigravity.title";
 
@@ -307,6 +311,15 @@ pub struct SessionEventRow {
     /// `relocated`, and the worktree's path on `worktree-state`, where `None` means the session
     /// left its worktree. For Antigravity's title and workspace, `None` clears the value.
     pub title: Option<Box<str>>,
+}
+
+impl SessionEventRow {
+    /// Whether its `title` is a session's title or a branch, not a folder, a remote or a count.
+    pub(super) fn names_title_or_branch(&self) -> bool {
+        let kind = self.kind.as_str();
+        TITLE_EVENT_KINDS.contains(&kind)
+            || [GIT_BRANCH_EVENT_KIND, ANTIGRAVITY_TITLE_EVENT_KIND].contains(&kind)
+    }
 }
 
 pub(super) const EVENT_COLUMNS: &[Column] = &[

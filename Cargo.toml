@@ -3,6 +3,7 @@
 members = [
     "crates/agent",
     "crates/cli",
+    "crates/known-totals",
     "crates/pipeline",
     "crates/platform",
     "crates/query",
@@ -42,6 +43,7 @@ scry-harness-claude-code = { path = "crates/harnesses/claude-code" }
 scry-harness-codex = { path = "crates/harnesses/codex" }
 scry-harness-grok-build = { path = "crates/harnesses/grok-build" }
 scry-harness-synthetic = { path = "crates/harnesses/synthetic" }
+scry-known-totals = { path = "crates/known-totals" }
 scry-pipeline = { path = "crates/pipeline" }
 scry-platform = { path = "crates/platform" }
 scry-query = { path = "crates/query" }

@@ -54,8 +54,9 @@ impl RawRecord {
         log.attributes.get(envelope::OFFSET)?.parse().ok()
     }
 
-    /// Masks in `rows`' content each copy of a value the `scry.secret.*` tags of the record or of
-    /// its resource name, so no content row holds a tagged value outside its `secrets` column.
+    /// Masks in `rows`' content and labels each copy of a value the `scry.secret.*` tags of the
+    /// record or of its resource name, so no content row holds a tagged value outside its `secrets`
+    /// column and no title, branch, hook command or artifact address holds one at all.
     pub fn mask_secrets_in(&self, rows: &mut [CoreRow]) {
         if rows.is_empty() {
             return;
@@ -77,15 +78,23 @@ impl RawRecord {
         if tagged.is_empty() {
             return;
         }
-        let mut contents = rows.iter_mut().filter_map(CoreRow::content_mut).peekable();
-        if contents.peek().is_none() {
+        if !rows.iter_mut().any(|row| {
+            row.content_mut().is_some()
+                || row.labels_mut().next().is_some()
+                || row.label_attributes_mut().next().is_some()
+        }) {
             return;
         }
         let Some(secrets) = RecordSecrets::new(tagged) else {
             return;
         };
-        for content in contents {
-            secrets.mask(content);
+        for row in rows {
+            row.labels_mut().for_each(|label| secrets.mask_label(label));
+            row.label_attributes_mut()
+                .for_each(|label| secrets.mask_label(label));
+            if let Some(content) = row.content_mut() {
+                secrets.mask(content);
+            }
         }
     }
 

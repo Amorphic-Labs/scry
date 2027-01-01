@@ -1386,7 +1386,12 @@ impl Runner {
                 streams.retain(|stream| run.replays(stream));
                 stores
                     .clickhouse
-                    .read_replay_steps(&harness.def().kind, SESSION_INDEX_VERSION, &streams)
+                    .read_replay_steps(
+                        &harness.def().kind,
+                        SESSION_INDEX_VERSION,
+                        &streams,
+                        run.trigger,
+                    )
                     .await
             } else {
                 let up_to = read_scanned_up_to(stores, owner).await?;

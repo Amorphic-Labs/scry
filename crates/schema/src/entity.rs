@@ -72,7 +72,7 @@ pub use session::{
     ANTIGRAVITY_WORKSPACE_EVENT_KIND, AgentType, AuthMode, CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE,
     Entrypoint, GIT_BRANCH_EVENT_KIND, GIT_REPOSITORY_URL_EVENT_KIND, HostPath, Provider, Relation,
     SessionBillingRow, SessionEndRow, SessionEventKind, SessionEventRow, SessionHookRow,
-    SessionOrchestratorRow, SessionRow,
+    SessionOrchestratorRow, SessionRow, TITLE_EVENT_KINDS,
 };
 pub use session_block::SessionBlockRow;
 pub use session_metric::SessionMetricRow;
@@ -672,6 +672,31 @@ impl CoreRow {
             | Self::Artifact(_) => return None,
         };
         Some(ContentMut { texts, secrets })
+    }
+
+    /// The row's labels: the titles, branches, hook commands and artifacts' addresses in it, which a
+    /// person or an agent chose. Their columns hold no `content`, so the row has no `secrets` column
+    /// for a value masked out of one.
+    pub fn labels_mut(&mut self) -> impl Iterator<Item = &mut Box<str>> {
+        let labels = match self {
+            Self::Session(row) => [row.git_branch.as_mut(), None],
+            Self::SessionOrchestrator(row) => [row.thread_title.as_mut(), row.git_branch.as_mut()],
+            Self::SessionEvent(row) if row.names_title_or_branch() => [row.title.as_mut(), None],
+            Self::HookRun(row) => [row.command.as_mut(), None],
+            Self::Artifact(row) => [Some(&mut row.url), row.title.as_mut()],
+            _ => [None, None],
+        };
+        labels.into_iter().flatten()
+    }
+
+    /// A session event's attributes, which hold labels too: the branches and the name of the
+    /// worktree the session entered.
+    pub fn label_attributes_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let attributes = match self {
+            Self::SessionEvent(row) => Some(row.header.attributes.values_mut()),
+            _ => None,
+        };
+        attributes.into_iter().flatten()
     }
 
     /// The row's header: the columns every entity row carries.
@@ -1471,6 +1496,37 @@ mod tests {
                 None => assert_eq!((content.len(), secret.len()), (0, 0), "{table}"),
             }
         }
+    }
+
+    #[test]
+    fn a_rows_labels_are_its_titles_branches_hook_commands_and_artifact_addresses() {
+        let labels = |mut row: CoreRow| -> Vec<String> {
+            row.labels_mut().map(|label| label.to_string()).collect()
+        };
+        let orchestrated = session::tests::session_orchestrator_row();
+        let named = [&orchestrated.thread_title, &orchestrated.git_branch];
+        let expected: Vec<String> = named
+            .into_iter()
+            .flatten()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(
+            labels(CoreRow::SessionOrchestrator(Box::new(orchestrated))),
+            expected
+        );
+
+        let run = tool_call::tests::hook_run_row();
+        let command = run.command.as_deref().expect("a command").to_owned();
+        assert_eq!(labels(CoreRow::HookRun(Box::new(run))), [command]);
+
+        let mut published = artifact::tests::artifact_row();
+        published.title = Some("Add auth".into());
+        let url = published.url.to_string();
+        assert_eq!(
+            labels(CoreRow::Artifact(Box::new(published))),
+            [url, "Add auth".to_owned()]
+        );
     }
 
     // The review copy of every core table's columns and data classes, the tables no

@@ -1144,7 +1144,7 @@
       "scan_version": null,
       "streams": ["claude-code.transcript"],
       "table": "raw_otel_logs",
-      "version": 17
+      "version": 18
     },
     {
       "id": "claude-code.tools.hook",
@@ -1168,7 +1168,7 @@
       "scan_version": null,
       "streams": ["claude-code.transcript"],
       "table": "raw_otel_logs",
-      "version": 13
+      "version": 14
     },
     {
       "id": "codex.conversation.hook",

@@ -74,7 +74,7 @@ use crate::spool::POLL;
 use crate::state::CURSOR_FILE;
 use crate::tail::Line;
 
-const TENANT: &str = "0b1d6f5e-3c2a-4f7b-9e8d-1a2b3c4d5e6f";
+pub(crate) const TENANT: &str = "0b1d6f5e-3c2a-4f7b-9e8d-1a2b3c4d5e6f";
 /// The harness-owned file context key `TestHarness` sets.
 pub(crate) const MODE: &str = "test.mode";
 /// A synthetic AWS access key id, shaped like the real ones; no account has it.

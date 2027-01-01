@@ -30,6 +30,7 @@ mod scan;
 mod session_index;
 mod sign_in;
 mod sql_schema;
+mod states;
 #[cfg(test)]
 mod stored_tests;
 mod web;
@@ -142,6 +143,10 @@ use crate::sign_in::SignInScheme;
         api::quota::route_hint,
         api::quota::extra_usage,
         api::sessions::list_sessions,
+        api::sessions::activity::buckets,
+        api::sessions::activity::sessions,
+        api::sessions::activity::repositories,
+        states::session_states,
         api::sessions::get_session,
         api::sessions::timeline,
         api::sessions::turn_cost::turn_costs,
@@ -603,6 +608,8 @@ const LIVE_CAPACITY: usize = 256;
 /// The sockets and delivery notifications the server listens on, and what it tells the agent.
 #[derive(Debug)]
 pub struct Listeners {
+    /// The local agent's live session evidence.
+    pub states: Arc<scry_agent::SessionStates>,
     /// The API, MCP and the web app; on loopback, with at most Tailscale Serve in front.
     pub api: TcpListener,
     /// The admin API (starting replays); on loopback only.
@@ -623,6 +630,18 @@ pub struct Roles {
     pub harnesses: Vec<Arc<dyn Harness>>,
     /// The connectors.
     pub connectors: Vec<Box<dyn Connector>>,
+}
+
+/// The time zones metrics are grouped by: the configured ones, or UTC, each of which ClickHouse
+/// has to know.
+async fn read_time_zones(stores: &Stores, config: &ServerConfig) -> Result<TimeZones, ServerError> {
+    let known = stores
+        .clickhouse
+        .read_time_zones()
+        .await
+        .map_err(ServerError::TimeZones)?;
+    let named = config.metric_time_zones.as_deref();
+    TimeZones::new(named.unwrap_or(&["UTC".into()]), &known).map_err(ServerError::MetricTimeZones)
 }
 
 /// Runs the server until `cancel` fires, serving the API, MCP and the web app on the API
@@ -662,19 +681,7 @@ pub async fn run(
     let cancel = cancel.child_token();
     let stores = Arc::new(stores);
     let registry = registry().map_err(ServerError::Registry)?;
-    let known_zones = stores
-        .clickhouse
-        .read_time_zones()
-        .await
-        .map_err(ServerError::TimeZones)?;
-    let time_zones = TimeZones::new(
-        config
-            .metric_time_zones
-            .as_deref()
-            .unwrap_or(&["UTC".into()]),
-        &known_zones,
-    )
-    .map_err(ServerError::MetricTimeZones)?;
+    let time_zones = read_time_zones(&stores, &config).await?;
     let config = Arc::new(config);
     let local = tenants
         .resolve(Principal::Local)
@@ -731,12 +738,14 @@ pub async fn run(
 
     // Prepare the link tables before any enqueue.
     link::prepare(&stores, &consumers, &running).await?;
+    let states = states::start(&stores, local, &listeners.states, &live, &tracker, &cancel);
 
     // Start the loops.
     let failures = Arc::new(Failures::default());
     spawn_cursor_loops(loops, &stores, &config, &failures, &tracker, &cancel);
     spawn_settle_loops(consumers, &stores, &config, &failures, &tracker, &cancel);
     let app = Arc::new(App {
+        states,
         stores,
         tenants,
         registry,
@@ -756,6 +765,7 @@ pub async fn run(
         expiry: config.delete_sessions_after_days,
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
+        activity: crate::api::sessions::activity::Reads::default(),
     });
     reprice::spawn(&app, &live, &tracker, &cancel);
     expiry::spawn(&app, &config, local, &tracker, &cancel);
@@ -1116,6 +1126,7 @@ async fn serve(
     cancel: &CancellationToken,
 ) -> Result<(), ServerError> {
     let Listeners {
+        states: _,
         api,
         admin,
         sign_in_key,
@@ -1150,6 +1161,8 @@ async fn serve(
 
 /// What the API handlers share.
 pub(crate) struct App {
+    /// The local agent's tenant and latest in-memory snapshot.
+    states: (TenantId, watch::Receiver<Arc<scry_agent::StateTable>>),
     pub(crate) stores: Arc<Stores>,
     tenants: Arc<dyn TenantResolver>,
     pub(crate) registry: Registry,
@@ -1191,6 +1204,8 @@ pub(crate) struct App {
     /// The gate a monitor backtest holds while it replays: one backtest at a time, so backtests
     /// hold at most one of the readers' shared turns.
     pub(crate) backtests: Semaphore,
+    /// Activity summaries currently being computed for dashboard readers.
+    activity: api::sessions::activity::Reads,
 }
 
 impl App {
@@ -1254,6 +1269,7 @@ fn api_routes() -> Router<Arc<App>> {
         .route("/api/v0/metrics/compile", post(monitors::compile_metric))
         .route("/api/v0/metrics/{metric_id}", get(metrics::metric))
         .route("/api/v0/live", get(live::live))
+        .route("/api/v0/sessions/states", get(states::session_states))
         .route(
             "/api/v0/monitors",
             get(monitors::list_monitors).post(monitors::create_monitor),

@@ -21,26 +21,33 @@ import type {
 } from '@tanstack/react-query';
 
 import {
+  ActivityBuckets,
+  ActivityRepositories,
+  ActivitySessions,
   CallRequestPage,
   MessagePage,
   RevealedSecrets,
   SearchPage,
   SessionDetail,
   SessionPage,
+  SessionStateTable,
   SessionTurnCosts,
   TimelinePage,
   ToolContent
 } from '../../model';
 import type {
+  BucketsParams,
   CallRequestParams,
   GetSessionParams,
   ListSessionsParams,
   MessagesParams,
   Problem,
+  RepositoriesParams,
   RevealSecretsParams,
   SearchParams,
   SecretSource,
   SessionsCsvParams,
+  SessionsParams,
   TimelineParams
 } from '../../model';
 
@@ -70,6 +77,435 @@ const withQueryKey = <T extends object, K>(query: T, queryKey: K): T & { queryKe
   }
   return result;
 };
+
+export type bucketsResponse200 = {
+  data: ActivityBuckets
+  status: 200
+}
+
+export type bucketsResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type bucketsResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type bucketsResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type bucketsResponseSuccess = (bucketsResponse200) & {
+  headers: Headers;
+};
+export type bucketsResponseError = (bucketsResponse400 | bucketsResponse500 | bucketsResponse503) & {
+  headers: Headers;
+};
+
+export const getBucketsUrl = (params: BucketsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["harness","project","host","account"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/activity/buckets?${stringifiedParams}` : `/api/v0/activity/buckets`
+}
+
+/**
+ * @summary Average concurrent agents in fixed buckets from the range start, including empty buckets.
+ */
+export const buckets = async (params: BucketsParams, options?: Parameters<typeof apiFetch>[1]): Promise<bucketsResponseSuccess> => {
+
+  return apiFetch<bucketsResponseSuccess>(getBucketsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+    ,
+    schema: ActivityBuckets
+  }
+);}
+
+
+
+
+
+export const getBucketsQueryKey = (params?: BucketsParams,) => {
+    return [
+    `/api/v0/activity/buckets`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getBucketsQueryOptions = <TData = Awaited<ReturnType<typeof buckets>>, TError = ErrorType<Problem>>(params: BucketsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof buckets>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getBucketsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof buckets>>> = ({ signal }) => buckets(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof buckets>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type BucketsQueryResult = NonNullable<Awaited<ReturnType<typeof buckets>>>
+export type BucketsQueryError = ErrorType<Problem>
+
+
+export function useBuckets<TData = Awaited<ReturnType<typeof buckets>>, TError = ErrorType<Problem>>(
+ params: BucketsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof buckets>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof buckets>>,
+          TError,
+          Awaited<ReturnType<typeof buckets>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useBuckets<TData = Awaited<ReturnType<typeof buckets>>, TError = ErrorType<Problem>>(
+ params: BucketsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof buckets>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof buckets>>,
+          TError,
+          Awaited<ReturnType<typeof buckets>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useBuckets<TData = Awaited<ReturnType<typeof buckets>>, TError = ErrorType<Problem>>(
+ params: BucketsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof buckets>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Average concurrent agents in fixed buckets from the range start, including empty buckets.
+ */
+
+export function useBuckets<TData = Awaited<ReturnType<typeof buckets>>, TError = ErrorType<Problem>>(
+ params: BucketsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof buckets>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getBucketsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type repositoriesResponse200 = {
+  data: ActivityRepositories
+  status: 200
+}
+
+export type repositoriesResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type repositoriesResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type repositoriesResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type repositoriesResponseSuccess = (repositoriesResponse200) & {
+  headers: Headers;
+};
+export type repositoriesResponseError = (repositoriesResponse400 | repositoriesResponse500 | repositoriesResponse503) & {
+  headers: Headers;
+};
+
+export const getRepositoriesUrl = (params: RepositoriesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["harness","project","host","account"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/activity/repositories?${stringifiedParams}` : `/api/v0/activity/repositories`
+}
+
+/**
+ * @summary Agent-hours by repository over the range. Parents and their children count independently.
+ */
+export const repositories = async (params: RepositoriesParams, options?: Parameters<typeof apiFetch>[1]): Promise<repositoriesResponseSuccess> => {
+
+  return apiFetch<repositoriesResponseSuccess>(getRepositoriesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+    ,
+    schema: ActivityRepositories
+  }
+);}
+
+
+
+
+
+export const getRepositoriesQueryKey = (params?: RepositoriesParams,) => {
+    return [
+    `/api/v0/activity/repositories`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getRepositoriesQueryOptions = <TData = Awaited<ReturnType<typeof repositories>>, TError = ErrorType<Problem>>(params: RepositoriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof repositories>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getRepositoriesQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof repositories>>> = ({ signal }) => repositories(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof repositories>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type RepositoriesQueryResult = NonNullable<Awaited<ReturnType<typeof repositories>>>
+export type RepositoriesQueryError = ErrorType<Problem>
+
+
+export function useRepositories<TData = Awaited<ReturnType<typeof repositories>>, TError = ErrorType<Problem>>(
+ params: RepositoriesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof repositories>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof repositories>>,
+          TError,
+          Awaited<ReturnType<typeof repositories>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useRepositories<TData = Awaited<ReturnType<typeof repositories>>, TError = ErrorType<Problem>>(
+ params: RepositoriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof repositories>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof repositories>>,
+          TError,
+          Awaited<ReturnType<typeof repositories>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useRepositories<TData = Awaited<ReturnType<typeof repositories>>, TError = ErrorType<Problem>>(
+ params: RepositoriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof repositories>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Agent-hours by repository over the range. Parents and their children count independently.
+ */
+
+export function useRepositories<TData = Awaited<ReturnType<typeof repositories>>, TError = ErrorType<Problem>>(
+ params: RepositoriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof repositories>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getRepositoriesQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sessionsResponse200 = {
+  data: ActivitySessions
+  status: 200
+}
+
+export type sessionsResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type sessionsResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type sessionsResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type sessionsResponseSuccess = (sessionsResponse200) & {
+  headers: Headers;
+};
+export type sessionsResponseError = (sessionsResponse400 | sessionsResponse500 | sessionsResponse503) & {
+  headers: Headers;
+};
+
+export const getSessionsUrl = (params: SessionsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["harness","project","host","account","session_id"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/activity/sessions?${stringifiedParams}` : `/api/v0/activity/sessions`
+}
+
+/**
+ * @summary Read up to 100 sessions in id order. Supply a range, session ids, or both to clip named sessions.
+ */
+export const sessions = async (params: SessionsParams, options?: Parameters<typeof apiFetch>[1]): Promise<sessionsResponseSuccess> => {
+
+  return apiFetch<sessionsResponseSuccess>(getSessionsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+    ,
+    schema: ActivitySessions
+  }
+);}
+
+
+
+
+
+export const getSessionsQueryKey = (params?: SessionsParams,) => {
+    return [
+    `/api/v0/activity/sessions`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getSessionsQueryOptions = <TData = Awaited<ReturnType<typeof sessions>>, TError = ErrorType<Problem>>(params: SessionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSessionsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sessions>>> = ({ signal }) => sessions(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sessions>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SessionsQueryResult = NonNullable<Awaited<ReturnType<typeof sessions>>>
+export type SessionsQueryError = ErrorType<Problem>
+
+
+export function useSessions<TData = Awaited<ReturnType<typeof sessions>>, TError = ErrorType<Problem>>(
+ params: SessionsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessions>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessions>>,
+          TError,
+          Awaited<ReturnType<typeof sessions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessions<TData = Awaited<ReturnType<typeof sessions>>, TError = ErrorType<Problem>>(
+ params: SessionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessions>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessions>>,
+          TError,
+          Awaited<ReturnType<typeof sessions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessions<TData = Awaited<ReturnType<typeof sessions>>, TError = ErrorType<Problem>>(
+ params: SessionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read up to 100 sessions in id order. Supply a range, session ids, or both to clip named sessions.
+ */
+
+export function useSessions<TData = Awaited<ReturnType<typeof sessions>>, TError = ErrorType<Problem>>(
+ params: SessionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessions>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSessionsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
 
 export type searchResponse200 = {
   data: SearchPage
@@ -494,6 +930,129 @@ export function useSessionsCsv<TData = Awaited<ReturnType<typeof sessionsCsv>>, 
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getSessionsCsvQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sessionStatesResponse200 = {
+  data: SessionStateTable
+  status: 200
+}
+
+export type sessionStatesResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type sessionStatesResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type sessionStatesResponseSuccess = (sessionStatesResponse200) & {
+  headers: Headers;
+};
+export type sessionStatesResponseError = (sessionStatesResponse400 | sessionStatesResponse500) & {
+  headers: Headers;
+};
+
+export const getSessionStatesUrl = () => {
+
+
+
+
+  return `/api/v0/sessions/states`
+}
+
+/**
+ * @summary Reads the current session states without waiting for delivery or storage.
+ */
+export const sessionStates = async ( options?: Parameters<typeof apiFetch>[1]): Promise<sessionStatesResponseSuccess> => {
+
+  return apiFetch<sessionStatesResponseSuccess>(getSessionStatesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+    ,
+    schema: SessionStateTable
+  }
+);}
+
+
+
+
+
+export const getSessionStatesQueryKey = () => {
+    return [
+    `/api/v0/sessions/states`
+    ] as const;
+    }
+
+
+export const getSessionStatesQueryOptions = <TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSessionStatesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sessionStates>>> = ({ signal }) => sessionStates({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SessionStatesQueryResult = NonNullable<Awaited<ReturnType<typeof sessionStates>>>
+export type SessionStatesQueryError = ErrorType<Problem>
+
+
+export function useSessionStates<TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessionStates>>,
+          TError,
+          Awaited<ReturnType<typeof sessionStates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessionStates<TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessionStates>>,
+          TError,
+          Awaited<ReturnType<typeof sessionStates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessionStates<TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Reads the current session states without waiting for delivery or storage.
+ */
+
+export function useSessionStates<TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSessionStatesQueryOptions(options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

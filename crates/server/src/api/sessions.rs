@@ -2,6 +2,7 @@
 //! each running queries the feature crate builds. A lookup by id takes no time range, since the
 //! tenant and the id find the session.
 
+pub(crate) mod activity;
 pub(crate) mod markdown;
 pub(crate) mod request;
 pub(crate) mod tool_content;
@@ -41,6 +42,9 @@ use crate::{App, Problem, ProblemKind};
 pub(crate) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v0/sessions", get(list_sessions))
+        .route("/api/v0/activity/buckets", get(activity::buckets))
+        .route("/api/v0/activity/sessions", get(activity::sessions))
+        .route("/api/v0/activity/repositories", get(activity::repositories))
         .route("/api/v0/sessions/{session_id}", get(get_session))
         .route("/api/v0/sessions/{session_id}/timeline", get(timeline))
         .route(

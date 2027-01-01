@@ -10,6 +10,413 @@
     "version": "0"
   },
   "paths": {
+    "/api/v0/activity/buckets": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "Average concurrent agents in fixed buckets from the range start, including empty buckets.",
+        "operationId": "buckets",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The range's start, RFC 3339 with an offset; included.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The range's end, RFC 3339 with an offset; excluded.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "description": "Harnesses to include. Repeat a filter to match any of its values.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "A harness the list can filter on.",
+                "enum": ["claude-code", "codex", "antigravity", "grok-build"]
+              }
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Canonical repository identities. Empty text matches unknown.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Host ids.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "description": "Login accounts.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "bucket_seconds",
+            "in": "query",
+            "description": "Positive width in seconds, up to 4096 buckets",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Average agents by state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityBuckets"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid selection or bucket count, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The read failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The reader is busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/activity/repositories": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "Agent-hours by repository over the range. Parents and their children count independently.",
+        "operationId": "repositories",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The range's start, RFC 3339 with an offset; included.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The range's end, RFC 3339 with an offset; excluded.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "description": "Harnesses to include. Repeat a filter to match any of its values.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "A harness the list can filter on.",
+                "enum": ["claude-code", "codex", "antigravity", "grok-build"]
+              }
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Canonical repository identities. Empty text matches unknown.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Host ids.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "description": "Login accounts.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Time by state for each canonical repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityRepositories"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid selection, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The read failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The reader is busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/activity/sessions": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "Read up to 100 sessions in id order. Supply a range, session ids, or both to clip named sessions.",
+        "operationId": "sessions",
+        "parameters": [
+          {
+            "name": "harness",
+            "in": "query",
+            "description": "Harnesses to include. Repeat a filter to match any of its values.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "A harness the list can filter on.",
+                "enum": ["claude-code", "codex", "antigravity", "grok-build"]
+              }
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Canonical repository identities. Empty text matches unknown.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Host ids.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "account",
+            "in": "query",
+            "description": "Login accounts.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive start, required with to",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive end, required with from",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "description": "Repeat for each session id",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Previous page's next id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pixels",
+            "in": "query",
+            "description": "1 to 4096 segments per session. Each merged pixel shows its longest state, with ties in priority order.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 4096,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Segments and exact seconds per state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivitySessions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid selection or width, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The read failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The reader is busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/admin/replay": {
       "post": {
         "tags": ["admin"],
@@ -3497,6 +3904,45 @@
         }
       }
     },
+    "/api/v0/sessions/states": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "Reads the current session states without waiting for delivery or storage.",
+        "operationId": "session_states",
+        "responses": {
+          "200": {
+            "description": "The latest table of session states",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStateTable"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The caller's tenant wasn't resolved",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/sessions/{session_id}": {
       "get": {
         "tags": ["sessions"],
@@ -4819,6 +5265,168 @@
   },
   "components": {
     "schemas": {
+      "ActivityBucket": {
+        "type": "object",
+        "required": ["start_ms", "end_ms", "average"],
+        "properties": {
+          "average": {
+            "$ref": "#/components/schemas/ActivityValues",
+            "description": "Agent milliseconds divided by this bucket's actual width in milliseconds."
+          },
+          "end_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ActivityBuckets": {
+        "type": "object",
+        "required": ["items", "coverage"],
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/ActivityCoverage"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityBucket"
+            }
+          }
+        }
+      },
+      "ActivityCoverage": {
+        "type": "object",
+        "description": "Sessions with no observed source can miss waits, model calls, or their durations.\nThese counts describe stored evidence. They cannot establish whether capture was enabled.",
+        "required": ["sessions", "without_hooks", "without_telemetry", "untimed"],
+        "properties": {
+          "omitted": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "Sessions excluded because one timeline exceeds one million spans. Absent when complete.",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Complete sessions counted in this response, or on this page for a paged read.",
+            "minimum": 0
+          },
+          "untimed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sessions with steps that have no end and are no longer running.",
+            "minimum": 0
+          },
+          "without_hooks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "without_telemetry": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ActivityRepositories": {
+        "type": "object",
+        "required": ["items", "coverage"],
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/ActivityCoverage"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RepositoryActivity"
+            }
+          }
+        }
+      },
+      "ActivitySegment": {
+        "type": "object",
+        "description": "A half-open span in Unix milliseconds.",
+        "required": ["start_ms", "end_ms", "state"],
+        "properties": {
+          "end_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ActivityState"
+          }
+        }
+      },
+      "ActivitySessions": {
+        "type": "object",
+        "required": ["items", "coverage", "next"],
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/ActivityCoverage"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionActivity"
+            }
+          },
+          "next": {
+            "type": ["string", "null"],
+            "description": "Pass as `after` to read the next page. Null on the last page."
+          }
+        }
+      },
+      "ActivityState": {
+        "type": "string",
+        "description": "The first matching state wins. Waiting covers permission prompts and questions, even\nwhen they fail. Failed covers tool or model errors and linked model retries through\ntheir back-off. Subagents covers a subagent call or an explicit wait for agents.\nModel covers other model calls. Tool covers other tool calls and hooks. Idle covers\nthe rest of the session, including gaps between turns.",
+        "enum": ["waiting", "failed", "subagents", "model", "tool", "idle"]
+      },
+      "ActivityValues": {
+        "type": "object",
+        "description": "One value per state, in the enclosing field's units. See `ActivityState` for the priority order.",
+        "required": ["waiting", "failed", "subagents", "model", "tool", "idle"],
+        "properties": {
+          "failed": {
+            "type": "number",
+            "format": "double",
+            "description": "Tool and model errors, including linked retry back-off."
+          },
+          "idle": {
+            "type": "number",
+            "format": "double",
+            "description": "Time with no measured activity, including gaps between turns."
+          },
+          "model": {
+            "type": "number",
+            "format": "double",
+            "description": "Other model requests."
+          },
+          "subagents": {
+            "type": "number",
+            "format": "double",
+            "description": "Subagent calls and explicit waits for agents."
+          },
+          "tool": {
+            "type": "number",
+            "format": "double",
+            "description": "Other tool calls and hooks."
+          },
+          "waiting": {
+            "type": "number",
+            "format": "double",
+            "description": "Permission prompts and questions, even when they fail."
+          }
+        }
+      },
       "Alert": {
         "type": "object",
         "description": "A monitor's state, or one of its groups'. The live feed's `alert` event carries one for each\nfiring and resolution.",
@@ -5850,6 +6458,35 @@
         },
         "additionalProperties": false
       },
+      "DisplayState": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SessionState"
+          },
+          {
+            "type": "object",
+            "required": ["label", "short", "icon", "tone", "needs_person"],
+            "properties": {
+              "icon": {
+                "$ref": "#/components/schemas/StateIcon"
+              },
+              "label": {
+                "type": "string"
+              },
+              "needs_person": {
+                "type": "boolean"
+              },
+              "short": {
+                "type": "string"
+              },
+              "tone": {
+                "$ref": "#/components/schemas/StateTone"
+              }
+            }
+          }
+        ],
+        "description": "One state and the presentation shared by all views of it."
+      },
       "EmptyBucket": {
         "type": "string",
         "description": "What a value is in a bucket with no samples, by the kind of value it is, whether or not it\nadds up.",
@@ -6782,6 +7419,43 @@
           },
           {
             "type": "object",
+            "description": "A live session changed state, before the collector necessarily took the record.",
+            "required": ["number", "session_id", "root_id", "state", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["state_changed"]
+              },
+              "number": {
+                "type": "integer",
+                "format": "int64",
+                "description": "All changes to the same snapshot share its number.",
+                "minimum": 0
+              },
+              "root_id": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/DisplayState"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A heartbeat sent every two seconds without an id or replay entry.",
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["tick"]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Read everything again: the feed lost events this subscriber didn't receive, or a re-price\nchanged stored costs.",
             "required": ["kind"],
             "properties": {
@@ -6793,6 +7467,24 @@
           }
         ],
         "description": "One live event. Each SSE event's data is one of these; `kind` names the variant."
+      },
+      "LiveSession": {
+        "type": "object",
+        "required": ["harness", "native_id", "root", "state"],
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "native_id": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DisplayState"
+          }
+        }
       },
       "Message": {
         "type": "object",
@@ -8414,6 +9106,31 @@
         "description": "Where a price or alias row came from.",
         "enum": ["seed", "user"]
       },
+      "OwnWork": {
+        "type": "object",
+        "description": "One task that can restart the agent loop.",
+        "required": ["kind", "name", "since"],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/OwnWorkKind",
+            "description": "The source of the next turn."
+          },
+          "name": {
+            "type": ["string", "null"],
+            "description": "A description when the harness provides one."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the task began."
+          }
+        }
+      },
+      "OwnWorkKind": {
+        "type": "string",
+        "description": "What the harness is waiting for.",
+        "enum": ["command", "monitor", "subagent", "workflow", "wake_up"]
+      },
       "PartStatus": {
         "type": "string",
         "description": "Whether one part answers.",
@@ -9212,6 +9929,19 @@
           }
         }
       },
+      "RepositoryActivity": {
+        "type": "object",
+        "required": ["project", "agent_hours"],
+        "properties": {
+          "agent_hours": {
+            "$ref": "#/components/schemas/ActivityValues"
+          },
+          "project": {
+            "type": ["string", "null"],
+            "description": "The session list's canonical repository identity, or null for unknown."
+          }
+        }
+      },
       "RequestHead": {
         "type": "object",
         "description": "A recorded request's system prompt, tools, settings and withheld fields, which the page that\nstarts at message 0 carries.",
@@ -9700,6 +10430,41 @@
         "description": "The content row a reveal reads the secrets of.",
         "enum": ["message", "tool_input", "tool_result", "request_part", "request_settings"]
       },
+      "SessionActivity": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "seconds",
+          "segments",
+          "has_hooks",
+          "has_telemetry",
+          "has_untimed_steps"
+        ],
+        "properties": {
+          "has_hooks": {
+            "type": "boolean"
+          },
+          "has_telemetry": {
+            "type": "boolean"
+          },
+          "has_untimed_steps": {
+            "type": "boolean"
+          },
+          "seconds": {
+            "$ref": "#/components/schemas/ActivityValues",
+            "description": "Exact totals before merging the segments for display."
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivitySegment"
+            }
+          },
+          "session_id": {
+            "type": "string"
+          }
+        }
+      },
       "SessionChange": {
         "allOf": [
           {
@@ -10032,6 +10797,240 @@
         "type": "string",
         "description": "Whether a session's replay step waits or runs.",
         "enum": ["pending", "replaying"]
+      },
+      "SessionState": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Needs approval.",
+            "required": ["since", "in_subagent", "kind"],
+            "properties": {
+              "in_subagent": {
+                "type": ["string", "null"],
+                "description": "The descendant waiting on a person, if any."
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["needs_approval"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Asked a question.",
+            "required": ["since", "in_subagent", "kind"],
+            "properties": {
+              "in_subagent": {
+                "type": ["string", "null"],
+                "description": "The descendant waiting on a person, if any."
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["asked_question"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Hit a limit.",
+            "required": ["since", "resets_at", "continues_at", "kind"],
+            "properties": {
+              "continues_at": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "description": "When the harness expects to resume on its own."
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["hit_limit"]
+              },
+              "resets_at": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "description": "When the quota resets, if known."
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Went on without your answer.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["went_on"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Failed.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["failed"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Cancelled.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["cancelled"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Stopped without finishing.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["stopped"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Working.",
+            "required": ["since", "can_see_approvals", "kind"],
+            "properties": {
+              "can_see_approvals": {
+                "type": "boolean",
+                "description": "Whether a reader or hook can report approval prompts."
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["working"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Waiting for its own work.",
+            "required": ["since", "work", "more", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["own_work"]
+              },
+              "more": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Additional outstanding tasks.",
+                "minimum": 0
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              },
+              "work": {
+                "$ref": "#/components/schemas/OwnWork",
+                "description": "The oldest outstanding task."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Finished.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["finished"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "No end recorded.",
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["unknown"]
+              }
+            }
+          }
+        ],
+        "description": "What a session is doing, or how it was left."
+      },
+      "SessionStateTable": {
+        "type": "object",
+        "description": "The last state reported for each recent or running session, keyed by session id.",
+        "required": ["number", "last_event_id", "sessions"],
+        "properties": {
+          "last_event_id": {
+            "type": "string",
+            "description": "Pass as `last_event_id` to the live feed. Ignore changes at or below this snapshot's number."
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Snapshot number within this run. Zero before the first pass.",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LiveSession"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
       },
       "SessionSummary": {
         "type": "object",
@@ -10711,6 +11710,28 @@
             "description": "The columns its rows are sorted by, which a filter reads fastest; empty for a view."
           }
         }
+      },
+      "StateIcon": {
+        "type": "string",
+        "description": "Symbol paired with a state label.",
+        "enum": [
+          "hand",
+          "question",
+          "gauge",
+          "forward",
+          "cross",
+          "ban",
+          "stop",
+          "live_dot",
+          "hourglass",
+          "check",
+          "dashed_circle"
+        ]
+      },
+      "StateTone": {
+        "type": "string",
+        "description": "How prominently to show the state.",
+        "enum": ["your_turn", "running", "failed", "over"]
       },
       "StepDetail": {
         "oneOf": [

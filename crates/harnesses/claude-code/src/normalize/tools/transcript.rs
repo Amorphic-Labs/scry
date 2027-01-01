@@ -573,7 +573,7 @@ impl Normalizer for TranscriptNormalizer {
     }
 
     fn version(&self) -> u32 {
-        13
+        14
     }
 
     fn inputs(&self) -> &[RawInput] {
