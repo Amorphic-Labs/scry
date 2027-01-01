@@ -27,6 +27,7 @@ use super::*;
 use crate::envelope::{AgentAttributes, Envelope};
 
 mod counters;
+mod odd_files;
 
 fn harnesses() -> Vec<Arc<dyn Harness>> {
     vec![Arc::new(ClaudeCode::default()), Arc::new(Codex::default())]
@@ -246,6 +247,13 @@ fn records(request: &ExportLogsServiceRequest) -> Vec<RawRecord> {
                 Some(any_value::Value::StringValue(text)) => text.clone(),
                 // The collector stores bytes that are no UTF-8 as base64.
                 Some(any_value::Value::BytesValue(bytes)) => STANDARD.encode(bytes),
+                None if log
+                    .attributes
+                    .iter()
+                    .any(|attr| attr.key == envelope::OVERSIZED) =>
+                {
+                    String::new()
+                }
                 other => panic!("a body the agent doesn't write: {other:?}"),
             };
             records.push(RawRecord {
