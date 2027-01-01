@@ -5,6 +5,7 @@ cargo-insta = "1.49.0" # kept in step with the insta crate
 "github:Boshen/cargo-shear" = "1.14.0"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
 "github:rust-cross/cargo-zigbuild" = "0.25.1"
+"github:CycloneDX/cyclonedx-rust-cargo" = { version = "0.5.10", version_prefix = "cargo-cyclonedx-" }
 "github:mozilla/cargo-vet" = "0.10.5"
 "github:nextest-rs/nextest" = { version = "0.9.148", version_prefix = "cargo-nextest-" }
 just = "1.59.0"
