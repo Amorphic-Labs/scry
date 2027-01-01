@@ -1,13 +1,16 @@
 [tools]
-betterleaks = "1.9.0"
-cargo-deny = "0.20.2"
+betterleaks = "1.9.0" # v2 is in release candidates and changes the config format
+cargo-deny = "0.22.3"
 cargo-insta = "1.49.0" # kept in step with the insta crate
 "github:Boshen/cargo-shear" = "1.14.0"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
 "github:rust-cross/cargo-zigbuild" = "0.25.1"
+"github:mozilla/cargo-vet" = "0.10.5"
 "github:nextest-rs/nextest" = { version = "0.9.148", version_prefix = "cargo-nextest-" }
 just = "1.59.0"
 "npm:portless" = "0.15.12" # `just dev` serves the web app through it
+pnpm = "12.15.0" # CI installs web/ with it, and Vite+ and Node with that
 prek = "0.5.5"
 typos = "1.51.1"
 zig = "0.17.1" # `just build-release` compiles C and links with it
+zizmor = "1.31.1"

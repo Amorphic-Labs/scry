@@ -20,15 +20,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+      - uses: $/.github/actions/setup
         with:
-          install_args: just zig github:rust-cross/cargo-zigbuild github:EmbarkStudios/cargo-about
-      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
-        with:
-          working-directory: web
-          # devEngines.runtime in web/package.json is the one Node pin; Vite+ reads it locally too.
-          node-version-file: package.json
-          cache: true
+          tools: just zig github:rust-cross/cargo-zigbuild github:EmbarkStudios/cargo-about
+          web: true
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
       - run: just build-release
       # So a dependency without a licence text, or under a licence deny.toml doesn't accept, fails

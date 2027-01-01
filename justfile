@@ -63,7 +63,7 @@ check-changed:
     changed="$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)"
     metadata="$(cargo metadata --no-deps --format-version 1 --locked)"
     workspace=""
-    if grep -qxE 'Cargo\.(toml|lock)|rust-toolchain\.toml|(clippy|deny)\.toml|\.config/nextest\.toml' <<<"$changed"; then
+    if grep -qxE 'Cargo\.(toml|lock)|rust-toolchain\.toml|(clippy|deny)\.toml|\.config/nextest\.toml|supply-chain/.*' <<<"$changed"; then
         workspace=1
         crates="$(jq -r '.packages[].name' <<<"$metadata")"
     else
@@ -92,7 +92,7 @@ check-changed:
     just lints-inherited
     cargo clippy --locked --all-targets "${packages[@]}"
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked "${packages[@]}"
-    if [ -n "$workspace" ]; then cargo deny --locked check; cargo shear --locked; fi
+    if [ -n "$workspace" ]; then just rust-dependencies; fi
     cargo nextest run --locked "${packages[@]}" --no-tests=pass
     just test-int-all $crates
 
@@ -105,7 +105,7 @@ hooks:
     git ls-files -z | while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done | xargs -0 betterleaks dir --no-banner --redact
     recipe="$(just --show raw-sample)"; curls="$(grep 'curl ' <<<"$recipe")" || { echo "raw-sample: no curl query to check"; exit 1; }; status=0; grep -v 'max_memory_usage=' <<<"$curls" || status=$?; [ "$status" = 1 ] || { echo "raw-sample: a query without max_memory_usage, the cap that keeps a copy from starving either server's other queries"; exit 1; }
 
-# Rust: format, lints, docs, dependency policy, unused dependencies, tests and snapshots.
+# Rust: format, lints, docs, dependencies, tests and snapshots.
 # clippy's --locked already fails a stale lockfile; `cargo insta test` can't pass it on.
 # Integration tests are #[ignore]d and run with `just test-int`. The release build runs on main
 # only, in the build-binary workflow.
@@ -114,16 +114,82 @@ rust-check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-    cargo deny --locked check
-    cargo shear --locked
+    just rust-dependencies
     just lints-inherited
     cargo insta test --workspace --test-runner nextest --unreferenced reject --check
+
+# The dependency policy (deny.toml), unused dependencies, and what each crate in Cargo.lock has to
+# be before it builds: a week old, and audited or listed as not.
+# Check the crates scry depends on.
+rust-dependencies: advisory-exceptions crate-age crate-audits
+    cargo deny --locked check
+    cargo shear --locked
+
+# Both lockfiles against the published advisories, as the daily Advisories workflow and a release look
+# them up. `rust-check` and `web-check` each look up their own.
+# Check the crates and npm packages for known vulnerabilities.
+advisories: advisory-exceptions
+    status=0; cargo deny --locked check advisories || status=1; (cd web && pnpm audit) || status=1; exit "$status"
+
+# An ignored advisory names its reason and its last day, at most 90 days ahead. cargo-deny ends its
+# own on that day (deny.toml's `expiry`). pnpm can't, so each line of web/pnpm-workspace.yaml that
+# names an advisory, other than in a comment, ends in `# until <date>: <reason>`, and fails here from
+# the day after.
+# Check that every ignored advisory has a reason and a last day.
+[private]
+advisory-exceptions:
+    today="$(date -u +%F)"; latest="$(date -u -d '90 days' +%F)"; \
+    { python3 -c 'import json, tomllib; print(json.dumps(tomllib.load(open("deny.toml", "rb"))))' \
+        | jq -r '.advisories.ignore // [] | .[] | "\((objects | select(.reason // "" != "") | .expiry) // "none")\t\(tojson)"'; \
+      sed -nE '/^[^#]*GHSA-/I{s/^/none\t/; s/^none\t(.*# until ([0-9-]+): [^ ].*)$/\2\t\1/; p}' web/pnpm-workspace.yaml; \
+    } | while IFS=$'\t' read -r day entry; do \
+        [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "an ignored advisory lacks its last day or its reason: $entry"; exit 1; }; \
+        [[ ! "$day" < "$today" && ! "$day" > "$latest" ]] || { echo "an ignored advisory's last day has to be from $today to $latest: $entry"; exit 1; }; \
+    done
+
+# Exact versions, as `name@version`, that a security fix needs before they are a week old, each with
+# the advisory it closes in a comment here. `cargo update` takes one under
+# `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`.
+young_crates := ""
+
+# Cargo leaves a version that Cargo.lock already holds alone, whatever its age, so this asks the
+# crates.io index when each was published. pnpm checks web/pnpm-lock.yaml itself on every install.
+# Check that no crate in Cargo.lock is younger than a week.
+[private]
+crate-age:
+    folder="$(mktemp -d)"; trap 'rm -r "$folder"' EXIT; \
+    locked="$(cargo metadata --locked --format-version 1 | jq -c '[.packages[] | select(.source == "registry+https://github.com/rust-lang/crates.io-index") | {name, version}]')"; \
+    jq -r '[.[].name | ascii_downcase] | unique[] \
+        | (if length < 3 then "\(length)" elif length == 3 then "3/\(.[:1])" else "\(.[:2])/\(.[2:4])" end) as $folder \
+        | "url = https://index.crates.io/\($folder)/\(.)\noutput = \(.)"' <<<"$locked" \
+        | curl -sS --fail --retry 3 --parallel --output-dir "$folder" --config -; \
+    young="$(cat "$folder"/* | jq -rn --argjson locked "$locked" --arg allowed "{{young_crates}}" ' \
+        (now - 7 * 86400) as $week_ago | ([inputs | {"\(.name)@\(.vers)": .pubtime}] | add) as $published \
+        | $locked[] | "\(.name)@\(.version)" | select(($published[.] | fromdate) > $week_ago and (IN($allowed | splits(" +")) | not)) \
+        | "\(.), published \($published[.])"')"; \
+    [ -z "$young" ] || { echo "Cargo.lock holds versions younger than a week:"; echo "$young"; echo "take an older one with \`cargo update -p <crate> --precise <version>\`, or list a security fix in the justfile's young_crates"; exit 1; }
+
+# Each crate is audited by Mozilla, Google or the Bytecode Alliance, whose lists cargo-vet reads, or
+# by us (supply-chain/audits.toml), or it is one of the crates nobody had audited when the list in
+# supply-chain/config.toml was made. No crate joins that list, so it only gets shorter; a listed
+# crate's new version takes the old one's place with `cargo vet regenerate exemptions`.
+# Check that every crate is audited, or was listed as not from the start.
+[private]
+crate-audits:
+    cargo vet --locked
+    git rev-parse -q --verify origin/main >/dev/null || { echo "no origin/main to compare supply-chain/config.toml with: run \`git fetch origin main\`"; exit 1; }
+    listed() { sed -n 's/^\[\[exemptions\.\(.*\)\]\]$/\1/p' | sort -u; }; \
+    if before="$(git show origin/main:supply-chain/config.toml 2>/dev/null)"; then \
+        added="$(comm -13 <(listed <<<"$before") <(listed < supply-chain/config.toml))"; \
+        [ -z "$added" ] || { echo "crates newly listed as not audited in supply-chain/config.toml:" $added; echo "read each with \`cargo vet inspect <crate> <version>\` and record it with \`cargo vet certify\`, or do without it"; exit 1; }; \
+    fi
 
 # Web: build first, which regenerates the route tree, so the type check never reads a stale one;
 # the prerendered SPA shell showing the pending page, not an empty body, until the bundle loads;
 # format, lint and type check (tsrs); unused files, exports and dependencies
-# (knip); the generated client current and type-checked under the strict tsconfig; tests, under
-# an English locale, since the app formats with the default locale and the tests assert English.
+# (knip); the packages' advisories, and the licences of those the app ships; the generated client
+# current and type-checked under the strict tsconfig; tests, under an English locale, since the app
+# formats with the default locale and the tests assert English.
 # Run everything CI's web job runs.
 [working-directory: 'web']
 web-check:
@@ -132,6 +198,8 @@ web-check:
     git diff --quiet -- apps/app/src/routeTree.gen.ts || { echo "the route tree changed: stage or commit apps/app/src/routeTree.gen.ts"; exit 1; }
     vp check
     pnpm exec knip
+    pnpm audit
+    ../deploy/third-party-licenses.sh web >/dev/null
     vp run @scry/api#generate >/dev/null && test -z "$(git status --porcelain -- packages/api/src/generated)" || { echo "the generated client is stale: run just openapi"; exit 1; }
     pnpm exec tsrs -p packages/api/tsconfig.json
     LC_ALL=en_US.UTF-8 vp test run --passWithNoTests
@@ -247,6 +315,11 @@ lints-inherited:
 # Run Clippy on one crate (`just clippy scry-schema`); warnings fail as in rust-check.
 clippy crate:
     cargo clippy --locked -p "{{crate}}" --all-targets
+
+# Against stand-ins for crates.io and the cargo commands.
+# Test the dependency checks above.
+test-release:
+    deploy/release/test.sh
 
 # Write the server's OpenAPI document to web/packages/api/openapi.json and regenerate the client.
 openapi:

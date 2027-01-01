@@ -22,25 +22,15 @@ hooks = [
     { id = "deny-pattern", name = "no private hostnames or home paths", args = ['\.ts\.net\b', '/home/[A-Za-z_][A-Za-z0-9._-]*', '/Users/[A-Za-z][^/]*'] },
 ]
 
-[[repos]]
-repo = "https://github.com/betterleaks/betterleaks"
-rev = "v1.9.0" # v2 is in release candidates and changes the config format
-hooks = [{ id = "betterleaks" }]
-
-[[repos]]
-repo = "https://github.com/zizmorcore/zizmor-pre-commit"
-rev = "v1.31.1"
-hooks = [{ id = "zizmor" }]
-
-[[repos]]
-repo = "https://github.com/crate-ci/typos"
-rev = "v1.51.1"
-# Skipped: the vendored rule and price files.
-hooks = [{ id = "typos", exclude = '^crates/sanitizer/rules/gitleaks\.toml$|^crates/query/prices/genai-prices\.json$' }]
-
+# Every tool comes from .config/mise.toml, at the version and hash pinned there, rather than from the
+# tools' own hook repositories, which download it again and check no hash.
 [[repos]]
 repo = "local"
 hooks = [
+    { id = "betterleaks", name = "betterleaks", language = "system", entry = "betterleaks git --pre-commit --redact --staged --verbose", pass_filenames = false },
+    { id = "zizmor", name = "zizmor", language = "system", entry = "zizmor --no-progress", files = '^\.github/(workflows/[^/]+|dependabot|actions/.+/action)\.ya?ml$', require_serial = true },
+    # Skipped: the vendored rule and price files, the tools' hashes, and crates' names.
+    { id = "typos", name = "typos", language = "system", entry = "typos --write-changes --force-exclude", types = ["text"], exclude = '^crates/sanitizer/rules/gitleaks\.toml$|^crates/query/prices/genai-prices\.json$|^\.config/mise|^supply-chain/' },
     { id = "cargo-fmt", name = "cargo fmt", language = "system", entry = "cargo fmt --all", types = ["rust"], pass_filenames = false },
     { id = "vp-check", name = "vp check --fix and knip (web)", language = "system", entry = "just fix-web", files = '^web/', pass_filenames = false },
 ]

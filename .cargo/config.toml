@@ -3,3 +3,8 @@
 # blocks of up to 4 KiB for itself, not 32. A `MALLOC_CONF` in the environment overrides them.
 [env]
 JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,lg_tcache_max:12"
+
+# `cargo update` and `cargo add` pass over a version younger than a week: a hijacked release is
+# usually found and removed within days. `just crate-age` checks those Cargo.lock already holds.
+[registry]
+global-min-publish-age = "7 days"
