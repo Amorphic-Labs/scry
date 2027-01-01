@@ -631,13 +631,16 @@
       "thresholds": {
         "critical": {
           "resolve_at": null,
-          "value": 1.0
+          "value": 10.0
         },
-        "warning": null
+        "warning": {
+          "resolve_at": null,
+          "value": 1.0
+        }
       }
     },
     "delay_seconds": 60,
-    "description": "Records that don't parse: raw keeps them, and no page shows them.",
+    "description": "Records that don't parse: raw keeps them, and no page shows them. One is a warning, as an agent killed while it writes leaves its last line cut off; ten or more in an hour are critical.",
     "disabled_until": null,
     "every_seconds": 60,
     "group_by": ["harness"],
