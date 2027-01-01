@@ -162,6 +162,9 @@ pub struct Miscount {
     pub harness: Harness,
     /// The troubles they hold, alone or together.
     pub troubles: &'static [Trouble],
+    /// The nightly example's exact differences, manifest/observed. Sessions and calls are
+    /// numbered from one in manifest order. A missing call has multiplicity 1/0.
+    pub differences: &'static str,
     /// What scry does with them instead.
     pub instead: &'static str,
 }
@@ -174,81 +177,110 @@ pub const MISCOUNTED: &[Miscount] = &[
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::MissingFinalNewline],
+        differences: "call 4 1/0",
         instead: "a line without its newline waits for more, so a last reply of one line is missing",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::HalfAnEmoji],
+        differences: "call 4 1/0",
         instead: "a line with half a surrogate pair doesn't parse, so a reply of one line is missing",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::DecimalCounts],
+        differences: "call 1 1/0, call 2 1/0, call 3 1/0",
         instead: "a count with a decimal point makes its line malformed, so no reply counts",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::ClockStepInHeadlessRun],
-        instead: "a line dated before the queued prompt is taken for a fork's copy, so no reply counts",
+        differences: "session 2 1/0, call 1 1/0, call 2 1/0, call 3 1/0",
+        instead: "a line dated before the queued prompt is taken for a fork's copy, so the session and its replies are missing",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::InteractiveForkWithoutRequester],
+        differences: "call 1 owner 2/3, call 2 owner 2/3, call 3 owner 2/3",
         instead: "in 2.1.302, 2.1.310, 2.1.316, 2.1.319 and 2.1.325 the copies name no requesting \
          session. In one scan the first file gets the call. Separate scans can count it twice",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::ForkedSubagent],
+        differences: "call 4 owner 3/4, call 5 owner 3/4, call 6 owner 3/4, call 7 owner \
+            3/4",
         instead: "its copies are taken for the fork's own, which gets the original's calls when its file is \
          read first",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::AbsurdCounts],
+        differences: "req_000056e4398a98f8a0fd in session 2 calls 0/1 input 0/9000000000000000 nanoUSD \
+            0/18446744073709551615 output 0/2885 read 0/7272 reasoning 0/1571 write1h 0/3420 write5m \
+            0/2896, req_0000ee8c2baf6343e5c3 in session 2 calls 0/1 input 0/1245 nanoUSD \
+            0/18446744073709551615 output 0/523 read 0/18446744073709551615 reasoning 0/29 write1h \
+            0/2286 write5m 0/2391",
         instead: "counts up to 2^64 are summed",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::MissingRequestId],
+        differences: "call 4 1/0",
         instead: "a reply that names no request writes no call",
     },
     Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::MissingFinalNewline],
+        differences: "call 3 1/0",
         instead: "a line without its newline waits for more, so the last reply is missing",
     },
     Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::DecimalCounts],
+        differences: "call 1 1/0, call 2 1/0, call 3 1/0",
         instead: "a count with a decimal point makes its line malformed, so no reply counts",
     },
     Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::UnmarkedFork],
+        differences: "call 4 1/0, call 5 1/0",
         instead: "every line counts as a copy until one of the lost ones, so the fork's own replies are \
          missing",
     },
     Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::OlderRelease, Trouble::Fork, Trouble::ClockStep],
+        differences: "28601 in session 1 calls 0/1 input 0/544 nanoUSD 0/71901250 output 0/466 read 0/20390 \
+            reasoning 0/433 write5m 0/7201, 55874 in session 1 calls 0/1 input 0/555 nanoUSD \
+            0/43771000 output 0/724 read 0/24902 reasoning 0/25 write5m 0/1092, 76404 in session 1 \
+            calls 0/1 input 0/250 nanoUSD 0/91389250 output 0/1180 read 0/11241 reasoning 0/338 \
+            write5m 0/7859, 90749 in session 1 calls 0/1 input 0/730 nanoUSD 0/113336250 output \
+            0/3097 read 0/8515 reasoning 0/1095 write5m 0/2003",
         instead: "a copied turn whose id is newer than the fork's ends the copy, so the fork counts the \
          original's later calls again",
     },
     Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::ForkWithoutFirstLine],
-        instead: "its copies are taken for its own lines: the original's calls get the fork's day and its \
+        differences: "session 3 1/0, call 1 nanoUSD 148630250/113476200, call 2 nanoUSD 91389250/68391400, \
+            call 3 nanoUSD 113336250/78281000",
+        instead: "the fork has no session row and its copies count as its own lines: the original's calls get the fork's day and its \
          prices when its file is read first, and count again where only running totals tell them",
     },
     Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::AbsurdCounts],
+        differences: "resp_000055f070ab1cbbf170 in session 1 calls 0/1 nanoUSD 0/4500000000063780000 output \
+            0/2126 read 0/9000000000000000 reasoning 0/1617, resp_0000db0215941d86a66f in session 1 \
+            calls 0/1 input 0/1011 nanoUSD 0/18446744073709551615 output 0/18446744073709551615 read \
+            0/37810 reasoning 0/320 write5m 0/513",
         instead: "counts up to 2^64 are summed",
     },
     Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::MissingUsageRecords],
+        differences: "call 1 1/0, call 2 1/0, call 3 1/0",
         instead: "the running totals of a release that writes usage records are never read",
     },
 ];
