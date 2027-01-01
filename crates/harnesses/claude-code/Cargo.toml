@@ -11,10 +11,10 @@ publish = false
 test-util = []
 
 [dependencies]
+scry-count.workspace = true
 chrono.workspace = true
 rustix = { workspace = true, features = ["fs", "std"] }
 scry-pipeline.workspace = true
-scry-query.workspace = true
 scry-schema.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }

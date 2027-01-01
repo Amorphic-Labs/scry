@@ -9,7 +9,7 @@ repo = "builtin"
 hooks = [
     # Orval's output is committed as generated, so `just web-check` can tell when it is stale.
     { id = "trailing-whitespace", args = ["--markdown-linebreak-ext=md"], exclude = '^web/packages/api/src/generated/' },
-    { id = "end-of-file-fixer", exclude = '^web/packages/api/src/generated/|^crates/sanitizer/rules/gitleaks\.toml$|^crates/query/prices/genai-prices\.json$' }, # vendored byte for byte
+    { id = "end-of-file-fixer", exclude = '^web/packages/api/src/generated/|^crates/sanitizer/rules/gitleaks\.toml$|^crates/count/prices/genai-prices\.json$' }, # vendored byte for byte
     { id = "mixed-line-ending", args = ["--fix=lf"] },
     { id = "check-added-large-files" },
     { id = "check-merge-conflict" },
@@ -31,7 +31,7 @@ hooks = [
     { id = "betterleaks", name = "betterleaks", language = "system", entry = "betterleaks git --pre-commit --redact --staged --verbose", pass_filenames = false },
     { id = "zizmor", name = "zizmor", language = "system", entry = "zizmor --no-progress", files = '^\.github/(workflows/[^/]+|dependabot|actions/.+/action)\.ya?ml$', require_serial = true },
     # Skipped: the vendored rule and price files, the tools' hashes, and crates' names.
-    { id = "typos", name = "typos", language = "system", entry = "typos --write-changes --force-exclude", types = ["text"], exclude = '^crates/sanitizer/rules/gitleaks\.toml$|^crates/query/prices/genai-prices\.json$|^\.config/mise|^supply-chain/' },
+    { id = "typos", name = "typos", language = "system", entry = "typos --write-changes --force-exclude", types = ["text"], exclude = '^crates/sanitizer/rules/gitleaks\.toml$|^crates/count/prices/genai-prices\.json$|^\.config/mise|^supply-chain/' },
     { id = "cargo-fmt", name = "cargo fmt", language = "system", entry = "cargo fmt --all", types = ["rust"], pass_filenames = false },
     { id = "vp-check", name = "vp check --fix and knip (web)", language = "system", entry = "just fix-web", files = '^web/', pass_filenames = false },
 ]

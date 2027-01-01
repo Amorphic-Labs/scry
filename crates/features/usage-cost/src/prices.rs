@@ -4,7 +4,8 @@
 use std::fmt;
 
 use chrono::NaiveDate;
-use scry_query::{CompiledQuery, Param, ParamValue, PriceSpeed, PromptTier, TokenBucket};
+use scry_count::{PriceSpeed, PromptTier, TokenBucket};
+use scry_query::{CompiledQuery, Param, ParamValue};
 use scry_schema::ModelId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

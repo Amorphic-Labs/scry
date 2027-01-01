@@ -347,6 +347,10 @@ dev-catalog: services-up sweep-leftover-databases
     set -a; . "{{dev_dir}}/secrets.env"; set +a; SCRY_WORKTREE="$(basename "$PWD")" SCRY_WRITE_DEV_CATALOG=1 cargo nextest run --locked -p scry-server --run-ignored only -E 'test(the_dev_catalog_is_what_the_server_answers)'
     just fix-web
 
+# Merge the price sources into the catalog embedded in the binary.
+prices:
+    SCRY_WRITE_PRICES=1 cargo test --locked -p scry-count --lib the_bundled_prices_are_current
+
 # Two public lists against this checkout's catalog. Models released before September 2026 that scry
 # doesn't price are old or never met in an agent, so they aren't listed.
 # List models scry has no price for and rates that changed; any line fails.
@@ -358,7 +362,7 @@ check-prices:
     curl -fsSL --max-time 60 --retry 3 --retry-max-time 180 -o "$lists/litellm.json" https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
     report="$(jq -nr --slurpfile prices web/apps/app/dev-data/catalog/prices.json --arg today "$(date -u +%F)" \
         --arg settled "$(date -u -d '3 days ago' +%F)" --arg since 2026-09-01 -f .github/check-prices.jq "$lists/models.json" "$lists/litellm.json")"
-    [ -z "$report" ] || { echo "$report"; echo "Read each maker's price page, then correct crates/query/prices/supplement.toml."; exit 1; }
+    [ -z "$report" ] || { echo "$report"; echo "Read each maker's price page, then correct crates/count/prices/supplement.toml."; exit 1; }
 
 # `scry up` runs as this worktree: its own collector and ports, against its own databases in the
 # dev stores. The web app's dev server runs through Portless, which gives it a free port and

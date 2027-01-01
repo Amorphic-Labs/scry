@@ -5,7 +5,8 @@
 //! alone, replaced whole, so a model is matched by the rules of the binary that runs, whatever
 //! prices were seeded.
 
-use scry_query::{Param, ParamValue, PriceCatalog, Statement};
+use scry_count::PriceCatalog;
+use scry_query::{Param, ParamValue, Statement};
 use serde_json::json;
 
 /// The statements that bring `prices` and `models` up to `catalog`, in either order.

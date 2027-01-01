@@ -10,10 +10,11 @@
 use std::fmt::{self, Write as _};
 
 use chrono::{DateTime, Utc};
+use scry_count::TokenBucket;
 use scry_query::{
     CalendarBucket, CompileError, CompiledQuery, EmptyBucket, MetricDef, MetricQuery, MetricRow,
     PAGE_SIZE_MAX, Page, PageSize, Param, ParamValue, QueryShape, TENANT_SQL, TimeRange, TimeZone,
-    TokenBucket, is_call_sql,
+    is_call_sql,
 };
 use serde::Deserialize;
 use thiserror::Error;

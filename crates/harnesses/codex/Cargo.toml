@@ -7,10 +7,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+scry-count.workspace = true
 chrono.workspace = true
 quick-xml = { workspace = true, features = ["serialize"] }
 scry-pipeline.workspace = true
-scry-query.workspace = true
 scry-schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true

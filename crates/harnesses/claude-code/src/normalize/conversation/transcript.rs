@@ -36,11 +36,11 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use scry_count::call_tokens_max;
 use scry_pipeline::{
     KindDeclaration, MapOutcome, MappedRows, Normalizer, RawInput, RawLog, RawRecord, RawSignal,
     RowContext, RuleName, SkipRule, SkippedRecord, message_template, token_count,
 };
-use scry_query::call_tokens_max;
 use scry_schema::{
     ApiErrorCode, ClaudeCodeApiRequestRow, ClaudeCodeLlmCallEndRow, ClaudeCodeLlmCallIterationRow,
     ClaudeCodeModelFallbackRow, ClaudeCodeRequestPartKind, ClaudeCodeRequestPartRow, CompactionRow,

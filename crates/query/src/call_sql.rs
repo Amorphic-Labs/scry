@@ -23,7 +23,7 @@ use scry_schema::{
 
 use crate::link_health::current_links_sql;
 use crate::metric::{TENANT_SQL, TenantCondition, tenant_and_range_sql, ts_in_range_sql};
-use crate::price_catalog::{MODEL_SPELLING, TokenBucket};
+use scry_count::{MODEL_SPELLING, TokenBucket};
 use unlisted::{totals_sql, unlisted_lines_sql};
 
 /// The harness that wrote a row: its stream's owner, the label before the first dot.
@@ -833,14 +833,6 @@ pub fn priced_rows_sql(rows: &str, prompt_tier: &str) -> String {
                toUInt64(intDiv({costs} + 500000, 1000000))) AS cost_estimated_nano_usd \
          FROM (SELECT *{prices} FROM ({tiered})))"
     )
-}
-
-impl TokenBucket {
-    /// The column of a priced line ([`priced_call_lines_sql`]) that holds the bucket's price in
-    /// force, in nano-dollars per million tokens, as the `llm_usage_lines` view names it.
-    pub fn price_column(self) -> String {
-        format!("price_{}_nano_usd_per_mtok", self.as_str())
-    }
 }
 
 /// The model a row's `named_model`, an id as its provider spells it, is priced as: itself when

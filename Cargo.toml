@@ -3,6 +3,7 @@
 members = [
     "crates/agent",
     "crates/cli",
+    "crates/count",
     "crates/known-totals",
     "crates/pipeline",
     "crates/platform",
@@ -30,6 +31,7 @@ publish = false
 scry-agent = { path = "crates/agent" }
 scry-connector-scry = { path = "crates/connectors/scry" }
 scry-connector-t3code = { path = "crates/connectors/t3code" }
+scry-count = { path = "crates/count" }
 scry-feature-attention = { path = "crates/features/attention" }
 scry-feature-changes = { path = "crates/features/changes" }
 scry-feature-latency = { path = "crates/features/latency" }

@@ -26,6 +26,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use chrono::{DateTime, SecondsFormat, TimeDelta, TimeZone as _, Utc};
+use scry_count::price_catalog;
 use scry_pipeline::envelope::Build;
 use scry_pipeline::{
     Connector, Harness, HostContext, LinkInput, Linker, MapOutcome, Normalizer, RawLines,
@@ -33,7 +34,7 @@ use scry_pipeline::{
 };
 use scry_platform::SingleTenant;
 use scry_query::test_util::time_zones;
-use scry_query::{CompiledQuery, InvalidTimeZonesError, Registry, price_catalog};
+use scry_query::{CompiledQuery, InvalidTimeZonesError, Registry};
 use scry_schema::{
     CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE, CoreRow, CoreTable, EventId, ExtId, HarnessKind, HostId,
     Link, LinkerId, MetricId, NativeId, NormalizerId, Owner, Person, RawRef, RawTable, SessionId,
