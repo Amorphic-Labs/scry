@@ -236,6 +236,87 @@ impl Replaying {
             .len()
     }
 
+    /// Writes a call of session `native` at the offset `place` of its file that put out `output`
+    /// tokens.
+    async fn write_own_call(&self, native: &str, place: u64, output: u64) {
+        self.write_rows(
+            native,
+            &format!(
+                "INSERT INTO core_llm_call (tenant_id, event_id, ts, stream, session_id, \
+                    source_offset, served_model, output) \
+                 SELECT {{tenant:UUID}}, toFixedString(unhex({{event:String}}), 16), \
+                   toDateTime64('2026-01-02 03:04:05', 9) + {place}, 'claude-code.transcript', \
+                   toFixedString(unhex({{session:String}}), 16), {place}, 'claude-test', {output}"
+            ),
+        )
+        .await;
+    }
+
+    /// Writes a reading of session `native`'s running total at the offset `place` of its file:
+    /// `output` tokens so far, its subagents' among them.
+    async fn write_total(&self, native: &str, place: u64, output: u64) {
+        self.write_rows(
+            native,
+            &format!(
+                "INSERT INTO core_session_metric (tenant_id, event_id, ts, stream, session_id, \
+                    metric, temporality, is_monotonic, series_start, value, metric_attributes, \
+                    attributes) \
+                 SELECT {{tenant:UUID}}, toFixedString(unhex({{event:String}}), 16), \
+                   toDateTime64('2026-01-02 03:04:05', 9), 'claude-code.transcript', \
+                   toFixedString(unhex({{session:String}}), 16), 'cost-state.modelUsage', \
+                   'cumulative', true, toDateTime64('2026-01-02 03:00:00', 9), {output}, \
+                   map('model', 'claude-test', 'type', 'output'), \
+                   map('claude-code.source_offset', '{place}')"
+            ),
+        )
+        .await;
+    }
+
+    /// Makes session `native` a subagent of `root`, whose tool call names it when `is_named`.
+    async fn write_subagent(&self, native: &str, root: &str, is_named: bool) {
+        let child = EventsHarness::session(native);
+        let root_session = EventsHarness::session(root);
+        self.write_rows(
+            native,
+            &format!(
+                "INSERT INTO core_session (tenant_id, event_id, ts, stream, native_id, harness, \
+                    root_session_id, relation) \
+                 SELECT {{tenant:UUID}}, toFixedString(unhex({{session:String}}), 16), \
+                   toDateTime64('2026-01-02 03:04:05', 9), 'claude-code.transcript', '{native}', \
+                   'claude-code', toFixedString(unhex('{root_session}'), 16), 'subagent' \
+                 WHERE {{event:String}} != ''"
+            ),
+        )
+        .await;
+        if is_named {
+            self.write_rows(
+                root,
+                &format!(
+                    "INSERT INTO core_tool_call_end (tenant_id, event_id, ts, stream, session_id, \
+                        end_time, status, spawned_session_id) \
+                     SELECT {{tenant:UUID}}, toFixedString(unhex({{event:String}}), 16), \
+                       toDateTime64('2026-01-02 03:04:05', 9), 'claude-code.transcript', \
+                       toFixedString(unhex({{session:String}}), 16), \
+                       toDateTime64('2026-01-02 03:04:05', 9), 'ok', \
+                       toFixedString(unhex('{child}'), 16)"
+                ),
+            )
+            .await;
+        }
+    }
+
+    /// Runs `statement`, which inserts a row of session `native` under a new event.
+    async fn write_rows(&self, native: &str, statement: &str) {
+        client_on(&self.database)
+            .query(statement)
+            .param("tenant", self.tenant.to_string())
+            .param("event", event_id().to_string())
+            .param("session", EventsHarness::session(native).to_string())
+            .execute()
+            .await
+            .expect("inserts the row");
+    }
+
     /// Settles the call lines of session `native`.
     async fn settle_call_lines(&self, native: &str) {
         settle_sessions(
@@ -1028,4 +1109,57 @@ async fn a_session_a_backup_brings_back_is_kept_once_it_has_gone_on_unless_a_per
     r.replay(&purging).await;
     assert_eq!(r.titles("a").await, Vec::<String>::new());
     assert!(!list.listed().is_empty());
+}
+
+// Claude Code's running total of a session holds its subagents' calls, and goes on doing so after
+// they are deleted and after the session itself is.
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn what_a_running_total_holds_past_the_listed_calls_stays_the_same_through_deletions() {
+    // The agents of a Workflow run are named by no tool call, and go before the session that ran it.
+    for is_named in [true, false] {
+        let r = Replaying::new("deletions-total").await;
+        let harness = events_harness(1);
+        let (list, deletions) = following();
+        r.insert(&["sub:1:x", "root:1:y"]).await;
+        r.normalize(&harness).await;
+        r.write_own_call("root", 100, 10).await;
+        r.write_call("sub", event_id(), 70).await;
+        r.write_subagent("sub", "root", is_named).await;
+        r.write_total("root", 200, 100).await;
+        r.settle_call_lines("sub").await;
+        r.settle_call_lines("root").await;
+        let counted = async || {
+            [
+                r.counted_output("sub").await,
+                r.counted_output("root").await,
+            ]
+        };
+        assert_eq!(counted().await, [70, 10 + 20]);
+
+        let purging = runner(&harness).with_deletions(&deletions);
+        let delete = async |native: &str| {
+            let status = r.ask_purge(&deletions, native, false).await;
+            assert_eq!(status, StatusCode::ACCEPTED);
+            r.replay(&purging).await;
+        };
+        delete("sub").await;
+        if is_named {
+            r.write_own_call("root", 300, 5).await;
+            r.write_total("root", 400, 130).await;
+            r.settle_call_lines("root").await;
+            assert_eq!(counted().await, [70, 15 + 20], "the subagent was deleted");
+        }
+        delete("root").await;
+        let kept = if is_named { 15 } else { 10 } + 20;
+        assert_eq!(counted().await, [70, kept], "both were deleted");
+
+        // Taken back, the session goes on from the total it had.
+        list.take_back(EventsHarness::session("root"), at(1))
+            .expect("takes it back");
+        r.write_own_call("root", 500, 3).await;
+        r.write_total("root", 600, 200).await;
+        r.settle_call_lines("root").await;
+        assert_eq!(counted().await, [70, kept + 3], "the session goes on");
+    }
 }

@@ -58,7 +58,7 @@ use serde_json::value::RawValue;
 
 use super::{
     CacheWrites, KIND, attempt_id, call_id, ended_step, message_id, open_step, owner, session_id,
-    turn_id,
+    session_tokens, turn_id,
 };
 use crate::capture::{
     copied_request, is_fork_copy, lenient, line_agent, line_prompt, workflow_run_id,
@@ -196,7 +196,7 @@ impl Normalizer for TranscriptNormalizer {
     }
 
     fn version(&self) -> u32 {
-        19
+        20
     }
 
     fn inputs(&self) -> &[RawInput] {
@@ -222,21 +222,12 @@ impl Normalizer for TranscriptNormalizer {
         let Some(kind) = ReadKind::parse(kind.as_str()) else {
             return MapOutcome::Unmapped;
         };
-        // Every kind but a request replay record is a conversation entry.
+        // Every kind but a request replay record and a running total is a conversation entry.
         let mut entry = match kind {
-            ReadKind::ApiRequest => {
-                let (Ok(request), Some(offset)) = (
-                    serde_json::from_str::<ApiRequestLine>(&log.body),
-                    source_offset,
-                ) else {
-                    return MapOutcome::Malformed;
-                };
-                return request
-                    .attempt(record, offset)
-                    .map_or(MapOutcome::Malformed, MapOutcome::Mapped);
-            }
+            ReadKind::ApiRequest => return ApiRequestLine::map(record, log),
             ReadKind::ApiRequestBlob => return BlobLine::map(record, log),
             ReadKind::ApiRequestShape => return ShapeLine::map(record, log),
+            ReadKind::CostState => return session_tokens::map(record, log),
             ReadKind::User
             | ReadKind::Assistant
             | ReadKind::CompactBoundary
@@ -300,7 +291,10 @@ impl Normalizer for TranscriptNormalizer {
                 rows.extend(line.turn_end(&entry, StepStatus::Error));
                 rows
             }
-            ReadKind::ApiRequest | ReadKind::ApiRequestBlob | ReadKind::ApiRequestShape => {
+            ReadKind::ApiRequest
+            | ReadKind::ApiRequestBlob
+            | ReadKind::ApiRequestShape
+            | ReadKind::CostState => {
                 unreachable!("mapped before the line is read as an entry")
             }
         };
@@ -356,6 +350,7 @@ scry_pipeline::read_kinds! {
         ApiRequest => "api-request",
         ApiRequestBlob => "api-request-blob",
         ApiRequestShape => "api-request-shape",
+        CostState => "cost-state",
         CompactBoundary => "system/compact_boundary",
         ModelFallback => "system/model_fallback",
         ModelRefusalFallback => "system/model_refusal_fallback",
@@ -1994,6 +1989,20 @@ struct ApiRequestLine {
 }
 
 impl ApiRequestLine {
+    /// Maps `log`, an `api-request` line, to its attempt's rows; malformed when it breaks the line's
+    /// schema.
+    fn map(record: RowContext<'_>, log: &RawLog) -> MapOutcome {
+        let (Ok(request), Some(offset)) = (
+            serde_json::from_str::<Self>(&log.body),
+            record.raw().file_offset(),
+        ) else {
+            return MapOutcome::Malformed;
+        };
+        request
+            .attempt(record, offset)
+            .map_or(MapOutcome::Malformed, MapOutcome::Mapped)
+    }
+
     /// The attempt's row, and its settings' row when the line holds `params` or `cacheControl`;
     /// `None` when `params` breaks its schema, or `base` and `keep` disagree.
     fn attempt(self, record: RowContext<'_>, source_offset: u64) -> Option<MappedRows> {

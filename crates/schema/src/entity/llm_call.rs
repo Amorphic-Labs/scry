@@ -46,8 +46,8 @@ string_newtype! {
 }
 
 string_enum! {
-    /// Where the tokens of a `core_llm_call` row come from, in its [`USAGE_SOURCE_ATTRIBUTE`]
-    /// attribute when they aren't one recorded response's.
+    /// Where the tokens of a stored call line come from, its `source`. A `core_llm_call` row whose
+    /// tokens aren't one recorded response's states it as its [`USAGE_SOURCE_ATTRIBUTE`] attribute.
     pub enum UsageSource {
         /// The harness recorded the response and its usage. Its row carries no attribute.
         Recorded => "recorded",
@@ -57,6 +57,11 @@ string_enum! {
         /// What a running total holds that no response explains and no two readings place: its model
         /// and day are unknown, and the row's time is when the total showed it.
         Unexplained => "unexplained",
+        /// What Claude Code's running total of a session ([`CLAUDE_CODE_SESSION_TOKENS_METRIC`])
+        /// holds past the calls its transcripts list, such as a compaction's: the model is known,
+        /// and the turn isn't. No `core_llm_call` row has it, since the calls it stands for are
+        /// known only as a sum.
+        Unlisted => "unlisted",
     }
 }
 
@@ -67,13 +72,40 @@ impl UsageSource {
     pub const fn is_call(self) -> bool {
         match self {
             Self::Recorded | Self::WorkedOut => true,
-            Self::Unexplained => false,
+            Self::Unexplained | Self::Unlisted => false,
         }
     }
 }
 
 /// The attribute of a `core_llm_call` row that isn't one recorded response: its [`UsageSource`].
 pub const USAGE_SOURCE_ATTRIBUTE: &str = "scry.usage_source";
+
+/// The `core_session_metric` metric of Claude Code's running total of a session's tokens.
+///
+/// Its transcript's `cost-state` lines write it, subagents and unlisted calls included: one
+/// cumulative sum per `model` and `type`, a [`SessionTokenType`].
+pub const CLAUDE_CODE_SESSION_TOKENS_METRIC: &str = "cost-state.modelUsage";
+
+/// The attribute of a [`CLAUDE_CODE_SESSION_TOKENS_METRIC`] point that holds its line's byte offset in
+/// the session's file: the line states no time, so its place says which calls it counts.
+pub const CLAUDE_CODE_SOURCE_OFFSET_ATTRIBUTE: &str = "claude-code.source_offset";
+
+string_enum! {
+    /// The `type` of a [`CLAUDE_CODE_SESSION_TOKENS_METRIC`] point: which tokens it counts.
+    pub enum SessionTokenType {
+        /// Input tokens neither read from nor written to a cache.
+        Input => "input",
+        /// Input tokens read from a cache.
+        CacheRead => "cache_read",
+        /// Input tokens written to a cache, for five minutes or an hour.
+        CacheWrite => "cache_write",
+        /// The input tokens of `cache_write` written to a cache that lives one hour. Claude Code
+        /// counts them only since a later release than the total, so they can be fewer than they were.
+        CacheWriteOneHour => "cache_write_1h",
+        /// Output tokens.
+        Output => "output",
+    }
+}
 
 /// The five exclusive token buckets of a call. Null means unknown on that harness version:
 /// `sum` skips it and coverage counts it.

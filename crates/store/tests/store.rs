@@ -11431,12 +11431,14 @@ async fn a_sessions_call_lines_read_by_its_own_key() {
     let conditions = key_conditions(&plan);
     assert_reads_what_queues(&plan, &conditions);
     // Each table with the key every read of it carries, and how many of its reads carry another
-    // bound instead: the facets' key doesn't hold their session, so the read of the sessions'
-    // facets shows only the tenant, and the account samples are read by instant, checked below. The
-    // kept lines of other sessions' calls are read by those calls' ids.
+    // bound instead: the facets' key doesn't hold their session, so the reads of the sessions' own
+    // facets and of those their running totals cover show only the tenant, and the account samples
+    // are read by instant, checked below. The kept lines of other sessions' calls are read by those
+    // calls' ids.
     for (table, key, other_bound) in [
         ("core_llm_call", "session_id in", 0),
-        ("core_llm_call_otel", "event_id in", 1),
+        ("core_llm_call_otel", "event_id in", 2),
+        ("core_session_metric", "session_id in", 0),
         ("core_claude_code_api_request", "session_id in", 0),
         ("core_turn", "session_id in", 0),
         ("core_claude_code_llm_call_end", "event_id in", 0),

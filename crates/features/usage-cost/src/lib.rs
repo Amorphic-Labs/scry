@@ -8,7 +8,7 @@
 //! money across billing kinds: each one that carries money has `billing_kind` as a dimension.
 
 use scry_query::{
-    Dimension, EmptyBucket, MetricDef, MetricUnit, MetricValue, Records, TokenBucket,
+    Dimension, EmptyBucket, MetricDef, MetricUnit, MetricValue, Records, TokenBucket, is_call_sql,
 };
 use scry_schema::{DataClass, Migration, MigrationSet};
 
@@ -78,6 +78,7 @@ enum UsageDimension {
     StartedBy,
     PersonId,
     SessionId,
+    Source,
     Status,
 }
 
@@ -94,6 +95,7 @@ impl UsageDimension {
             Self::StartedBy => "started_by",
             Self::PersonId => "person_id",
             Self::SessionId => "session_id",
+            Self::Source => "source",
             Self::Status => "status",
         }
     }
@@ -172,6 +174,15 @@ impl UsageDimension {
                 "The session, as 32 lowercase hex digits.".to_owned(),
                 DataClass::Meta,
             ),
+            Self::Source => (
+                "Where the tokens come from: `recorded`, a reply the harness wrote down with its \
+                 usage; `worked_out`, the rise of a running total no written reply explains; \
+                 `unexplained`, what such a total holds of no known model or day; or `unlisted`, \
+                 what Claude Code's running total holds past the calls it lists, such as a \
+                 compaction's. Only the first two count as calls."
+                    .to_owned(),
+                DataClass::Meta,
+            ),
             Self::Status => (
                 "A call is `unpriced` if any line lacks all token counts or a price for a \
                  bucket with tokens. Other calls are `priced`. An `aborted` request failed \
@@ -205,6 +216,7 @@ fn line_column(dimension: UsageDimension) -> &'static str {
         | UsageDimension::AccountKind
         | UsageDimension::StartedBy
         | UsageDimension::PersonId
+        | UsageDimension::Source
         | UsageDimension::Status => dimension.name(),
     }
 }
@@ -324,7 +336,7 @@ fn cache_read_share_sql(cache_read: &str, prompt_tokens: &str) -> String {
 }
 
 /// The dimensions every metric of money and tokens over calls carries.
-const CALL_DIMENSIONS: [UsageDimension; 8] = [
+const CALL_DIMENSIONS: [UsageDimension; 9] = [
     UsageDimension::Model,
     UsageDimension::Harness,
     UsageDimension::Speed,
@@ -333,9 +345,10 @@ const CALL_DIMENSIONS: [UsageDimension; 8] = [
     UsageDimension::AccountKind,
     UsageDimension::StartedBy,
     UsageDimension::PersonId,
+    UsageDimension::Source,
 ];
 
-const TOKEN_DIMENSIONS: [UsageDimension; 9] = [
+const TOKEN_DIMENSIONS: [UsageDimension; 10] = [
     UsageDimension::Model,
     UsageDimension::Kind,
     UsageDimension::Harness,
@@ -345,6 +358,7 @@ const TOKEN_DIMENSIONS: [UsageDimension; 9] = [
     UsageDimension::AccountKind,
     UsageDimension::StartedBy,
     UsageDimension::PersonId,
+    UsageDimension::Source,
 ];
 
 /// `scry.tokens`: the tokens of every call line, one record per known token bucket (`kind`). A
@@ -400,7 +414,11 @@ fn calls() -> MetricDef {
                       under each.",
         dimensions: &CALL_DIMENSIONS,
         required: &[],
-        records: line_records(&CALL_DIMENSIONS, "llm_call_id"),
+        records: format!(
+            "{} WHERE {}",
+            line_records(&CALL_DIMENSIONS, "llm_call_id"),
+            is_call_sql("source")
+        ),
         value: UsageValue {
             name: "calls",
             description: "The count of distinct calls.",
@@ -522,7 +540,8 @@ fn cost_reported() -> MetricDef {
 /// `usage.coverage`: calls by whether their estimate is whole, and requests that failed for
 /// good with a cost no surface reports, so a gap shows as a count, never as $0.
 fn coverage() -> MetricDef {
-    let records = "SELECT tenant_id, ts, sample, \
+    let records = format!(
+        "SELECT tenant_id, ts, sample, \
         CAST(if(is_unpriced, 'unpriced', 'priced') AS Nullable(String)) AS status, \
             nullIf(if(is_unpriced, unpriced_models, call_model), '') AS model, \
             nullIf(call_harness, '') AS harness \
@@ -531,15 +550,18 @@ fn coverage() -> MetricDef {
                 arrayStringConcat(arraySort(groupUniqArrayIf(line_model, \
                     cost_estimated_nano_usd IS NULL)), ', ') AS unpriced_models, \
                 any(model) AS call_model, any(harness) AS call_harness \
-               FROM llm_usage_lines GROUP BY llm_call_id) \
+               FROM llm_usage_lines WHERE {is_call} GROUP BY llm_call_id) \
          UNION ALL \
          SELECT tenant_id, ts, error_id, 'aborted', NULL, nullIf(harness, '') \
-         FROM errors WHERE is_cost_unknown"
-        .to_owned();
+         FROM errors WHERE is_cost_unknown",
+        is_call = is_call_sql("source"),
+    );
     UsageMetric {
         id: "usage.coverage",
         description: "Calls with an estimate for every line (`priced`) or a missing estimate \
-                      (`unpriced`), and aborted requests with no reported cost.",
+                      (`unpriced`), and aborted requests with no reported cost. \
+                      `usage.unpriced_tokens` gives the tokens no cost includes, those of no \
+                      listed call among them.",
         dimensions: &[
             UsageDimension::Status,
             UsageDimension::CoverageModel,

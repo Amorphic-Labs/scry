@@ -111,9 +111,9 @@ fn tokens_reads_its_range_with_unknown_values_as_null() {
 
     // Every dimension: model, kind, harness and speed, then billing kind, account, account kind,
     // starter and person, which with no account, quota samples or billing facet are `unknown` and
-    // null.
+    // null, and source.
     let line = |start: &str, dimensions: &[Option<&str>], samples, tokens| {
-        let attributed = [Some("unknown"), None, None, None, None];
+        let attributed = [Some("unknown"), None, None, None, None, Some("recorded")];
         let all: Vec<_> = dimensions.iter().chain(&attributed).copied().collect();
         row(start, &all, samples, tokens)
     };
@@ -952,6 +952,8 @@ const FIGURE_CALLS: [(u32, &str, &str, u32, &str); 11] = [
 /// Writes [`FIGURE_CALLS`] as `tenant`'s, three iterations of call 6, two on `m-a` and one on
 /// `m-c`, and stores their lines as the link loop does. Both `m-a` iterations report output
 /// and only one reports cache reads, so each of those token kinds has one sample for the call.
+/// Claude Code's running total of session 24 holds more than its calls, which is a line that counts
+/// as tokens and no call.
 fn write_figure_calls(ch: &ClickHouse, tenant: TenantId) {
     seed_prices(
         ch,
@@ -962,7 +964,7 @@ fn write_figure_calls(ch: &ClickHouse, tenant: TenantId) {
         .iter()
         .map(|&(n, ts, stream, session, rest)| {
             format!(
-                "('{tenant}', {}, '{ts}', '{ts}', '{stream}', {}, {rest})",
+                "('{tenant}', {}, '{ts}', '{ts}', '{stream}', {}, {n}0, {rest})",
                 id(n),
                 id(session)
             )
@@ -971,7 +973,7 @@ fn write_figure_calls(ch: &ClickHouse, tenant: TenantId) {
     ch.run(
         &format!(
             "INSERT INTO core_llm_call (tenant_id, event_id, ts, start_time, stream, session_id, \
-             served_model, requested_model, speed, input_uncached, cache_read, cache_write_5m, \
+             source_offset, served_model, requested_model, speed, input_uncached, cache_read, cache_write_5m, \
              cache_write_1h, output) VALUES {}",
             rows.join(", ")
         ),
@@ -999,6 +1001,28 @@ fn write_figure_calls(ch: &ClickHouse, tenant: TenantId) {
         ),
         &[],
     );
+    // The reading follows call 10 and precedes call 11, which is outside the range.
+    for (n, (model, kind, count)) in (41..).zip([
+        ("m-a", "input", 1000),
+        ("m-a", "output", 11),
+        ("m-b", "input", 3),
+        ("m-b", "cache_read", 4),
+        ("m-b", "cache_write", 11),
+        ("m-b", "output", 7),
+    ]) {
+        ch.run(
+            &format!(
+                "INSERT INTO core_session_metric (tenant_id, event_id, ts, stream, session_id, metric, \
+                 temporality, is_monotonic, series_start, value, metric_attributes, attributes) VALUES \
+                 ('{tenant}', {}, '2026-01-01 03:00:00', 'claude-code.transcript', {}, \
+                  'cost-state.modelUsage', 'cumulative', true, '2026-01-01 00:00:00', {count}, \
+                  map('model', '{model}', 'type', '{kind}'), map('claude-code.source_offset', '105'))",
+                id(n),
+                id(24)
+            ),
+            &[],
+        );
+    }
     ch.store_call_lines(tenant);
 }
 
@@ -1134,6 +1158,17 @@ fn a_headline_counts_a_call_or_session_on_several_models_once() {
     let ch = connect();
     let tenant = ch.new_tenant();
     write_figure_calls(&ch, tenant);
+    let usage = lines(
+        &ch,
+        tenant,
+        "source, input_uncached",
+        "2026-01-01T01:00:00Z",
+        "2026-01-01T03:00:00Z",
+    );
+    assert!(
+        usage.iter().any(|line| line == "unlisted\t997"),
+        "{usage:?}"
+    );
     let figures = read_figures(&ch, tenant, &figures_query(None)).figures;
     let value = |row: &MetricRow| row.values[0].expect("a value");
     for (figure, count) in [(Figure::Calls, 6.0), (Figure::Sessions, 4.0)] {

@@ -1860,6 +1860,10 @@
         {
           "name": "is_kept",
           "type": "Bool"
+        },
+        {
+          "name": "source",
+          "type": "LowCardinality(String)"
         }
       ],
       "engine": "ReplacingMergeTree",
@@ -4873,6 +4877,11 @@
           "type": "String"
         },
         {
+          "comment": "Where the line's tokens come from: `recorded`, a reply the harness wrote down with its usage, `worked_out`, the rise of a running total that no written reply explains, `unexplained`, what such a total holds of no known model or day, or `unlisted`, what Claude Code's running total of a session holds past the calls it lists. Only the first two are calls, so count calls among those.",
+          "name": "source",
+          "type": "LowCardinality(String)"
+        },
+        {
           "comment": "How many lines the call has. Each repeats the call's facts, so count calls with `uniqExact(llm_call_id)`.",
           "name": "line_count",
           "type": "UInt64"
@@ -4938,7 +4947,7 @@
           "type": "UInt64"
         },
         {
-          "comment": "`long` when the prompt passes its priced model's long-prompt size, else `base`.",
+          "comment": "`long` when the prompt of a call passes its priced model's long-prompt size, else `base`.",
           "name": "prompt_tier",
           "type": "String"
         },

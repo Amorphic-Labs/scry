@@ -131,6 +131,16 @@ pub(crate) static HEADLESS_FORK_COPY: LazyLock<AttributeKey> = LazyLock::new(|| 
 /// is the fork's own even when a damaged file misstates when its prompt was queued.
 const NAMES_REQUESTER: &str = "names_requester";
 
+/// When the first answer a fork copied from another session was written, stamped from that answer on:
+/// a running total of the file that started before it goes on from the other session's.
+///
+/// Only a copy that names the session it was asked in tells, as every one does since 2.1.332.
+pub(crate) static COPIED_ANSWER_AT: LazyLock<AttributeKey> = LazyLock::new(|| {
+    "claude-code.copied_answer_at"
+        .parse()
+        .expect("a valid attribute key")
+});
+
 /// A text field that is ignored, rather than failing the line, when it doesn't parse as `T`
 /// (empty, or of another type): harness records are read leniently.
 pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -169,6 +179,8 @@ struct LineContext<'a> {
     request_id: Option<NativeId>,
     #[serde(default, rename = "requestSessionId", deserialize_with = "lenient")]
     request_session_id: Option<NativeId>,
+    #[serde(default, rename = "sessionId", deserialize_with = "lenient")]
+    session_id: Option<NativeId>,
 }
 
 /// The key chosen for the first block of a reply. Later blocks can omit either id and
@@ -265,6 +277,14 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     };
     mark_fork_copy(&line, ctx);
     line.mark_reply(ctx);
+    let requester = line.request_session_id.as_ref();
+    let session = line.session_id.as_ref();
+    if copied_request(line.kind.as_deref(), session, requester, false).is_some()
+        && ctx.get(&COPIED_ANSWER_AT).is_none()
+        && let Some(timestamp) = &line.timestamp
+    {
+        ctx.set(COPIED_ANSWER_AT.clone(), timestamp.clone());
+    }
     if let Some(version) = line.version
         && ctx.harness_version() != Some(&version)
     {

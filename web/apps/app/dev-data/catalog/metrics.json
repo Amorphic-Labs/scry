@@ -1784,6 +1784,12 @@
           "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
           "is_required": false,
           "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "Where the tokens come from: `recorded`, a reply the harness wrote down with its usage; `worked_out`, the rise of a running total no written reply explains; `unexplained`, what such a total holds of no known model or day; or `unlisted`, what Claude Code's running total holds past the calls it lists, such as a compaction's. Only the first two count as calls.",
+          "is_required": false,
+          "name": "source"
         }
       ],
       "id": "scry.tokens",
@@ -2958,6 +2964,12 @@
           "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
           "is_required": false,
           "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "Where the tokens come from: `recorded`, a reply the harness wrote down with its usage; `worked_out`, the rise of a running total no written reply explains; `unexplained`, what such a total holds of no known model or day; or `unlisted`, what Claude Code's running total holds past the calls it lists, such as a compaction's. Only the first two count as calls.",
+          "is_required": false,
+          "name": "source"
         }
       ],
       "id": "usage.calls",
@@ -3087,6 +3099,12 @@
           "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
           "is_required": false,
           "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "Where the tokens come from: `recorded`, a reply the harness wrote down with its usage; `worked_out`, the rise of a running total no written reply explains; `unexplained`, what such a total holds of no known model or day; or `unlisted`, what Claude Code's running total holds past the calls it lists, such as a compaction's. Only the first two count as calls.",
+          "is_required": false,
+          "name": "source"
         }
       ],
       "id": "usage.cost_estimated",
@@ -3128,7 +3146,7 @@
       ]
     },
     {
-      "description": "Calls with an estimate for every line (`priced`) or a missing estimate (`unpriced`), and aborted requests with no reported cost.",
+      "description": "Calls with an estimate for every line (`priced`) or a missing estimate (`unpriced`), and aborted requests with no reported cost. `usage.unpriced_tokens` gives the tokens no cost includes, those of no listed call among them.",
       "dimensions": [
         {
           "class": "meta",

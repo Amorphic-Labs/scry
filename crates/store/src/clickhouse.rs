@@ -2309,6 +2309,22 @@ impl ClickHouse {
         Ok(related.into_iter().collect())
     }
 
+    /// Roots whose running totals include calls from any of these subagent sessions.
+    pub async fn read_subagent_roots(
+        &self,
+        tenant: TenantId,
+        sessions: &BTreeSet<SessionId>,
+    ) -> Result<BTreeSet<SessionId>, ClickHouseError> {
+        let sql = format!(
+            "SELECT DISTINCT lower(hex(assumeNotNull(root_session_id))) AS root FROM core_session \
+             WHERE tenant_id = {{tenant:UUID}} AND event_id IN {IDS} \
+             AND relation = 'subagent' AND root_session_id IS NOT NULL ORDER BY root"
+        );
+        let ids: Vec<String> = sessions.iter().map(ToString::to_string).collect();
+        self.read_chunked_call_sessions(&sql, tenant, &ids, "core_session", |query| query)
+            .await
+    }
+
     /// Inserts the pass's batch, its header row and one row per link, in one insert carrying the
     /// batch's token, as one block of its own, so the header and its links share one
     /// `_block_number`. On an error the pass is dropped and its entry stays queued, so the next
