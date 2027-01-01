@@ -7,6 +7,7 @@
 # finds a new one's licence missing or not accepted without a build of the crates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export LC_ALL=C # sorts alike on every machine
 
 app=web/apps/app
 rule="$(printf '=%.0s' {1..80})"

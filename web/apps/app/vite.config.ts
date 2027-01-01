@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -66,7 +67,20 @@ export default defineConfig({
   // (deploy/third-party-licenses.sh), and the app serves the file beside its own.
   build: { license: { fileName: "licenses.json" } },
   plugins: lazyPlugins(() => [
-    tanstackStart({ spa: { enabled: true } }),
+    tanstackStart({
+      spa: {
+        enabled: true,
+        prerender: {
+          // The router notes in the shell when its data was loaded, as `u:<milliseconds>`. Without
+          // the time, two builds of one commit give the same file.
+          onSuccess: ({ html }) =>
+            writeFile(
+              new URL("dist/client/_shell.html", import.meta.url),
+              html.replaceAll(/\bu:\d{13}\b/gu, "u:0"),
+            ),
+        },
+      },
+    }),
     viteReact(),
     babel({ presets: [reactCompilerPreset()] }),
     tailwindcss(),

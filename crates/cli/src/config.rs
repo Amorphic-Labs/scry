@@ -224,6 +224,47 @@ mod tests {
         insta::assert_debug_snapshot!(config);
     }
 
+    /// A key a person has set keeps working until the next minor version: `just promised` compares
+    /// the file with the last release's.
+    #[test]
+    fn the_promised_keys_are_the_ones_config_toml_takes() {
+        // Given a key that doesn't exist, serde's error names every one that does.
+        let keys = |section: &str| -> Vec<String> {
+            let error = toml::from_str::<Config>(&format!("{section}\nno_such_key = 1\n"))
+                .expect_err("no such key")
+                .to_string();
+            let (_, expected) = error
+                .split_once("expected ")
+                .expect("serde names the keys it expected");
+            expected
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut found: Vec<String> = keys("")
+            .iter()
+            .flat_map(|section| {
+                keys(&format!("[{section}]"))
+                    .into_iter()
+                    .map(move |key| format!("{section}.{key}\n"))
+            })
+            .collect();
+        found.sort_unstable();
+        let found = found.concat();
+
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/promised/config-keys.txt");
+        if std::env::var_os("SCRY_WRITE_PROMISED").is_some() {
+            std::fs::write(path, &found).expect("the promised keys are writable");
+        }
+        assert_eq!(
+            std::fs::read_to_string(path).expect("the promised keys are readable"),
+            found,
+            "crates/cli/promised/config-keys.txt is stale: run `just write-promised`"
+        );
+    }
+
     #[test]
     fn the_consumers_settle_waits_override_their_defaults() {
         let server = toml::from_str::<Config>(
