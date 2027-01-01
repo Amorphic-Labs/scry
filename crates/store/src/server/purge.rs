@@ -388,7 +388,7 @@ pub struct RecordReader {
 /// The replay step in which a [`RecordReader`] re-derives its record.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReaderStep {
-    /// The step of the session `harness`'s ids place the record in.
+    /// The session the record names or the one holding a copy.
     Session {
         /// The harness whose normalizers read the record.
         harness: HarnessKind,
@@ -1792,7 +1792,7 @@ impl Postgres {
             .collect::<Result<_, _>>()?;
         let rows: Vec<ReaderRow> = sqlx::query_as(
             "SELECT raw_table, block, block_offset, owner, session_id FROM purge_readers \
-             WHERE replay_id = $1 ORDER BY raw_table, block, block_offset, owner",
+             WHERE replay_id = $1 ORDER BY raw_table, block, block_offset, owner, session_id",
         )
         .bind(replay.0)
         .fetch_all(&self.pool)

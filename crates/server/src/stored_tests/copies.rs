@@ -3,7 +3,7 @@ use super::*;
 use scry_count::{CallKey, CallLine, CallList, Held, LineOrigin, ModelCallLine, PriceBook, Tokens};
 use scry_schema::{CallCopyKind, CallCopyRow, CallOrigin, LlmCallId};
 
-fn reply(session: &str, requester: Option<&str>) -> String {
+pub(super) fn reply(session: &str, requester: Option<&str>) -> String {
     serde_json::json!({
         "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": session,
         "uuid": "answer", "requestId": "request", "requestSessionId": requester,

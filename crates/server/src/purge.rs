@@ -665,7 +665,7 @@ fn untagged(attributes: &BTreeMap<String, String>) -> impl Iterator<Item = (&Str
 }
 
 /// Who replays `raw` once it is masked: each of `harnesses` and `connectors` whose normalizers
-/// read its stream, a harness in the session its ids place it in, a connector in none.
+/// read its stream, including a fork that holds a copy under another session's request.
 fn readers(
     harnesses: &[Arc<dyn Harness>],
     connectors: &[Box<dyn Connector>],
@@ -680,18 +680,24 @@ fn readers(
     let harness_readers = harnesses
         .iter()
         .filter(|harness| is_read_by(&harness.normalizers()))
-        .map(|harness| {
+        .flat_map(|harness| {
             let kind = &harness.def().kind;
-            let step = match record_session(&**harness, raw) {
-                Some(session) => ReaderStep::Session {
-                    harness: kind.clone(),
-                    session,
-                },
-                None => ReaderStep::Blocks {
-                    owner: ExtId::from(kind),
-                },
-            };
-            RecordReader { raw: raw_ref, step }
+            let requester = record_session(&**harness, raw);
+            let holder = harness.call_holder(raw).filter(|&s| Some(s) != requester);
+            std::iter::once(requester)
+                .chain(holder.map(Some))
+                .map(move |session| {
+                    let step = match session {
+                        Some(session) => ReaderStep::Session {
+                            harness: kind.clone(),
+                            session,
+                        },
+                        None => ReaderStep::Blocks {
+                            owner: ExtId::from(kind),
+                        },
+                    };
+                    RecordReader { raw: raw_ref, step }
+                })
         });
     let connector_readers = connectors
         .iter()
@@ -965,6 +971,32 @@ mod tests {
             record_copies(&harnesses(), &[], &span, "tok-another-value-000000"),
             None
         );
+    }
+
+    #[test]
+    fn a_secret_in_a_shared_reply_replays_the_requester_and_the_holder() {
+        let body = serde_json::json!({
+            "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": "fork",
+            "requestSessionId": "original", "requestId": "request",
+            "message": {"model": SECRET, "id": "reply", "usage": {"output_tokens": 1}}
+        });
+        let record = log_on("claude-code.transcript", &body.to_string(), &[]);
+        let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+        let ScannedRow::Readable(raw) = &record.row else {
+            panic!("readable log")
+        };
+        let expected = [record_session(&*harness, raw), harness.call_holder(raw)];
+        assert_ne!(expected[0], expected[1]);
+        let found = record_copies(&[harness], &[], &record, SECRET).expect("a match");
+        let sessions: Vec<_> = found
+            .readers
+            .iter()
+            .map(|reader| match reader.step {
+                ReaderStep::Session { session, .. } => Some(session),
+                ReaderStep::Blocks { .. } => None,
+            })
+            .collect();
+        assert_eq!(sessions, expected);
     }
 
     #[test]
