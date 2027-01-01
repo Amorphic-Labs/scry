@@ -762,6 +762,181 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_tagged_by_its_prefix_alone() {
+        let hex = token("0123456789abcdef", 64);
+        let alnum = token(ALNUM, 48);
+        for key in [
+            format!("sk-or-v1-{hex}"),
+            format!("sk-{}", &hex[..32]),
+            format!("gsk_{alnum}"),
+            format!("xai-{alnum}"),
+            format!("tskey-auth-{}-{}", &alnum[..12], &alnum[12..]),
+            format!("dckr_pat_{}", &alnum[..27]),
+            format!("cfut_{alnum}"),
+        ] {
+            for (before, after) in [
+                ("it printed ", " once"),
+                (r#"{\"k\":\""#, r#"\"}"#),
+                (r"a\n", r"\nb"),
+            ] {
+                assert_eq!(
+                    found(&format!("{before}{key}{after}")),
+                    one("generic-prefixed-key", &key),
+                    "{before}{key}{after}"
+                );
+            }
+        }
+        for name in [
+            "re_export_source_files_by_name",
+            "sk-learn-compatible-estimators",
+            "fw_update_handler_for_tests_2",
+        ] {
+            assert_eq!(found(name), [], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_credential_is_tagged_by_its_place() {
+        for (before, secret, after) in [
+            ("Authorization: Bearer ", "s3cr3t-session", "\n"),
+            (
+                r#"{\"authorization\":\"Bearer "#,
+                "s3cr3t-session",
+                r#"\"}"#,
+            ),
+            ("authorization: basic ", "YWRhOmh1bnRlcjI=", "\n"),
+            ("Authorization: Token ", "s3cr3t-session", "\n"),
+            (r#""x-api-key": ""#, "s3cr3t-session1", r#"""#),
+        ] {
+            assert_eq!(
+                found(&format!("{before}{secret}{after}")),
+                one("generic-credential-position", secret),
+                "{before}{secret}{after}"
+            );
+        }
+        for (before, secret, after) in [
+            ("mysql -u root -p", "hunter2", " app"),
+            ("mysql -u root -p", "letmein", " app"),
+            ("mysql -u root -p'", "hunter2", "' app"),
+            (r#"mysql -u root -p""#, "hunter 2", r#"" app"#),
+            ("mysqldump --all-databases -p", "hunter2", "\n"),
+            ("sshpass -p ", "letmein", " ssh ada@db.example"),
+            (r#"{\"command\":\"mysql -p"#, "hunter2", r#"\"}"#),
+        ] {
+            assert_eq!(
+                found(&format!("{before}{secret}{after}")),
+                one("generic-password-flag", secret),
+                "{before}{secret}{after}"
+            );
+        }
+        for text in [
+            "send the Bearer token with it",
+            "Basic authentication is off",
+            "Authorization: Bearer $TOKEN",
+            "Authorization: Bearer <token>",
+            "mysql -u root -p app",
+            r#"mysql -u root -p"$PASSWORD" app"#,
+            "mysql -u root -p$PASSWORD app",
+            "x-api-key: string",
+            "Authorization: token is missing",
+            "mkdir -p hunter2",
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_short_value_is_tagged_by_its_keys_name() {
+        for (before, secret, after) in [
+            ("password=", "hunter2", "\n"),
+            ("DB_PASSWORD: ", "Tr0ub4dor!3", "\n"),
+            (r#"{"password": ""#, "p@ss/w0rd", r#""}"#),
+            (r#"{\"client_secret\":\""#, "hunter2!", r#"\"}"#),
+            ("export PGPASSWORD='", "hunter2", "' && psql"),
+            ("docker login --password ", "hunter2", " registry.example"),
+            ("GET /callback?access_token=", "abc123", "&state=1"),
+        ] {
+            assert_eq!(
+                found(&format!("{before}{secret}{after}")),
+                one("generic-password", secret),
+                "{before}{secret}{after}"
+            );
+        }
+        for text in [
+            "password: String,",
+            "token = session.nextToken;",
+            "let secret = read_secret(path)?;",
+            "secret: process.env.CLIENT_SECRET,",
+            "password=$DB_PASSWORD",
+            "password=${DB_PASSWORD}",
+            "--password-stdin",
+            "max_tokens: 4096",
+            "token_count: 123456789",
+            "a token bucket2 refills",
+            r#""password": "changeMe""#,
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_password_given_whole_is_tagged_however_plain() {
+        for (before, secret, after) in [
+            (r#"{"password": ""#, "correcthorsebattery", r#""}"#),
+            (r#"{\"password\":\""#, "letmein", r#"\"}"#),
+            ("password = '", "swordfish", "'"),
+            ("DB_PASSWORD=", "supersecret", "\n"),
+            ("PGPASSWORD=", "letmein", " psql"),
+            (r"ran\nMYSQL_PASSWORD=", "letmein", r"\nb"),
+            ("password=", "12345678", "\n"),
+            ("spring.datasource.password=", "letmein", "\n"),
+            ("GET /login?password=", "swordfish", "&next=/"),
+            (r#"password=""#, "hunter2[1]xyz9", r#"""#),
+            (r#"password=""#, "my pass w0rd99", r#"""#),
+        ] {
+            assert_eq!(
+                found(&format!("{before}{secret}{after}")),
+                one("generic-password-literal", secret),
+                "{before}{secret}{after}"
+            );
+        }
+        for (before, secret) in [("password=", "abc12"), ("pwd=", "a1b2c")] {
+            assert_eq!(
+                found(&format!("{before}{secret}\n")),
+                one("generic-password", secret),
+                "{before}{secret}"
+            );
+        }
+        // The generic rule ends at the `&`, and the two mask as one.
+        assert!(found("password='hunter2&more9'").contains(&(
+            "generic-password-literal".to_owned(),
+            "hunter2&more9".to_owned()
+        )));
+        for text in [
+            r#""password": "string""#,
+            r#""password": "Password""#,
+            &format!("password: \"{}\",", "Type it again"),
+            r#""password": "auth.login.password""#,
+            r#""password": "current-password""#,
+            r#"password = "{{ vault_password }}""#,
+            r#"password: "${DB_PASSWORD}""#,
+            "DB_PASSWORD=$(pass show db)",
+            "DB_PASSWORD=$PASSWORD",
+            "DB_PASSWORD=<password>",
+            "connect(password=password)",
+            "password=user.password",
+            "connect(user=user, password=creds, port=5432)",
+            "grant_type=password&scope=all",
+            "fn set(password: u128)",
+            "token: 4096",
+            r#""output_cost_per_token": 2.5e-06,"#,
+            "pwd: ~/notes2",
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
     fn a_host_secret_is_found_in_any_shape_over_a_generic_match() {
         let password = token(ALNUM, 32);
         let collector = token("0123456789abcdef", 64);
