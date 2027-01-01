@@ -1715,6 +1715,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         expiry: None,
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
+        activity: crate::api::sessions::activity::Reads::default(),
     })
 }
 

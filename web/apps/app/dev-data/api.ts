@@ -26,6 +26,7 @@ import type {
   WorkGroup,
   WorkPullRequest,
 } from "@scry/api/model";
+import { activity } from "./activity.ts";
 import pipelineCatalog from "./catalog/pipeline.json" with { type: "json" };
 import priceCatalog from "./catalog/prices.json" with { type: "json" };
 import schemaCatalog from "./catalog/schema.json" with { type: "json" };
@@ -220,6 +221,16 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   ["GET", /^\/api\/v0\/schema$/, () => ({ body: SQL_SCHEMA })],
   ["POST", /^\/api\/v0\/query$/, queryResult],
   ["POST", /^\/api\/v0\/monitors\/backtest$/, backtestResult],
+  [
+    "GET",
+    /^\/api\/v0\/activity\/(buckets|sessions|repositories)$/,
+    ({ world, url }) => {
+      const body = activity(world, url);
+      return body === null
+        ? { status: 400, body: problem(400, "Invalid request", "/problems/invalid-request", null) }
+        : { body };
+    },
+  ],
   ["GET", /^\/api\/v0\/sessions$/, sessionPage],
   ["GET", new RegExp(`^/api/v0/sessions/${ID}$`), sessionDetail],
   [

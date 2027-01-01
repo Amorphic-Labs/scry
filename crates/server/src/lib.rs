@@ -139,6 +139,9 @@ use crate::sign_in::SignInScheme;
         api::quota::route_hint,
         api::quota::extra_usage,
         api::sessions::list_sessions,
+        api::sessions::activity::buckets,
+        api::sessions::activity::sessions,
+        api::sessions::activity::repositories,
         api::sessions::get_session,
         api::sessions::timeline,
         api::sessions::turn_cost::turn_costs,
@@ -752,6 +755,7 @@ pub async fn run(
         expiry: config.delete_sessions_after_days,
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
+        activity: crate::api::sessions::activity::Reads::default(),
     });
     reprice::spawn(&app, &live, &tracker, &cancel);
     expiry::spawn(&app, &config, local, &tracker, &cancel);
@@ -1187,6 +1191,8 @@ pub(crate) struct App {
     /// The gate a monitor backtest holds while it replays: one backtest at a time, so backtests
     /// hold at most one of the readers' shared turns.
     pub(crate) backtests: Semaphore,
+    /// Activity summaries currently being computed for dashboard readers.
+    activity: api::sessions::activity::Reads,
 }
 
 impl App {

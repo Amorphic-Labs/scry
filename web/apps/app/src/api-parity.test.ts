@@ -41,6 +41,9 @@ const WITHOUT_A_PAGE: ReadonlyArray<{ readonly why: string; readonly reads: read
   {
     why: "no page shows them yet",
     reads: [
+      "GET /api/v0/activity/buckets",
+      "GET /api/v0/activity/repositories",
+      "GET /api/v0/activity/sessions",
       "GET /api/v0/health",
       "GET /api/v0/model-aliases",
       "GET /api/v0/people/{person_id}",
