@@ -12,6 +12,7 @@ fn working() -> StateTable {
         sessions: BTreeMap::from([(
             session,
             scry_agent::LiveSession {
+                wait_detail: None,
                 harness: HarnessKind::Codex,
                 native_id: "one".parse().unwrap(),
                 root: session,

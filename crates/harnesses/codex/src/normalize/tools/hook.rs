@@ -162,6 +162,7 @@ pub(crate) fn hook_fact(
         ids.tool_call.or_else(|| payload.asking_call()),
         digest,
         0,
+        payload.tool_name.as_deref(),
     );
     Some((session, fact))
 }

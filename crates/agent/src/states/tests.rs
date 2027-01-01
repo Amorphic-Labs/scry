@@ -52,13 +52,127 @@ fn reading(name: &str, at: Time) -> LiveReading {
 }
 
 #[test]
+fn a_process_reporting_a_question_later_than_its_file_keeps_the_question() {
+    let states = SessionStates::default();
+    let at = Time::UNIX_EPOCH;
+    file(&states, "one", None, at, |fold| {
+        fold.ask(at, native("q"), FileAsk::Question, Some("Which file?"));
+    });
+    let later = at + TimeDelta::milliseconds(100);
+    let mut status = reading("one", later);
+    status.status = LiveStatus::AskedQuestion;
+    states.readings(&HarnessKind::Codex, Some(&[status]), later);
+    states.publish(&POLICY, later);
+    let table = states.subscribe();
+    assert_eq!(
+        table.borrow().sessions[&key("one")].wait_detail.as_deref(),
+        Some("Which file?")
+    );
+}
+
+#[test]
+fn identical_questions_opened_together_have_distinct_ids() {
+    let states = SessionStates::default();
+    let at = Time::UNIX_EPOCH;
+    let publish = |answered| {
+        file(&states, "one", None, at, |fold| {
+            for name in ["a", "b"] {
+                fold.ask(at, native(name), FileAsk::Question, Some("Which file?"));
+            }
+            if answered {
+                fold.answer(at, &native("a"), scry_pipeline::Answer::Given);
+            }
+        });
+        states.publish(&POLICY, at);
+        states.subscribe().borrow().sessions[&key("one")]
+            .wait_id
+            .unwrap()
+    };
+    assert_ne!(publish(false), publish(true));
+}
+
+#[test]
+fn two_approvals_at_the_same_instant_show_the_tool_still_waiting() {
+    let states = SessionStates::default();
+    let at = Time::UNIX_EPOCH;
+    let now = at + TimeDelta::seconds(1);
+    file(&states, "one", None, at, |fold| {
+        fold.answer(at, &native("done"), scry_pipeline::Answer::Given);
+    });
+    let mut inner = states.inner.lock().unwrap();
+    let hooks = &mut inner.sessions.get_mut(&key("one")).unwrap().hooks;
+    for (byte, call, tool) in [(1, "done", "Read"), (2, "open", "invented-passphrase")] {
+        hooks.join(HookFact::Ask(
+            EventId::from_bytes([byte; 16]),
+            at,
+            Some(native(call)),
+            None,
+            Some(tool.into()),
+        ));
+    }
+    drop(inner);
+    states.publish(&Policy::local_on_host(&["invented-passphrase"], &[]), now);
+    let table = states.subscribe();
+    assert_eq!(
+        table.borrow().sessions[&key("one")].wait_detail.as_deref(),
+        Some("[redacted]")
+    );
+}
+
+#[test]
+fn a_question_is_masked_before_publication_and_clears_after_a_timeout_is_seen() {
+    let states = SessionStates::default();
+    let at = Time::UNIX_EPOCH;
+    let policy = Policy::local_on_host(&["invented-passphrase"], &[]);
+    file(&states, "one", None, at, |fold| {
+        fold.ask(
+            at,
+            native("q"),
+            FileAsk::Question,
+            Some("Use invented-passphrase?"),
+        );
+        fold.answer(at, &native("q"), scry_pipeline::Answer::TimedOut);
+    });
+    states.publish(&policy, at);
+    let table = states.subscribe();
+    assert_eq!(
+        table.borrow().sessions[&key("one")].wait_detail.as_deref(),
+        Some("[redacted]")
+    );
+    states.looked(key("one"), at);
+    states.publish(&policy, at);
+    assert!(table.borrow().sessions[&key("one")].wait_detail.is_none());
+}
+
+#[test]
+fn an_acknowledgement_restored_before_its_file_clears_the_old_timeout() {
+    let states = SessionStates::awaiting_seed();
+    let at = Time::UNIX_EPOCH;
+    states.looked(key("one"), at);
+    states.seed([]);
+    for since in [at, at + TimeDelta::seconds(1)] {
+        file(&states, "one", None, since, |fold| {
+            fold.ask(since, native("q"), FileAsk::Question, Some("Which branch?"));
+            fold.answer(since, &native("q"), scry_pipeline::Answer::TimedOut);
+        });
+        states.publish(&POLICY, since);
+        assert_eq!(
+            states.subscribe().borrow().sessions[&key("one")]
+                .state
+                .needs_person(),
+            since > at
+        );
+    }
+}
+
+#[test]
 fn a_live_root_keeps_its_waiting_descendant_past_a_day() {
     let states = SessionStates::default();
     let at = Time::UNIX_EPOCH;
     let now = at + TimeDelta::days(2);
     file(&states, "root", None, at, |_| {});
     file(&states, "child", Some("root"), at, |f| {
-        f.ask(at, native("q"), FileAsk::Question);
+        f.ask(at, native("q"), FileAsk::Question, None);
     });
     states.readings(&HarnessKind::Codex, Some(&[reading("root", now)]), now);
     states.publish(&POLICY, now);
@@ -200,7 +314,7 @@ fn a_descendants_wait_takes_priority_over_running_codex_children() {
         SessionState::OwnWork { more: 1, .. }
     ));
     file(&states, "leaf", Some("child"), at, |f| {
-        f.ask(at, native("q"), FileAsk::Question);
+        f.ask(at, native("q"), FileAsk::Question, None);
     });
     states.publish(&POLICY, now);
     assert_eq!(

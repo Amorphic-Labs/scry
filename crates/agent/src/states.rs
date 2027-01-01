@@ -44,6 +44,10 @@ pub struct LiveSession {
     pub root: SessionId,
     /// The state including any wait in a descendant.
     pub state: SessionState,
+    /// The hook or call behind a wait, if known. Concurrent calls can share a start time.
+    pub wait_id: Option<EventId>,
+    /// Masked tool name or question for readers with content permission.
+    pub wait_detail: Option<Box<str>>,
 }
 
 /// Shared by the agent's receivers and the server in the same process.
@@ -62,6 +66,8 @@ struct Inner {
     sessions: BTreeMap<SessionId, Evidence>,
     // File progress may already have closed an unlinked wait in the store.
     seeds: BTreeMap<SessionId, BTreeMap<EventId, Time>>,
+    // A restored acknowledgement can arrive before the first file scan.
+    looks: BTreeMap<SessionId, Time>,
 }
 
 #[derive(Debug)]
@@ -121,7 +127,7 @@ impl SessionStates {
             if let Some(known) = inner.sessions.get_mut(&session)
                 && known.file.is_some()
             {
-                known.hooks.join(HookFact::Ask(wait, at, None, None));
+                known.hooks.join(HookFact::Ask(wait, at, None, None, None));
             } else {
                 let start = inner
                     .seeds
@@ -143,6 +149,10 @@ impl SessionStates {
             known.looked_at = known.looked_at.max(Some(at));
             drop(inner);
             self.changed.notify_one();
+        } else if inner.awaiting_seed {
+            let last = inner.looks.entry(session).or_insert(at);
+            *last = (*last).max(at);
+            drop(inner);
         }
     }
 
@@ -175,7 +185,9 @@ impl SessionStates {
         let seeds = inner.seeds.remove(&id(harness, native));
         let session = inner.entry(harness, native, modified.into());
         for (wait, at) in seeds.into_iter().flatten() {
-            session.hooks.join(HookFact::Ask(wait, at, None, None));
+            session
+                .hooks
+                .join(HookFact::Ask(wait, at, None, None, None));
         }
         session.file = Some(Transcript {
             fingerprint,
@@ -370,6 +382,11 @@ impl SessionStates {
         let mut sessions = inner.table(now);
         drop(inner);
         for session in sessions.values_mut() {
+            if let Some(detail) = &session.wait_detail
+                && !policy.scan(detail.as_bytes()).is_empty()
+            {
+                session.wait_detail = Some("[redacted]".into());
+            }
             if let SessionState::OwnWork { work, .. } = &mut session.state
                 && let Some(name) = &work.name
                 && !policy.scan(name.as_bytes()).is_empty()
@@ -406,12 +423,13 @@ impl Inner {
             reading: None,
             presence: Presence::Unseen,
             last_seen: now,
-            looked_at: None,
+            looked_at: self.looks.remove(&key),
         })
     }
 
     fn expire(&mut self, now: Time) {
         let recent = |at: Time| now - at < TimeDelta::hours(24) && at - now < TimeDelta::hours(24);
+        self.looks.retain(|_, at| recent(*at));
         self.seeds.retain(|_, waits| {
             waits.retain(|_, at| recent(*at));
             !waits.is_empty()
@@ -459,6 +477,7 @@ impl Inner {
             let root = self.root(key, &mut roots);
             let parent = self.sessions.get(&root).filter(|_| key != root);
             let state = session.state(parent, now);
+            let (wait_id, wait_detail) = session.wait(&state, now);
             if root != key {
                 descendants.push((root, key, state.clone()));
             }
@@ -468,6 +487,8 @@ impl Inner {
                     harness: session.harness.clone(),
                     native_id: session.native_id.clone(),
                     root,
+                    wait_id,
+                    wait_detail: wait_detail.map(Into::into),
                     state,
                 },
             );
@@ -507,6 +528,32 @@ impl Inner {
 }
 
 impl Evidence {
+    fn wait(&self, state: &SessionState, now: Time) -> (Option<EventId>, Option<&str>) {
+        let file = self.file.as_ref().map(|file| file.fold.as_ref());
+        if matches!(state, SessionState::NeedsApproval { .. })
+            && let Some((id, tool)) = self.hooks.approval(file, self.reading.as_ref(), now)
+        {
+            return (Some(id), tool);
+        }
+        let Some(file) = file else {
+            return (None, None);
+        };
+        let call = match state {
+            SessionState::AskedQuestion { .. } | SessionState::NeedsApproval { .. } => {
+                file.waiting_call()
+            }
+            _ => None,
+        };
+        let id = call.map(|call| {
+            EventId::derive_in(
+                scry_schema::CoreTable::Wait,
+                Owner::Harness(&self.harness),
+                &[&self.native_id, call],
+            )
+        });
+        (id, file.question(state))
+    }
+
     fn state(&self, root: Option<&Self>, now: Time) -> SessionState {
         let mut modified = self.file.as_ref().map(|file| file.modified);
         let live = if let Some(reading) = &self.reading {
@@ -547,6 +594,8 @@ impl LiveSession {
             {
                 return;
             }
+            self.wait_id = None;
+            self.wait_detail = None;
             self.state = if matches!(state, NeedsApproval { .. }) {
                 NeedsApproval {
                     since: *since,
