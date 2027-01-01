@@ -15,6 +15,9 @@ import type {
 } from 'msw';
 
 import type {
+  ActivityBuckets,
+  ActivityRepositories,
+  ActivitySessions,
   CallRequestPage,
   MessagePage,
   RevealedSecrets,
@@ -27,19 +30,58 @@ import type {
 } from '../../model';
 
 import {
+  getBucketsResponseMock,
   getCallRequestResponseMock,
   getGetSessionResponseMock,
   getListSessionsResponseMock,
   getMessagesResponseMock,
+  getRepositoriesResponseMock,
   getRevealSecretsResponseMock,
   getSearchResponseMock,
+  getSessionsResponseMock,
   getTimelineResponseMock,
   getToolContentResponseMock,
   getTurnCostsResponseMock
 } from './sessions.faker.ts';
 
-export { getSearchResponseMock, getListSessionsResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock } from './sessions.faker.ts';
+export { getBucketsResponseMock, getRepositoriesResponseMock, getSessionsResponseMock, getSearchResponseMock, getListSessionsResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock } from './sessions.faker.ts';
 
+
+export const getBucketsMockHandler = (overrideResponse?: ActivityBuckets | ((info: Parameters<HttpResponseResolver>[0]) => Promise<ActivityBuckets> | ActivityBuckets), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/activity/buckets', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getBucketsResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
+export const getRepositoriesMockHandler = (overrideResponse?: ActivityRepositories | ((info: Parameters<HttpResponseResolver>[0]) => Promise<ActivityRepositories> | ActivityRepositories), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/activity/repositories', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getRepositoriesResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
+export const getSessionsMockHandler = (overrideResponse?: ActivitySessions | ((info: Parameters<HttpResponseResolver>[0]) => Promise<ActivitySessions> | ActivitySessions), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/activity/sessions', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getSessionsResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
 
 export const getSearchMockHandler = (overrideResponse?: SearchPage | ((info: Parameters<HttpResponseResolver>[0]) => Promise<SearchPage> | SearchPage), options?: RequestHandlerOptions) => {
   return http.get('*/api/v0/search', async (info: Parameters<HttpResponseResolver>[0]) => {
@@ -149,6 +191,9 @@ export const getTurnCostsMockHandler = (overrideResponse?: SessionTurnCosts | ((
   }, options)
 }
 export const getSessionsMock = () => [
+  getBucketsMockHandler(),
+  getRepositoriesMockHandler(),
+  getSessionsMockHandler(),
   getSearchMockHandler(),
   getListSessionsMockHandler(),
   getGetSessionMockHandler(),

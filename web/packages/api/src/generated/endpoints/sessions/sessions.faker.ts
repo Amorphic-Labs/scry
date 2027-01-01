@@ -10,6 +10,7 @@ import {
 } from '@faker-js/faker';
 
 import {
+  ActivityState,
   ArtifactRole,
   CompactionTrigger,
   MessageRole,
@@ -30,6 +31,9 @@ import {
   WaitKind
 } from '../../model';
 import type {
+  ActivityBuckets,
+  ActivityRepositories,
+  ActivitySessions,
   Billing,
   CallContent,
   CallRequestPage,
@@ -55,6 +59,12 @@ import type {
   ToolContent
 } from '../../model';
 
+
+export const getBucketsResponseMock = (overrideResponse: Partial<Extract<ActivityBuckets, object>> = {}): ActivityBuckets => ({coverage: {omitted: faker.helpers.arrayElement([faker.number.int({min: 0}), null]), sessions: faker.number.int({min: 0}), untimed: faker.number.int({min: 0}), without_hooks: faker.number.int({min: 0}), without_telemetry: faker.number.int({min: 0})}, items: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({average: {failed: faker.number.float({fractionDigits: 2}), idle: faker.number.float({fractionDigits: 2}), model: faker.number.float({fractionDigits: 2}), subagents: faker.number.float({fractionDigits: 2}), tool: faker.number.float({fractionDigits: 2}), waiting: faker.number.float({fractionDigits: 2})}, end_ms: faker.number.int(), start_ms: faker.number.int()})), ...overrideResponse})
+
+export const getRepositoriesResponseMock = (overrideResponse: Partial<Extract<ActivityRepositories, object>> = {}): ActivityRepositories => ({coverage: {omitted: faker.helpers.arrayElement([faker.number.int({min: 0}), null]), sessions: faker.number.int({min: 0}), untimed: faker.number.int({min: 0}), without_hooks: faker.number.int({min: 0}), without_telemetry: faker.number.int({min: 0})}, items: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({agent_hours: {failed: faker.number.float({fractionDigits: 2}), idle: faker.number.float({fractionDigits: 2}), model: faker.number.float({fractionDigits: 2}), subagents: faker.number.float({fractionDigits: 2}), tool: faker.number.float({fractionDigits: 2}), waiting: faker.number.float({fractionDigits: 2})}, project: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null])})), ...overrideResponse})
+
+export const getSessionsResponseMock = (overrideResponse: Partial<Extract<ActivitySessions, object>> = {}): ActivitySessions => ({coverage: {omitted: faker.helpers.arrayElement([faker.number.int({min: 0}), null]), sessions: faker.number.int({min: 0}), untimed: faker.number.int({min: 0}), without_hooks: faker.number.int({min: 0}), without_telemetry: faker.number.int({min: 0})}, items: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({has_hooks: faker.datatype.boolean(), has_telemetry: faker.datatype.boolean(), has_untimed_steps: faker.datatype.boolean(), seconds: {failed: faker.number.float({fractionDigits: 2}), idle: faker.number.float({fractionDigits: 2}), model: faker.number.float({fractionDigits: 2}), subagents: faker.number.float({fractionDigits: 2}), tool: faker.number.float({fractionDigits: 2}), waiting: faker.number.float({fractionDigits: 2})}, segments: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({end_ms: faker.number.int(), start_ms: faker.number.int(), state: faker.helpers.arrayElement(Object.values(ActivityState))})), session_id: faker.string.alpha({length: {min: 10, max: 20}})})), next: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), ...overrideResponse})
 
 export const getSearchResponseMock = (overrideResponse: Partial<Extract<SearchPage, object>> = {}): SearchPage => ({items: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({is_injected: faker.helpers.arrayElement([faker.datatype.boolean(), null]), message_id: faker.string.alpha({length: {min: 10, max: 20}}), role: faker.helpers.arrayElement([faker.helpers.arrayElement(Object.values(MessageRole)),null,]), session_id: faker.string.alpha({length: {min: 10, max: 20}}), snippet: faker.string.alpha({length: {min: 10, max: 20}}), ts: faker.date.past().toISOString().slice(0, 19) + 'Z'})), next_page_token: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), ...overrideResponse})
 
