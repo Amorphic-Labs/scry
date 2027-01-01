@@ -1022,6 +1022,7 @@ pub async fn query_log(
             .expect("reads the running queries")
             > 0
         {
+            // test-wait: poll for outstanding queries before flushing the query log.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -1054,6 +1055,7 @@ pub async fn wait_for_blocked_advisory_lock(postgres: &Postgres) {
             .await
             .expect("reads the locks")
         {
+            // test-wait: poll advisory lock contention until the deadline.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -1074,6 +1076,7 @@ pub async fn wait_for_blocked_table_lock(postgres: &Postgres) {
         .await
         .expect("reads the locks")
         {
+            // test-wait: poll table lock contention until the deadline.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -1087,6 +1090,7 @@ pub async fn wait_for_blocked_table_lock(postgres: &Postgres) {
 pub async fn wait_for_no_waiting_lock_request(postgres: &Postgres) {
     let idle = async {
         while postgres.lock_session.waiting() > 0 {
+            // test-wait: poll lock requests until the deadline.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -3438,6 +3442,7 @@ mod tests {
         };
         assert_eq!(listed(SWEEP_AGE).await, (false, false), "made just now");
         // Both catalogs keep whole seconds.
+        // test-wait: both stores measure database age in whole real seconds.
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(
             listed(Duration::ZERO).await,

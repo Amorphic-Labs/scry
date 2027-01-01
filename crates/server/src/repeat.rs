@@ -428,8 +428,10 @@ mod tests {
                 reported.lock().expect("not poisoned").push(report);
             },
         ));
+        // test-wait: the caller pauses Tokio time to check the minute boundary.
         tokio::time::sleep(Duration::from_secs(59)).await;
         assert_eq!(passes.load(Ordering::Relaxed), 1);
+        // test-wait: cross that boundary on the caller's paused clock.
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(passes.load(Ordering::Relaxed), 2);
         looped.await.expect("the loop ends on cancel");

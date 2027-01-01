@@ -386,12 +386,8 @@ async fn copied_volumes_finish_deleting_in_the_background_after_the_wait() {
     // Hold the replay runner back until the startup wait expires.
     tokio::select! {
         result = &mut starting => panic!("started without waiting: {result:?}"),
-        () = async {
-            while r.pending_purges().await == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        } => {}
+        waiting = tokio::time::timeout(Duration::from_secs(30), deletions.waiting_for_purge.notified()) =>
+            waiting.expect("startup began waiting for the purge"),
     }
     tokio::time::pause();
     tokio::time::advance(Duration::from_mins(11)).await;
@@ -962,7 +958,6 @@ async fn a_start_waits_until_the_sessions_a_backup_brought_back_are_gone() {
     let running = async {
         loop {
             purging.pass(&r.stores).await.expect("passes");
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
     tokio::select! {

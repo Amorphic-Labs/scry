@@ -679,9 +679,8 @@ pub(crate) struct Runner {
     batch_sessions: NonZeroU32,
     /// How long it waits before looking again.
     poll: Duration,
-    /// How long the compaction after a replay and the link sweep wait before they look at their
-    /// mutation again.
-    pub(crate) compaction_poll: Duration,
+    #[cfg(test)]
+    pub(crate) mutation_polls: tokio::sync::watch::Sender<u64>,
     /// Set once this process has created the staging tables, which each try then empties.
     staging: OnceCell<()>,
     /// Set once this process has found each harness's session index whole, rebuilding what
@@ -722,7 +721,8 @@ impl Runner {
             disk_headroom_bytes: config.replay_disk_headroom_mib.saturating_mul(1 << 20),
             batch_sessions: config.replay_batch_sessions,
             poll: config.poll,
-            compaction_poll: COMPACTION_POLL,
+            #[cfg(test)]
+            mutation_polls: tokio::sync::watch::Sender::default(),
             staging: OnceCell::new(),
             indexed: OnceCell::new(),
             rebuilt: Mutex::default(),
@@ -1278,7 +1278,9 @@ impl Runner {
             if !is_pending {
                 return Ok(ControlFlow::Continue(()));
             }
-            tokio::time::sleep(self.compaction_poll).await;
+            #[cfg(test)]
+            self.mutation_polls.send_modify(|count| *count += 1);
+            tokio::time::sleep(COMPACTION_POLL).await;
         }
     }
 

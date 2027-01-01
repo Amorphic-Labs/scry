@@ -1689,6 +1689,12 @@ impl ClickHouse {
         .await
     }
 
+    #[cfg(feature = "test-util")]
+    /// Whether every shared reader slot is in use.
+    pub fn shared_readers_full(&self) -> bool {
+        self.reader_queries.available_permits() == 0
+    }
+
     /// [`Self::insert_new_core`] stopped after its first `chunk_count` chunks, as a pass that
     /// fails part way through a table leaves it.
     #[cfg(any(test, feature = "test-util"))]
@@ -4509,11 +4515,13 @@ mod tests {
             );
         }
         let query = CompiledQuery::<u64>::new("SELECT 1", Vec::new());
-        let waiting = {
-            let ch = Arc::clone(&ch);
-            tokio::spawn(async move { ch.fetch(&query).await })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut waiting = std::pin::pin!(ch.fetch(&query));
+        assert!(
+            waiting
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                .is_pending()
+        );
         assert_eq!(
             requests.try_iter().count(),
             0,
@@ -4522,10 +4530,7 @@ mod tests {
 
         // A turn dropped unended kills its query, then lets the waiting query run.
         turns.pop();
-        assert!(
-            waiting.await.expect("runs").is_err(),
-            "the server refuses it"
-        );
+        assert!(waiting.await.is_err(), "the server refuses it");
         // The kill runs as the store's own user, with no query id of its own, before the query,
         // and the refused query is killed in turn before its turn ends.
         let sent: Vec<String> = requests.try_iter().collect();

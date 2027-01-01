@@ -838,6 +838,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.expect("accepts");
             let mut request = [0_u8; 256];
             let _ = stream.read(&mut request).await.expect("reads");
+            // test-wait: simulate the listener latency measured by the probe.
             tokio::time::sleep(delay).await;
             stream.write_all(&reply).await.expect("writes");
         });

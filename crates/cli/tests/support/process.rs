@@ -20,6 +20,7 @@ pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {
         if done() {
             return;
         }
+        // test-wait: poll the child process within the bounded attempt count.
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("timed out: {what}");
