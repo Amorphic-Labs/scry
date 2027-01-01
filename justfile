@@ -195,6 +195,7 @@ crate-audits:
 web-check:
     vp run -r build
     grep -qF '<output>Loading…</output>' apps/app/dist/client/_shell.html || { echo "the SPA shell lacks RoutePending's <output>Loading…</output>: check getRouter's defaultPendingComponent and route-pending.tsx"; exit 1; }
+    ! grep -qE '[0-9]{13}' apps/app/dist/client/_shell.html || { echo "the SPA shell holds a time, so no two builds are alike: check the prerender step in apps/app/vite.config.ts"; exit 1; }
     git diff --quiet -- apps/app/src/routeTree.gen.ts || { echo "the route tree changed: stage or commit apps/app/src/routeTree.gen.ts"; exit 1; }
     vp check
     pnpm exec knip
@@ -414,7 +415,11 @@ worktree-prune: services-up sweep-leftover-databases
 # from as `SCRY_BUILD`, with `-dirty` when tracked files differed from it, read before the web
 # build can touch any. A tree git can't read fails the build, unless `SCRY_BUILD` is already set,
 # which names the build instead: the install rehearsal builds from a git archive and sets it to
-# the archived commit.
+# the archived commit. A build of the same commit gives the same bytes anywhere: the folders of this
+# checkout, of Cargo's downloads and, where it is installed, of the standard library's source are
+# written as /scry, /cargo and /rustc in the binary's messages, and the debug info and numbered symbols
+# of zig's C library, which hold its folder and change with the build's threads, are taken out with the
+# objcopy that comes with the Rust toolchain.
 # Build the release scry binary, static, into target/<architecture>-unknown-linux-musl/release.
 build-release:
     rustup target add {{release_target}}
@@ -423,7 +428,12 @@ build-release:
         dirty=; git diff --quiet HEAD || { status=$?; [ "$status" -eq 1 ] || exit "$status"; dirty=-dirty; }; \
         export SCRY_BUILD="$commit$dirty"; \
     fi; \
-    (cd web && vp install --frozen-lockfile && vp run -r build) && cargo zigbuild --release --locked -p scry-cli --target {{release_target}}
+    (cd web && vp install --frozen-lockfile && vp run -r build); \
+    cargo="${CARGO_HOME:-$HOME/.cargo}"; rust="$(rustc --print sysroot)"; \
+    std="$rust/lib/rustlib/src/rust=/rustc/$(rustc -vV | sed -n 's/^commit-hash: //p')"; \
+    export RUSTFLAGS="--remap-path-prefix=$PWD=/scry --remap-path-prefix=$cargo=/cargo --remap-path-prefix=$std" CFLAGS="-ffile-prefix-map=$PWD=/scry -ffile-prefix-map=$cargo=/cargo"; \
+    cargo zigbuild --release --locked -p scry-cli --target {{release_target}}; \
+    LD_LIBRARY_PATH="$rust/lib" "$rust"/lib/rustlib/*/bin/rust-objcopy --strip-debug --wildcard --strip-symbol='__anon_*' target/{{release_target}}/release/scry
 
 # The licence notices of what the binary holds, from the crates in Cargo.lock and the packages the
 # web build of `build-release` bundled. It fails when one has no licence text, or a licence that
@@ -434,10 +444,13 @@ third-party-licenses:
     deploy/third-party-licenses.sh > target/dist/THIRD_PARTY_LICENSES
 
 # The archive the Release workflow publishes for this machine's architecture, its files at the top
-# so a download unpacks the binary alone with `tar -xzf <archive> scry`.
+# so a download unpacks the binary alone with `tar -xzf <archive> scry`. Each file carries the
+# commit's time and the same rights whoever builds it, so the archive too has the same bytes anywhere.
 # Pack the release binary and its licences into target/dist.
 dist: build-release third-party-licenses
-    tar -czf target/dist/scry-{{release_target}}.tar.gz --owner=0 --group=0 LICENSE -C target/dist THIRD_PARTY_LICENSES -C ../{{release_target}}/release scry
+    time="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"; \
+    tar -c --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --mtime="@$time" LICENSE -C target/dist THIRD_PARTY_LICENSES -C ../{{release_target}}/release scry \
+        | gzip -n > target/dist/scry-{{release_target}}.tar.gz
 
 # Fetches origin/main, then downloads the build CI's build-binary workflow made for `commit`
 # (`origin/main` unless named; an earlier main commit is the version rollback), puts it in place
