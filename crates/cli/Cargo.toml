@@ -24,7 +24,6 @@ scry-harness-grok-build.workspace = true
 scry-harness-synthetic.workspace = true
 scry-pipeline.workspace = true
 scry-platform.workspace = true
-scry-query.workspace = true
 scry-sanitizer.workspace = true
 scry-schema.workspace = true
 scry-server.workspace = true

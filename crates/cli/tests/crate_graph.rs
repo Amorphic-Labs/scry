@@ -12,6 +12,7 @@ const STEM: &[&str] = &[
     "scry-schema",
     "scry-pipeline",
     "scry-sanitizer",
+    "scry-count",
     "scry-query",
     "scry-platform",
 ];

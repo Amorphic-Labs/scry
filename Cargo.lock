@@ -2190,7 +2190,6 @@ dependencies = [
  "scry-known-totals",
  "scry-pipeline",
  "scry-platform",
- "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "scry-server",
