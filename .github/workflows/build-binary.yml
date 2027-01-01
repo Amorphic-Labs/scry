@@ -29,26 +29,26 @@ jobs:
       # So a dependency without a licence text, or under a licence deny.toml doesn't accept, fails
       # here, on the commit that brings it, and not at the next release.
       - run: just third-party-licenses
-      # Blacksmith serves actions/cache from its own free store, so the hand-off costs no GitHub
-      # storage, and the build's code never holds the publish job's write token.
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The hand-off, so the build's code never holds the publish job's write token.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: scry
           path: target/x86_64-unknown-linux-musl/release/scry
-          # The run id keeps another job on main from reserving the key before this build saves it.
-          key: scry-binary-${{ github.sha }}-${{ github.run_id }}
+          retention-days: 1
+          if-no-files-found: error
 
+  # On GitHub's own runner, as every job that may write a release: whoever can, can put files behind
+  # the README's download links.
   publish:
     needs: build-binary
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: target/x86_64-unknown-linux-musl/release/scry
-          key: scry-binary-${{ github.sha }}-${{ github.run_id }}
-          fail-on-cache-miss: true
+          name: scry
       # The draft release must exist before the first run (`gh release create ci-builds --draft`),
       # so overlapping runs can't each create one. A release holds at most 1,000 assets, so the
       # newest 500 are kept. An overlapping run may delete the same old asset first, so a failed
@@ -58,7 +58,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cp target/x86_64-unknown-linux-musl/release/scry "scry-$GITHUB_SHA"
+          mv scry "scry-$GITHUB_SHA"
           gh release upload ci-builds "scry-$GITHUB_SHA" --clobber
           assets="$(gh release view ci-builds --json apiUrl --jq .apiUrl)/assets"
           gh api --paginate --slurp "$assets?per_page=100" | jq -r 'add | sort_by(.created_at) | reverse | .[500:][] | .url' |
