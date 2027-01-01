@@ -4555,7 +4555,7 @@
     "/api/v0/usage/figures": {
       "get": {
         "tags": ["usage-cost"],
-        "summary": "Answers the Usage page's five headline figures over `[from, to)`, and over\n`[compared_from, compared_to)` when given, in one read of their priced lines.",
+        "summary": "Answers the Usage page's headline figures over `[from, to)`, and over\n`[compared_from, compared_to)` when given, in one read of their priced lines.",
         "operationId": "usage_figures",
         "parameters": [
           {
@@ -12428,7 +12428,7 @@
             "items": {
               "$ref": "#/components/schemas/UsageFigure"
             },
-            "description": "One per figure, in the page's order: `usage.cost_estimated`, `scry.tokens`,\n`usage.calls`, `usage.sessions` and `usage.cache_read_share`."
+            "description": "One per figure, in the page's order: `usage.cost_estimated`, `scry.tokens`,\n`usage.calls`, `usage.sessions` and `usage.cache_read_share`; then `usage.unpriced_tokens`,\nthe tokens by model that the first leaves out, which has no series when it leaves out none."
           },
           "first_line_at": {
             "type": ["string", "null"],

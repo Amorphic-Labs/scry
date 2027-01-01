@@ -507,7 +507,7 @@ export const UsageFigures = zod.object({
 }).describe('Its total per series over the range, as the metric route answers without `bucket`.')
 }).describe('Its answers over the range.'),
   "metric": zod.string().describe('The id of the figure\'s metric.')
-}).describe('One headline figure\'s answers.')).describe('One per figure, in the page\'s order: `usage.cost_estimated`, `scry.tokens`,\n`usage.calls`, `usage.sessions` and `usage.cache_read_share`.'),
+}).describe('One headline figure\'s answers.')).describe('One per figure, in the page\'s order: `usage.cost_estimated`, `scry.tokens`,\n`usage.calls`, `usage.sessions` and `usage.cache_read_share`; then `usage.unpriced_tokens`,\nthe tokens by model that the first leaves out, which has no series when it leaves out none.'),
   "first_line_at": zod.iso.datetime({"offset":true}).nullable().describe('When the tenant\'s earliest stored call line happened, so a figure with nothing in the\ncompared range can say whether scry held anything then; null when neither range holds a\ncall.')
 }).describe('The Usage page\'s headline figures, each answered as `GET /api/v0/metrics/{metric_id}`\nanswers its metric with every dimension kept, every series on one page.')
 

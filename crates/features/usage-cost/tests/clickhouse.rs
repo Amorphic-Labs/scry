@@ -423,7 +423,7 @@ fn priced_filtered(id: &'static str, filter: Filter) -> Fixture {
 }
 
 /// A fixture for every metric the feature defines.
-static FIXTURES: LazyLock<[Fixture; 12]> = LazyLock::new(|| {
+static FIXTURES: LazyLock<[Fixture; 13]> = LazyLock::new(|| {
     [
         priced("scry.tokens"),
         priced("usage.calls"),
@@ -463,6 +463,7 @@ static FIXTURES: LazyLock<[Fixture; 12]> = LazyLock::new(|| {
                 filter: None,
             },
         },
+        priced("usage.unpriced_tokens"),
         priced("usage.cache_read_share"),
         Fixture {
             id: "usage.cache_misses_after_idle",
@@ -1100,7 +1101,7 @@ fn the_figures_answer_as_their_metrics_over_both_periods() {
     )
     .figures;
 
-    // Five figures, each a total, a series and a headline over each period, and for Calls,
+    // Six figures, each a total, a series and a headline over each period, and for Calls,
     // Sessions and Cache hit an overall series and a total and series per harness and per model,
     // every one with rows.
     assert_eq!(
@@ -1113,7 +1114,7 @@ fn the_figures_answer_as_their_metrics_over_both_periods() {
     for figure in &figures {
         let answers = query_answers(figure);
         let parts = match figure.figure {
-            Figure::Spend | Figure::Tokens => 3,
+            Figure::Spend | Figure::Tokens | Figure::Unpriced => 3,
             Figure::Calls | Figure::Sessions | Figure::CacheHit => 8,
         };
         assert_eq!(answers.len(), 2 * parts, "{:?}", figure.figure);
