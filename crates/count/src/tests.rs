@@ -1256,10 +1256,12 @@ fn inherited_totals_count_only_while_their_response_is_missing() {
         }
     });
     assert_eq!(
-        table(&[own, copied.clone()]).calls(session(1))[0].at,
+        table(&[own.clone(), copied.clone()]).calls(session(1))[0].at,
         time(1)
     );
     let covered = line(1, 1, Held::CoveredTotal(call));
+    let complete = table(&[covered.clone(), held(1, 2), own]);
+    assert_eq!(complete.calls(session(1)).len(), 1);
     let result = table(&[covered, held(1, 2), copied.clone()]);
     assert_eq!(result.calls(session(2)), []);
     assert_eq!(table(&[copied]).calls(session(2)).len(), 1);
@@ -1332,4 +1334,30 @@ fn a_response_copied_without_its_turn_keeps_its_original_model() {
         assert!(result.calls(session(1))[0].cell.model.is_some());
         assert_eq!(result.calls(session(2)), []);
     }
+}
+
+#[test]
+fn a_retimed_response_copied_under_a_different_turn_uses_the_originals_model() {
+    let response = |holder, origin, model: &str| {
+        version(holder, i64::from(holder), |v| {
+            if let CallKey::Request { message, .. } = &mut v.id {
+                *message = 0;
+            }
+            v.origin = origin;
+            v.model = Some(model.parse().expect("a model"));
+        })
+    };
+    let own = response(1, LineOrigin::Own, "original");
+    let copied = response(
+        2,
+        LineOrigin::Copied {
+            from: Some(session(1)),
+            has_new_time: true,
+        },
+        "later",
+    );
+    let expected = table(std::slice::from_ref(&own));
+    let result = table(&[own, copied]);
+    assert_eq!(result.calls(session(1)), expected.calls(session(1)));
+    assert!(result.calls(session(2)).is_empty());
 }

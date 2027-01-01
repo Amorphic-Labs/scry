@@ -76,6 +76,16 @@ impl Version<'_> {
         self.detail.has_request && self.row.total_offset(self.detail).is_none()
     }
 
+    fn retimed(self) -> bool {
+        matches!(
+            self.detail.origin,
+            LineOrigin::Copied {
+                has_new_time: true,
+                ..
+            }
+        )
+    }
+
     fn beats(self, other: Self) -> bool {
         let priority = |v: Self| {
             (
@@ -128,7 +138,7 @@ fn skip_fallbacks(
         matches!(
             d.origin,
             LineOrigin::SessionTelemetry | LineOrigin::ModelTelemetry
-        ) || d.offset_high.is_some() && matches!(d.origin, LineOrigin::Copied { .. })
+        ) || d.offset_high.is_some()
     }) {
         return;
     }
@@ -137,17 +147,15 @@ fn skip_fallbacks(
         let same_model = match detail.origin {
             LineOrigin::SessionTelemetry => false,
             LineOrigin::ModelTelemetry => true,
-            // A forked subagent can inherit totals without response ids.
-            // Count those totals only while the responses are missing.
-            LineOrigin::Copied { .. } => {
+            // The response may follow its total, even across a pause in capture.
+            // A fork can keep either or both of those lines.
+            LineOrigin::Own | LineOrigin::Copied { .. } => {
                 if let crate::CallKey::RunningTotal { call, .. } = row.id(detail) {
                     decision.skip[slot] = covered(&call);
                 }
                 continue;
             }
-            LineOrigin::Own | LineOrigin::Telemetry => {
-                continue;
-            }
+            LineOrigin::Telemetry => continue,
         };
         decision.skip[slot] = list.details.iter().any(|(d, _)| {
             matches!(d.origin, LineOrigin::Own | LineOrigin::Copied { .. })
@@ -167,7 +175,7 @@ pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
         shared: BTreeMap::new(),
     };
     // The total id includes its thread. A sibling can hold the only surviving
-    // response, so look across holders when a copied total needs a match.
+    // response, so look across holders when a total needs a match.
     let covered = LazyCell::new(|| {
         lists
             .iter()
@@ -398,13 +406,16 @@ impl Histories<'_> {
     }
 
     fn resolve<'a>(&mut self, mut versions: Vec<Version<'a>>, output: &mut [Decisions<'a>]) {
-        // A retimed or moved Codex response can lose its turn's model.
-        // Fill that gap only within one thread and never reconcile two known models.
+        // A retimed Codex response can inherit the wrong turn's model.
+        // Only reconcile those copies within one thread.
         let thread = |v: &Version<'_>| {
             v.copied_from()
                 .unwrap_or(self.lists[v.holder.index].session)
         };
-        let model = versions.iter().find_map(|v| v.detail.model.as_ref());
+        let mut models = versions
+            .iter()
+            .filter(|v| !v.retimed())
+            .filter_map(|v| v.detail.model.as_ref());
         if versions.first().is_some_and(|first| {
             versions
                 .iter()
@@ -414,10 +425,7 @@ impl Histories<'_> {
                     .all(|v| v.detail.model == first.detail.model)
                     || first.key == 0
                         && versions.iter().all(|v| thread(v) == thread(first))
-                        && versions
-                            .iter()
-                            .filter_map(|v| v.detail.model.as_ref())
-                            .all(|m| Some(m) == model))
+                        && models.next().is_none_or(|model| models.all(|m| m == model)))
         }) {
             self.choose(&versions, output);
             return;
@@ -542,6 +550,7 @@ impl Histories<'_> {
             let counts = v.counts().unwrap_or_default();
             (
                 v.detail.model.is_some(),
+                !v.retimed(),
                 v.row.at(),
                 counts.into_iter().sum::<u64>(),
                 counts,
@@ -566,15 +575,7 @@ impl Histories<'_> {
         {
             decision.marks.disagree += 1;
         }
-        let original = |v: &&Version<'_>| {
-            !matches!(
-                v.detail.origin,
-                LineOrigin::Copied {
-                    has_new_time: true,
-                    ..
-                }
-            )
-        };
+        let original = |v: &&Version<'_>| !v.retimed();
         let at = versions
             .iter()
             .filter(|v| v.holder.index == owner)
