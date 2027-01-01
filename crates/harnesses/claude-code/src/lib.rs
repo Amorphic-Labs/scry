@@ -1,6 +1,7 @@
 //! The Claude Code harness: capture, normalizers and linkers, each in a module of its own. The
 //! normalizers and linkers split into two modules, `conversation` and `tools`.
 
+mod calls;
 mod capture;
 mod link;
 mod live;
@@ -72,6 +73,10 @@ impl Harness for ClaudeCode {
 
     fn sources(&self, roots: &Roots) -> Vec<Box<dyn Source>> {
         capture::sources(roots, self.can_check_quota)
+    }
+
+    fn call_streams(&self) -> &'static [scry_pipeline::CallStream] {
+        calls::STREAMS
     }
 
     fn normalizers(&self) -> Vec<Box<dyn Normalizer>> {

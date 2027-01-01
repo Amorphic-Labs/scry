@@ -82,6 +82,30 @@ fn rollout_line(fields: &[&[Field]], written: &'static str) -> Box<[Field]> {
 /// (`capture/context.rs`), as a kind whose own fields don't name a key leaves it.
 const FILE_CONTEXT: &[Field] = &[
     Field::dropped(
+        "resource.codex.preceding_time",
+        "the last timestamp before a line with no time of its own",
+    ),
+    Field::dropped(
+        "resource.codex.copied_from",
+        "the thread whose history this fork copied",
+    ),
+    Field::dropped(
+        "resource.codex.copy_model",
+        "the copied turn's model before the fork writes its own",
+    ),
+    Field::dropped(
+        "resource.codex.copy_baseline",
+        "the last inherited total that can repeat before the first response",
+    ),
+    Field::dropped(
+        "resource.codex.copy_has_records",
+        "whether a copied total has a separate usage record",
+    ),
+    Field::dropped(
+        "resource.codex.fork_time",
+        "the timestamp of the copied block, which disambiguates turns after a clock step",
+    ),
+    Field::dropped(
         "resource.codex.turn_id",
         "the latest `task_started`'s turn, which no row of the line's kind takes its turn from",
     ),

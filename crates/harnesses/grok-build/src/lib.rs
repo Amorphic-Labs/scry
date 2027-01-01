@@ -1,6 +1,7 @@
 //! Grok Build: the CLI's persisted ACP conversation, external OTLP log events
 //! and the local SDK's run ledger. Only OTLP reports individual model requests.
 
+mod calls;
 mod otel;
 mod rows;
 mod sdk;
@@ -124,6 +125,10 @@ impl Harness for GrokBuild {
 
     fn sources(&self, roots: &Roots) -> Vec<Box<dyn Source>> {
         vec![sdk::source(roots)]
+    }
+
+    fn call_streams(&self) -> &'static [scry_pipeline::CallStream] {
+        calls::STREAMS
     }
 
     fn normalizers(&self) -> Vec<Box<dyn Normalizer>> {

@@ -187,11 +187,11 @@ struct LineContext<'a> {
 /// still carry the final usage.
 pub(crate) static REPLY_KEY: LazyLock<AttributeKey> =
     LazyLock::new(|| "claude-code.reply_key".parse().expect("a valid key"));
-static MESSAGE_ID: LazyLock<AttributeKey> =
+pub(crate) static MESSAGE_ID: LazyLock<AttributeKey> =
     LazyLock::new(|| "claude-code.message_id".parse().expect("a valid key"));
 
 /// A gateway may use the same request id for successive, distinct messages.
-static REUSED_REQUEST: LazyLock<AttributeKey> =
+pub(crate) static REUSED_REQUEST: LazyLock<AttributeKey> =
     LazyLock::new(|| "claude-code.reused_request".parse().expect("a valid key"));
 
 #[derive(Deserialize)]
@@ -275,6 +275,10 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     let Ok(line) = serde_json::from_slice::<LineContext>(line) else {
         return;
     };
+    ctx.remember_time(
+        line.timestamp.as_deref().and_then(|t| t.parse().ok()),
+        &crate::calls::PRECEDING_TIME,
+    );
     mark_fork_copy(&line, ctx);
     line.mark_reply(ctx);
     let requester = line.request_session_id.as_ref();

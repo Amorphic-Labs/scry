@@ -70,6 +70,11 @@ pub trait Harness: Send + Sync {
     /// [`Source`] each, which the agent runs as tasks of their own, reading under `roots`.
     fn sources(&self, roots: &Roots) -> Vec<Box<dyn Source>>;
 
+    /// Records that contribute to the session's call list, including inherited ones.
+    fn call_streams(&self) -> &'static [crate::CallStream] {
+        &[]
+    }
+
     /// The harness's normalizers.
     fn normalizers(&self) -> Vec<Box<dyn Normalizer>>;
 

@@ -1,6 +1,7 @@
 //! The full JSONL transcript owns Antigravity's content, usage and steps. The CLI's
 //! local metadata adds planner timing, response models, titles and workspaces.
 
+mod calls;
 mod metadata;
 mod normalize;
 #[cfg(test)]
@@ -104,6 +105,10 @@ impl Harness for Antigravity {
         vec![Box::new(metadata::Database::new(
             root.join("antigravity-cli"),
         ))]
+    }
+
+    fn call_streams(&self) -> &'static [scry_pipeline::CallStream] {
+        calls::STREAMS
     }
 
     fn normalizers(&self) -> Vec<Box<dyn Normalizer>> {

@@ -16,10 +16,11 @@ use scry_pipeline::{
 use scry_schema::{HarnessKind, StreamName};
 
 pub(crate) use context::{
-    COMPACTION_RESPONSE_ID, COUNTED_RESPONSE, Change, EFFORT, FORKED_TOTAL, HAS_USAGE_RECORDS,
-    IN_FORWARDED_REVIEW, INHERITED_BY, INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading,
-    THREAD_SERVICE_TIER, TURN_ID, UNANSWERED_TOTAL, UNNAMED_CALL, USAGE_RECORDS, difference,
-    file_context, inconsistent_total, is_past_a_call, prefer_record, release_of, update_context,
+    COMPACTION_RESPONSE_ID, COPIED_FROM, COPY_BASELINE, COPY_HAS_RECORDS, COPY_MODEL,
+    COUNTED_RESPONSE, Change, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW, INHERITED_BY,
+    INHERITED_TOKENS, MODEL, PRECEDING_TIME, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID,
+    UNNAMED_CALL, USAGE_RECORDS, difference, file_context, inconsistent_total, is_past_a_call,
+    prefer_record, release_of, update_context,
 };
 pub(crate) use ids::{ItemKind, event_name, hook_ids, ids, otel_ids, thread_of};
 pub(crate) use install::{HOOK_EVENTS, LOG_USER_PROMPT, detect, setting_key, telemetry_plan};

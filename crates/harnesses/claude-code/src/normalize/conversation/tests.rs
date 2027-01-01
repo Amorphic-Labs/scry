@@ -4508,6 +4508,8 @@ proptest! {
         ];
         let _ = outcome(&log_record(OTEL, &body, &attributes, received()));
         let typed = format!(r#"{{"type":"assistant","uuid":"u","sessionId":"s","timestamp":"2026-11-02T17:00:00Z","message":{body}}}"#);
+        let _ = (crate::calls::STREAMS[0].read)(&record(TRANSCRIPT,&typed,0));
+        let _ = (crate::calls::STREAMS[1].read)(&log_record(OTEL,&body,&attributes,received()));
         let _ = outcome(&record(TRANSCRIPT, &typed, 0));
 
         // Arbitrary text where the person-turn check and the rendered attachment read it.
@@ -5305,4 +5307,33 @@ fn rebuilt_blocks(blocks: &str, results: &BTreeMap<EventId, &str>) -> String {
         block.insert("content".to_owned(), content);
     }
     blocks.to_string()
+}
+
+#[test]
+fn a_bad_cost_does_not_hide_usage_or_change_which_calls_the_event_can_cover() {
+    use scry_count::{Held, LineOrigin, Tokens};
+    for (request, origin) in [
+        (true, LineOrigin::Telemetry),
+        (false, LineOrigin::SessionTelemetry),
+    ] {
+        let mut attrs = vec![
+            ("event.name", "api_request"),
+            ("session.id", "s"),
+            ("event.timestamp", "2026-10-01T00:00:00Z"),
+            ("event.sequence", "1"),
+            ("query_source", "sdk"),
+            ("cost_usd", "bad"),
+            ("input_tokens", "8"),
+        ];
+        if request {
+            attrs.push(("request_id", "r"));
+        }
+        let lines = (crate::calls::STREAMS[1].read)(&log_record(OTEL, "", &attrs, received()))
+            .expect("usage");
+        let Held::Model(call) = &lines[0].holds else {
+            panic!("model")
+        };
+        assert_eq!(call.tokens, Some(Tokens([8, 0, 0, 0, 0, 0])));
+        assert_eq!(call.origin, origin);
+    }
 }

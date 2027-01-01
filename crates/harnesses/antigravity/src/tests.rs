@@ -646,6 +646,7 @@ proptest! {
                 log.body = input;
             }
             let _ = Antigravity.ids(&raw);
+            let _ = (calls::STREAMS[0].read)(&raw);
             let _ = normalizer.map(RowContext::new(&raw, 1));
         }
     }
@@ -668,4 +669,19 @@ proptest! {
             let _ = normalizer.map(RowContext::new(&raw, 1));
         }
     }
+}
+
+#[test]
+fn the_planner_call_survives_unreadable_tool_arguments() {
+    let raw = records(
+        CONVERSATION,
+        r#"{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","step_index":1,"model":"demo","input_tokens":4,"output_tokens":8,"content":42,"tool_calls":[{},null]}"#,
+    );
+    let lines = (calls::STREAMS[0].read)(&raw[0]).expect("planner");
+    let scry_count::Held::Model(call) = &lines[0].holds else {
+        panic!("model")
+    };
+    assert_eq!(call.tokens, Some(scry_count::Tokens([4, 0, 0, 0, 8, 0])));
+    assert_eq!(lines.len(), 3);
+    assert_ne!(lines[1].holds, lines[2].holds);
 }

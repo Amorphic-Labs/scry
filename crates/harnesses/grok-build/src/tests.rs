@@ -313,6 +313,7 @@ proptest! {
         let mut ctx = FileContext::default();
         let readers = GrokBuild.normalizers();
         for record in [update(&mut ctx, &body), raw(SDK, &body), event("grok_code.api_request", &[("duration_ms", &body)])] {
+            for stream in GrokBuild.call_streams(){let _=(stream.read)(&record);}
             let _ = GrokBuild.ids(&record);
             let _ = test_util::rows(&readers, &record);
         }
@@ -339,6 +340,41 @@ async fn detection_finds_the_first_dotted_number_its_binary_prints() {
         Install::Found {
             binary,
             version: Some("0.1.2".parse().expect("a valid version")),
+        }
+    );
+}
+
+#[test]
+fn calls_keep_the_unknown_cache_lifetime_and_the_original_tool_id() {
+    use scry_count::{Held, Tokens};
+    let mut raw = request();
+    let RawSignal::Log(log) = &mut raw.signal else {
+        unreachable!()
+    };
+    log.attributes.insert("duration_ms".into(), "bad".into());
+    let lines = (calls::STREAMS[1].read)(&raw).expect("usage");
+    let Held::Model(call) = &lines[0].holds else {
+        panic!("model")
+    };
+    assert_eq!(call.tokens, Some(Tokens([20, 100, 0, 0, 20, 5])));
+    assert_eq!(call.reasoning, 7);
+    let original = "00000000-0000-0000-0000-000000000001";
+    let read = |session: &str| {
+        let body = serde_json::json!({"timestamp":21,"params":{"sessionId":session,"_meta":{"eventId":format!("{original}-2")},"update":{"sessionUpdate":"tool_call","toolCallId":"tool"}}});
+        (calls::STREAMS[0].read)(&update(&mut FileContext::default(), &body.to_string()))
+            .expect("tool")
+    };
+    let own = read(original);
+    let copy = read("child");
+    let Held::Tool { id, .. } = own[0].holds else {
+        panic!("tool")
+    };
+    assert_eq!(copy[0].holds, Held::Parent(own[0].session));
+    assert_eq!(
+        copy[1].holds,
+        Held::Tool {
+            id,
+            is_copied: true
         }
     );
 }

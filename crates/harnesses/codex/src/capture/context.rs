@@ -261,6 +261,7 @@ fn key(name: &str) -> AttributeKey {
 enum ContextLine {
     SessionMeta(SessionMeta),
     TurnContext {
+        turn_id: Option<String>,
         model: Option<String>,
         effort: Option<String>,
     },
@@ -483,6 +484,7 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     let Ok(line) = serde_json::from_slice::<ContextLine>(line) else {
         return;
     };
+    track_copies(&line, written().map(|w| w.timestamp), ctx);
     let copied_by = ctx.get(&INHERITED_BY).map(str::to_owned);
     let is_copied = copied_by.is_some();
     match line {
@@ -522,7 +524,7 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
                 read_total(&total, None, written(), ctx);
             }
         }
-        ContextLine::TurnContext { model, effort } => {
+        ContextLine::TurnContext { model, effort, .. } => {
             // Where only a pause ends the copy, the last one in it can be the fork's own
             // ([`COPY_PAUSE`]); a parent's gives way to the one the fork writes for its own turn.
             if is_copied && names_turns(ctx) {
@@ -571,6 +573,81 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
         }
         ContextLine::EventMsg(ContextEvent::ExitedReviewMode) => ctx.remove(&IN_FORWARDED_REVIEW),
         ContextLine::EventMsg(ContextEvent::Other) | ContextLine::Other => {}
+    }
+}
+
+pub(crate) static PRECEDING_TIME: LazyLock<AttributeKey> =
+    LazyLock::new(|| key("codex.preceding_time"));
+pub(crate) static COPIED_FROM: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.copied_from"));
+pub(crate) static COPY_BASELINE: LazyLock<AttributeKey> =
+    LazyLock::new(|| key("codex.copy_baseline"));
+pub(crate) static COPY_MODEL: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.copy_model"));
+pub(crate) static COPY_HAS_RECORDS: LazyLock<AttributeKey> =
+    LazyLock::new(|| key("codex.copy_has_records"));
+static FORK_TIME: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.fork_time"));
+
+// A clock step can make the parent's turn id newer than the fork. The copied
+// block is written at fork time, even for turns that originally ran hours apart.
+// Keep the extra evidence separate from the conversation reader's copy boundary.
+fn track_copies(line: &ContextLine, at: Option<DateTime<Utc>>, ctx: &mut FileContext) {
+    if ctx.harness_version().is_some()
+        || matches!(line,ContextLine::SessionMeta(meta) if meta.id.is_some())
+    {
+        ctx.remember_time(at, &PRECEDING_TIME);
+    }
+    if let ContextLine::SessionMeta(meta) = line
+        && ctx.harness_version().is_none()
+        && let Some(parent) = &meta.forked_from_id
+    {
+        ctx.set(COPIED_FROM.clone(), parent.clone());
+        set_or_remove(ctx, &FORK_TIME, at.map(|t| t.to_rfc3339()));
+        return;
+    }
+    if ctx.get(&COPIED_FROM).is_none() && ctx.get(&INHERITED_BY).is_none() {
+        ctx.remove(&COPY_MODEL);
+        return;
+    }
+    let holder = ctx.get(&INHERITED_BY);
+    let same_time = ctx
+        .get(&FORK_TIME)
+        .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+        .is_some_and(|t| Some(t) == at);
+    let own = match line {
+        ContextLine::EventMsg(ContextEvent::ThreadSettingsApplied { thread_id, .. }) => {
+            thread_id.as_deref().is_some_and(|id| {
+                Some(id) == holder || holder.is_none() && Some(id) != ctx.get(&COPIED_FROM)
+            })
+        }
+        ContextLine::EventMsg(ContextEvent::TaskStarted { turn_id })
+        | ContextLine::TurnContext { turn_id, .. } => {
+            !same_time
+                && holder.is_none_or(|id| turn_id.as_deref().is_some_and(|t| started_after(t, id)))
+        }
+        ContextLine::TokenUsageRecord(record) => record
+            .thread_id
+            .as_ref()
+            .is_some_and(|id| Some(id.as_str()) == holder),
+        _ => false,
+    };
+    // A clock step can also hide the inherited baseline from the older reader.
+    if ctx.get(&COPIED_FROM).is_some()
+        && counts_calls(ctx)
+        && let ContextLine::EventMsg(ContextEvent::TokenCount { info: Some(info) }) = line
+        && let Some(tokens) = info.total_token_usage.as_ref().and_then(|t| t.total_tokens)
+    {
+        ctx.set(COPY_BASELINE.clone(), tokens.to_string());
+    }
+    if own {
+        ctx.remove(&COPIED_FROM);
+        ctx.remove(&FORK_TIME);
+        ctx.remove(&COPY_HAS_RECORDS);
+    } else if let ContextLine::TokenUsageRecord(_) = line
+        && ctx.get(&COPIED_FROM).is_some()
+    {
+        ctx.set(COPY_HAS_RECORDS.clone(), "true".into());
+    }
+    if let ContextLine::TurnContext { model, .. } = line {
+        set_or_remove(ctx, &COPY_MODEL, model.clone());
     }
 }
 

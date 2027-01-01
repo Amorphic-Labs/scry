@@ -1,110 +1,31 @@
-//! Compare the same tailers and conversation readers before and after choosing
-//! the first row of each id. A call the readers omit is absent from both counts.
-
-use scry_count::{CallKey, CallLine, CallList, Held, LineOrigin, ModelCallLine, PriceBook, count};
-use scry_schema::{LlmCallId, MessageRole, TokenBuckets};
-
+//! Feed the same records to the call readers as to the conversation readers.
 use super::*;
+use scry_count::{CallKey, CallLine, CallList, CallTable, PriceBook, count};
 
-fn buckets(tokens: TokenBuckets) -> scry_count::Tokens {
-    scry_count::Tokens(
-        [
-            tokens.input_uncached,
-            tokens.cache_read,
-            tokens.cache_write_5m,
-            tokens.cache_write_1h,
-            tokens.output,
-            None,
-        ]
-        .map(|n| u32::try_from(n.unwrap_or_default()).expect("bounded counts")),
-    )
+pub(super) fn read(raw: &RawRecord) -> Vec<CallLine> {
+    let mut streams = ClaudeCode::default()
+        .call_streams()
+        .iter()
+        .chain(Codex::default().call_streams());
+    let stream = streams
+        .find(|s| s.stream == raw.stream.as_str())
+        .expect("file stream");
+    (stream.read)(raw).unwrap_or_default()
 }
 
-pub(super) fn from_rows(import: &Import) -> BTreeMap<SessionId, Totals> {
-    let readers = normalizers();
+fn table(records: &[RawRecord]) -> CallTable {
+    listed(records, |_, _| {})
+}
+
+fn listed(records: &[RawRecord], mut observe: impl FnMut(&RawRecord, CallKey)) -> CallTable {
     let mut lines = BTreeMap::<_, Vec<_>>::new();
-    for record in &import.records {
-        let rows = test_util::rows(&readers, &record.readable());
-        for row in &rows {
-            let at = row.header().ts;
-            let (session, holds) = match row {
-                CoreRow::Session(s) => {
-                    let Some(parent) = s.parent_session_id else {
-                        continue;
-                    };
-                    (
-                        SessionId::from_bytes(*s.header.event_id.as_bytes()),
-                        Held::Parent(parent),
-                    )
-                }
-                CoreRow::Turn(t) => (t.step.session_id, Held::Own),
-                CoreRow::Message(m)
-                    if m.role == MessageRole::User
-                        && m.is_injected == Some(true)
-                        && m.claude_code_is_sidechain == Some(true) =>
-                {
-                    (m.session_id, Held::CopiesEnd)
-                }
-                CoreRow::LlmCall(c) => {
-                    let id = LlmCallId::from_bytes(*c.header.event_id.as_bytes());
-                    let mut parts = Vec::new();
-                    let mut is_finished = c.step.end_time.is_some();
-                    for other in &rows {
-                        match other {
-                            CoreRow::ClaudeCodeLlmCallEnd(e)
-                                if e.header.event_id == c.header.event_id =>
-                            {
-                                is_finished = true;
-                            }
-                            CoreRow::ClaudeCodeLlmCallIteration(i) if i.parent_event_id == id => {
-                                parts.push((i.model.clone(), buckets(i.tokens)));
-                            }
-                            _ => {}
-                        }
-                    }
-                    let source = c
-                        .header
-                        .attributes
-                        .get(USAGE_SOURCE_ATTRIBUTE)
-                        .map_or(UsageSource::Recorded, |s| s.parse().expect("usage source"));
-                    (
-                        c.step.session_id,
-                        Held::Model(ModelCallLine {
-                            id: if c.request_id.as_str().starts_with("token_count:") {
-                                CallKey::RunningTotal {
-                                    call: id,
-                                    offset: c.source_offset.expect("rollout offset"),
-                                }
-                            } else {
-                                CallKey::Request {
-                                    call: id,
-                                    message: 0,
-                                }
-                            },
-                            model: c
-                                .served_model
-                                .as_ref()
-                                .or(c.requested_model.as_ref())
-                                .cloned(),
-                            tokens: Some(buckets(c.tokens)),
-                            parts: parts.into(),
-                            reasoning: u32::try_from(c.output_reasoning.unwrap_or_default())
-                                .expect("bounded"),
-                            is_finished,
-                            origin: LineOrigin::Own,
-                            source,
-                            speed: c.speed.or(c.requested_speed),
-                            service_tier: c.service_tier.clone(),
-                            region: c.claude_code_inference_geo.clone(),
-                        }),
-                    )
-                }
-                _ => continue,
-            };
-            lines
-                .entry(session)
-                .or_default()
-                .push(CallLine { session, at, holds });
+    for record in records {
+        let record = record.readable();
+        for line in read(&record) {
+            if let scry_count::Held::Model(call) = &line.holds {
+                observe(&record, call.id);
+            }
+            lines.entry(line.session).or_default().push(line);
         }
     }
     let lists: Vec<_> = lines
@@ -115,8 +36,11 @@ pub(super) fn from_rows(import: &Import) -> BTreeMap<SessionId, Totals> {
             Arc::new(list)
         })
         .collect();
-    let table = count(&lists, PriceBook::built_in());
-    totals(&table)
+    count(&lists, PriceBook::built_in())
+}
+
+pub(super) fn from_records(import: &Import) -> BTreeMap<SessionId, Totals> {
+    totals(&table(&import.records))
 }
 
 fn totals(table: &scry_count::CallTable) -> BTreeMap<SessionId, Totals> {
@@ -186,52 +110,243 @@ async fn the_lists_match_the_invented_sessions() {
                         import.read().await;
                     }
                     let today = import.totals();
-                    let lists = from_rows(&import);
+                    let current = table(&import.records);
+                    let lists = totals(&current);
                     today_right += usize::from(today == expected);
                     lists_right += usize::from(lists == expected);
                     changed += usize::from(lists != today);
                     let case =
                         format!("{harness:?} {troubles:?}, seed {seed}, reversed {reversed}");
-                    // A missing reader output cannot be recovered from its normalized rows.
-                    // With no identifying mark, an interactive fork can also win a tie by id.
-                    let still_wrong = matches!(
-                        (harness, troubles),
-                        (
-                            HarnessName::ClaudeCode,
-                            [Trouble::InteractiveForkWithoutRequester]
-                                | [Trouble::PlaceholderOutput, Trouble::ClockStepInHeadlessRun]
-                        ) | (
-                            HarnessName::Codex,
-                            [Trouble::UnmarkedFork]
-                                | [
-                                    Trouble::OlderRelease | Trouble::MissingUsageRecords,
-                                    Trouble::Fork,
-                                    Trouble::ClockStep
-                                ]
-                        )
+                    check_totals(
+                        &current,
+                        lists,
+                        expected.clone(),
+                        troubles == [Trouble::InteractiveForkWithoutRequester],
+                        &case,
                     );
-                    if troubles == [Trouble::InteractiveForkWithoutRequester] {
-                        // Nothing marks the copies, so which file is read first decides whether
-                        // today's rows are right, and only the sum is sure.
-                        let all = |sessions: &BTreeMap<_, Totals>| {
-                            sessions
-                                .values()
-                                .fold(Totals::default(), |mut sum, totals| {
-                                    sum += *totals;
-                                    sum
-                                })
-                        };
-                        assert_eq!(all(&lists), all(&expected), "{case}");
-                    } else if !still_wrong || today == expected {
-                        assert_eq!(lists, expected, "{case}");
-                    } else {
-                        assert_eq!(lists, today, "{case}");
-                    }
                 }
             }
             println!(
                 "{harness:?} {troubles:?} correct today {today_right}, correct from lists {lists_right}, changed {changed}"
             );
         }
+    }
+}
+
+// Keep the native names only in the test. A call list stores just their derived ids.
+pub(super) fn damaged(import: &Import) -> Vec<CountedCall> {
+    let mut names = HashMap::new();
+    let table = listed(&import.records, |record, key| {
+        let RawSignal::Log(log) = &record.signal else {
+            unreachable!()
+        };
+        let body: serde_json::Value = serde_json::from_str(&log.body).expect("a whole line");
+        let name = match key {
+            CallKey::RunningTotal { .. } => record
+                .resource
+                .get("codex.counted_response")
+                .cloned()
+                .or_else(|| {
+                    body.pointer("/payload/info/total_token_usage/total_tokens")
+                        .and_then(|value| {
+                            let text = value.to_string();
+                            let mut number = serde_json::Deserializer::from_str(&text);
+                            Some(scry_pipeline::token_count(&mut number).ok()??.to_string())
+                        })
+                }),
+            CallKey::Request { .. } | CallKey::Message { .. } => {
+                ["/requestId", "/message/id", "/payload/response_id", "/uuid"]
+                    .into_iter()
+                    .find_map(|path| body.pointer(path)?.as_str().map(str::to_owned))
+            }
+        };
+        if let Some(id) = name.and_then(|name| name.parse::<NativeId>().ok()) {
+            names.insert(key.event(), id);
+        }
+    });
+    let mut requests = BTreeMap::new();
+    for session in table.sessions() {
+        for line in table.calls(session) {
+            let Some(id) = names.get(&line.id.event()) else {
+                continue;
+            };
+            let call = requests
+                .entry((session, line.id))
+                .or_insert_with(|| CountedCall {
+                    is_call: false,
+                    id: id.clone(),
+                    session,
+                    tokens: Tokens::default(),
+                    reasoning: 0,
+                    cost_nano_usd: 0,
+                });
+            call.is_call |= line.sum.calls > 0;
+            call.reasoning += line.sum.reasoning;
+            let [
+                input_uncached,
+                cache_read,
+                cache_write_5m,
+                cache_write_1h,
+                output,
+                _,
+            ] = line.sum.tokens;
+            call.tokens += Tokens {
+                input_uncached,
+                cache_read,
+                cache_write_5m,
+                cache_write_1h,
+                output,
+            };
+        }
+    }
+    requests.into_values().collect()
+}
+
+pub(super) fn check_recording(
+    harness: HarnessName,
+    scenario: &Path,
+    records: &[RawRecord],
+    counted: &CountedFiles,
+) {
+    let mut expected = BTreeMap::new();
+    for call in &counted.calls {
+        let total = expected
+            .entry(session_id(harness, &call.session))
+            .or_insert_with(Totals::default);
+        total.calls += 1;
+        total.tokens += call.tokens;
+        total.reasoning += call.reasoning;
+    }
+    let actual = table(records);
+    let unmarked = ["2.1.302", "2.1.310", "2.1.316", "2.1.319", "2.1.325"]
+        .iter()
+        .any(|version| scenario.ends_with(Path::new(version).join("fork")));
+    // Recordings provide usage but no independent price for it.
+    let mut usage = totals(&actual);
+    for amount in usage.values_mut() {
+        amount.cost_nano_usd = 0;
+    }
+    check_totals(
+        &actual,
+        usage,
+        expected,
+        unmarked,
+        &scenario.display().to_string(),
+    );
+}
+
+fn check_totals(
+    table: &CallTable,
+    lists: BTreeMap<SessionId, Totals>,
+    expected: BTreeMap<SessionId, Totals>,
+    unmarked: bool,
+    case: &str,
+) {
+    if unmarked {
+        // These forks kept the same request, message, line id and time in
+        // both sessions, with no requester or fork marker to name the writer.
+        let all = |sessions: BTreeMap<_, Totals>| {
+            sessions
+                .into_values()
+                .fold(Totals::default(), |mut sum, totals| {
+                    sum += totals;
+                    sum
+                })
+        };
+        assert_eq!(all(lists), all(expected), "{case}");
+        assert!(
+            table
+                .sessions()
+                .any(|s| table.marks(s).is_some_and(|m| m.owner_uncertain > 0)),
+            "{case}"
+        );
+    } else {
+        assert_eq!(lists, expected, "{case}");
+    }
+}
+
+#[test]
+fn copies_in_transcripts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/copies");
+    for (case, owners, tools, mark, output) in [
+        ("same-message", "ab", "", "", 6),
+        ("same-message-no-request", "ab", "", "", 6),
+        ("same-request", "ab", "", "", 6),
+        ("same-tool", "ab", "ab", "", 6),
+        ("four-blocks", "a", "", "", 4),
+        ("fork", "a", "", "", 3),
+        ("never-imported", "b", "", "", 3),
+        ("kept", "a", "", "", 3),
+        ("purged", "b", "", "", 3),
+        ("two-forks", "c", "", "", 3),
+        ("grandchild", "ab", "", "", 6),
+        ("nearer-parent", "b", "", "", 3),
+        ("named-holder", "c", "", "", 3),
+        ("resume", "?", "", "owner", 3),
+        ("resume-no-request", "?", "", "owner", 3),
+        ("headless", "a", "", "", 3),
+        ("headless-siblings", "c", "", "", 3),
+        ("gateway", "bc", "", "", 6),
+        ("directive", "a", "a", "", 3),
+        ("cut-original", "a", "", "", 3),
+        ("disagree", "a", "", "disagree", 9),
+        ("retimed", "a", "", "original-day", 3),
+        ("retimed-alone", "b", "", "day", 3),
+        ("codex-tools", "a", "a", "", 3),
+        ("codex-tools-alone", "", "b", "without-counts", 0),
+        ("parent-cycle", "b", "", "", 3),
+    ] {
+        let scenario = root.join(case);
+        let (name, harness): (HarnessName, Box<dyn Harness>) = if scenario.join("sessions").exists()
+        {
+            (HarnessName::Codex, Box::new(Codex::default()))
+        } else {
+            (HarnessName::ClaudeCode, Box::new(ClaudeCode::default()))
+        };
+        let records: Vec<_> = test_util::recorded_files(&*harness, &scenario)
+            .iter()
+            .flat_map(|file| file.records(&*harness))
+            .collect();
+        let table = table(&records);
+        let mut actual = String::new();
+        let mut invocations = String::new();
+        let mut flags = Vec::new();
+        let mut tokens = 0;
+        for s in ["a", "b", "c"] {
+            let id = session_id(name, s);
+            let Some(marks) = table.marks(id) else {
+                continue;
+            };
+            invocations.push_str(&s.repeat(usize::try_from(table.tools(id)).expect("few tools")));
+            for call in table.calls(id) {
+                actual.push_str(if marks.owner_uncertain > 0 { "?" } else { s });
+                tokens += call.sum.tokens[4];
+                if mark == "original-day" {
+                    assert_eq!(call.at.to_rfc3339(), "2026-01-01T00:00:00+00:00");
+                }
+            }
+            if marks.owner_uncertain > 0 {
+                flags.push("owner");
+            }
+            if marks.day_uncertain > 0 {
+                flags.push("day");
+            }
+            if marks.disagree > 0 {
+                flags.push("disagree");
+            }
+            if marks.copied_without_counts {
+                flags.push("without-counts");
+            }
+        }
+        assert_eq!(
+            (actual.as_str(), invocations.as_str(), tokens),
+            (owners, tools, output),
+            "{case}"
+        );
+        assert_eq!(
+            flags.join(" "),
+            if mark == "original-day" { "" } else { mark },
+            "{case}"
+        );
     }
 }

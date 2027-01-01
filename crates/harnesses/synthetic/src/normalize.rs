@@ -675,9 +675,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn missing_tokens_are_distinct_from_an_explicit_zero() {
+        let read = |output: &str| {
+            let body = format!(
+                r#"{{"type":"call","session_id":"example","call_id":"one","ts":"2026-10-01T00:00:00Z","turn_id":false,"output":{output}}}"#
+            );
+            let lines = (crate::calls::STREAMS[0].read)(&log("", &body, &[])).expect("call");
+            let scry_count::Held::Model(call) = &lines[0].holds else {
+                panic!("model")
+            };
+            call.tokens
+        };
+        assert_eq!(read("null"), None);
+        assert_eq!(read("0"), Some(scry_count::Tokens::default()));
+    }
+
     proptest! {
         #[test]
         fn map_never_panics(body in any::<String>(), value in any::<String>()) {
+            let _ = (crate::calls::STREAMS[0].read)(&log("", &body, &[]));
             let _ = transcript().map(RowContext::new(&log("", &body, &[]), 1));
             let attributes = [
                 ("session_id", value.as_str()),

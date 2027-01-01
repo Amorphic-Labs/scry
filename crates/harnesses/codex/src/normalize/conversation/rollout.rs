@@ -28,9 +28,9 @@ use super::{
     speed_of, stamped, turn_id,
 };
 use crate::capture::{
-    COMPACTION_RESPONSE_ID, Change, EFFORT, FORKED_TOTAL, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW,
-    INHERITED_BY, INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID,
-    UNANSWERED_TOTAL, UNNAMED_CALL, USAGE_RECORDS, difference, ids, is_past_a_call, release_of,
+    COMPACTION_RESPONSE_ID, Change, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW, INHERITED_BY,
+    INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID, UNNAMED_CALL,
+    USAGE_RECORDS, difference, ids, is_past_a_call, release_of,
 };
 use crate::normalize::inventory::{self, COPIED_HISTORY};
 use crate::normalize::{Identity, position};
@@ -332,7 +332,7 @@ impl TurnTrigger {
 }
 
 #[derive(Deserialize)]
-struct TokenInfo {
+pub(crate) struct TokenInfo {
     /// The thread's running total: each response's usage added to the last.
     total_token_usage: Option<TotalUsage>,
     /// The last response's usage, or Codex's estimate of the context's tokens.
@@ -341,7 +341,7 @@ struct TokenInfo {
 
 /// A usage object with its total, which Codex's estimates alone set with every bucket 0.
 #[derive(Deserialize)]
-struct TotalUsage {
+pub(crate) struct TotalUsage {
     #[serde(flatten)]
     usage: Usage,
     #[serde(deserialize_with = "count")]
@@ -356,7 +356,7 @@ impl TotalUsage {
 
     /// The name scry gives the response this thread's total counts last, which has none of its own.
     /// A line that repeats the usage repeats the total too, so it keys the same call.
-    fn response_name(&self) -> NativeId {
+    pub(crate) fn response_name(&self) -> NativeId {
         let [input, cached, cache_write, output, reasoning] = self.usage.counts();
         let total = self.total_tokens;
         format!("token_count:{input}/{cached}/{cache_write}/{output}/{reasoning}/{total}")
@@ -757,11 +757,131 @@ impl From<UsageRecord> for Response {
 }
 
 /// Usage that only a `token_count` holds.
-struct CountedUsage {
+impl TokenInfo {
+    pub(crate) fn is_damaged(&self, raw: &RawRecord) -> bool {
+        stamped(raw, &PREVIOUS_TOTAL).is_some()
+            && self.total_token_usage.as_ref().is_some_and(|total| {
+                crate::capture::inconsistent_total(total.usage.counts(), total.total_tokens)
+            })
+    }
+
+    // The fork's baseline can repeat the parent's last response. Only the original
+    // thread can name it, and only a usage record can give it a provider id.
+    pub(crate) fn repeats(&self, baseline: &str) -> bool {
+        self.total_token_usage
+            .as_ref()
+            .is_some_and(|total| total.total_tokens.to_string() == baseline)
+    }
+
+    pub(crate) fn copied_usage(self) -> Option<CountedUsage> {
+        let last = self.last_token_usage?;
+        let total = self.total_token_usage?;
+        (last.usage.counts() != [0; 5]).then(|| CountedUsage {
+            name: total.response_name(),
+            usage: last.usage,
+            source: UsageSource::Recorded,
+        })
+    }
+    /// The usage this `token_count` counts: the last response's, and what its thread's running total
+    /// holds beside it that no line records.
+    ///
+    /// None when the usage is an estimate or empty, when Codex also writes it as a
+    /// `token_usage_record`, or when the call is another thread's: the parent's a fork starts from,
+    /// or a reviewer's.
+    pub(crate) fn counted_usage(
+        self,
+        raw: &RawRecord,
+        timestamp: DateTime<Utc>,
+    ) -> Vec<CountedUsage> {
+        let (Some(total), Some(last)) = (self.total_token_usage, self.last_token_usage) else {
+            return Vec::new();
+        };
+        let is_another_threads = stamped(raw, &IN_FORWARDED_REVIEW).is_some()
+            || stamped(raw, &INHERITED_TOKENS) == Some(&total.total_tokens.to_string());
+        if is_another_threads {
+            return Vec::new();
+        }
+        if let Some(previous) = stamped(raw, &PREVIOUS_TOTAL) {
+            return Self::usage_since(raw, timestamp, previous, &total, &last);
+        }
+        let has_records = release_of(raw.harness_version.as_ref())
+            .is_none_or(|release| release >= USAGE_RECORDS)
+            || stamped(raw, &HAS_USAGE_RECORDS).is_some();
+        if has_records || last.usage.counts() == [0; 5] {
+            return Vec::new();
+        }
+        vec![CountedUsage {
+            name: total.response_name(),
+            usage: last.usage,
+            source: UsageSource::Recorded,
+        }]
+    }
+
+    /// The usage a rollout without `token_usage_record`s holds only in its running total: what
+    /// `total` adds to the one `previous` names, split into the `last` response's, which Codex
+    /// recorded, and the rest, which it didn't. A damaged total stands whole for its line, which
+    /// the caller leaves out, and the next total makes up for it.
+    fn usage_since(
+        raw: &RawRecord,
+        timestamp: DateTime<Utc>,
+        previous: &str,
+        total: &TotalUsage,
+        last: &TotalUsage,
+    ) -> Vec<CountedUsage> {
+        let Ok(previous) = previous.parse::<Reading>() else {
+            // The first total of a fork that copied none, or of a file before the model's first output
+            // in it, only says where its own count starts. It can repeat the parent's or an earlier
+            // file's, whose last response that rollout counts.
+
+            return Vec::new();
+        };
+        let rest_of = |counts, source: UsageSource| CountedUsage {
+            name: format!("{}:{}", source.as_str(), total.response_name())
+                .parse()
+                .expect("counts are a valid id"),
+            usage: Usage::of(counts),
+            source,
+        };
+        let model = stamped(raw, &MODEL).unwrap_or_default();
+        let is_one_model_and_day = previous.read.as_ref().is_none_or(|(read, read_of)| {
+            read.date_naive() == timestamp.date_naive() && read_of == model
+        });
+        let counts = total.usage.counts();
+        let (rise, source) = match previous.change_to(counts, Some(timestamp), model) {
+            Change::Rise(rise) if is_one_model_and_day => (rise, UsageSource::WorkedOut),
+            Change::Rise(rise) => (rise, UsageSource::Unexplained),
+            Change::Restart => (counts, UsageSource::Unexplained),
+            Change::Repeat => return Vec::new(),
+            Change::Damage(rise) => return vec![rest_of(rise, UsageSource::WorkedOut)],
+        };
+        let last_counts = last.usage.counts();
+        let recorded = || CountedUsage {
+            name: total.response_name(),
+            usage: last.usage,
+            source: UsageSource::Recorded,
+        };
+        if is_past_a_call(last_counts, Some(model)) {
+            // The next good reading can still account for the increase.
+            return vec![recorded()];
+        }
+        let response = (last_counts != [0; 5])
+            .then(|| difference(rise, last_counts))
+            .flatten();
+        let rest = response.unwrap_or(rise);
+        response
+            .map(|_| recorded())
+            .into_iter()
+            .chain((rest != [0; 5]).then(|| rest_of(rest, source)))
+            .collect()
+    }
+}
+
+/// A reading of the thread total, or the remainder beside it.
+pub(crate) struct CountedUsage {
     /// What keys its row in its thread.
-    name: NativeId,
-    usage: Usage,
-    source: UsageSource,
+    pub(crate) name: NativeId,
+    pub(crate) usage: Usage,
+    pub(crate) source: UsageSource,
 }
 
 /// One rollout line being mapped.
@@ -909,16 +1029,10 @@ impl Line<'_> {
             .as_ref()
             .and_then(|info| info.last_token_usage.as_ref()?.compaction_estimate())
             .zip(stamped(self.raw, &COMPACTION_RESPONSE_ID));
-        let damaged = stamped(self.raw, &PREVIOUS_TOTAL).is_some()
-            && info
-                .as_ref()
-                .and_then(|info| info.total_token_usage.as_ref())
-                .is_some_and(|total| {
-                    crate::capture::inconsistent_total(total.usage.counts(), total.total_tokens)
-                });
+        let damaged = info.as_ref().is_some_and(|i| i.is_damaged(self.raw));
         let usage = info
             .filter(|_| !damaged)
-            .map_or_default(|info| self.counted_usage(info));
+            .map_or_default(|info| info.counted_usage(self.raw, self.timestamp));
         let is_call = damaged || !usage.is_empty();
         // An estimate counts no response, so a line records one or the other.
         let recorded = match (&thread, estimate) {
@@ -949,94 +1063,6 @@ impl Line<'_> {
             Some(rows) => MapOutcome::Mapped(rows),
             None => MapOutcome::Skipped(USAGE_IN_TOKEN_USAGE_RECORD),
         }
-    }
-
-    /// The usage this `token_count` counts: the last response's, and what its thread's running total
-    /// holds beside it that no line records.
-    ///
-    /// None when the usage is an estimate or empty, when Codex also writes it as a
-    /// `token_usage_record`, or when the call is another thread's: the parent's a fork starts from,
-    /// or a reviewer's.
-    fn counted_usage(&self, info: TokenInfo) -> Vec<CountedUsage> {
-        let (Some(total), Some(last)) = (info.total_token_usage, info.last_token_usage) else {
-            return Vec::new();
-        };
-        let is_another_threads = stamped(self.raw, &IN_FORWARDED_REVIEW).is_some()
-            || stamped(self.raw, &INHERITED_TOKENS) == Some(&total.total_tokens.to_string());
-        if is_another_threads {
-            return Vec::new();
-        }
-        if let Some(previous) = stamped(self.raw, &PREVIOUS_TOTAL) {
-            return self.usage_since(previous, &total, &last);
-        }
-        let has_records = release_of(self.raw.harness_version.as_ref())
-            .is_none_or(|release| release >= USAGE_RECORDS)
-            || stamped(self.raw, &HAS_USAGE_RECORDS).is_some();
-        if has_records || last.usage.counts() == [0; 5] {
-            return Vec::new();
-        }
-        vec![CountedUsage {
-            name: total.response_name(),
-            usage: last.usage,
-            source: UsageSource::Recorded,
-        }]
-    }
-
-    /// The usage a rollout without `token_usage_record`s holds only in its running total: what
-    /// `total` adds to the one `previous` names, split into the `last` response's, which Codex
-    /// recorded, and the rest, which it didn't. A damaged total stands whole for its line, which
-    /// [`Self::counted`] leaves out, and the next total makes up for it.
-    fn usage_since(
-        &self,
-        previous: &str,
-        total: &TotalUsage,
-        last: &TotalUsage,
-    ) -> Vec<CountedUsage> {
-        let Ok(previous) = previous.parse::<Reading>() else {
-            // The first total of a fork that copied none, or of a file before the model's first output
-            // in it, only says where its own count starts. It can repeat the parent's or an earlier
-            // file's, whose last response that rollout counts.
-            debug_assert!([FORKED_TOTAL, UNANSWERED_TOTAL].contains(&previous));
-            return Vec::new();
-        };
-        let rest_of = |counts, source: UsageSource| CountedUsage {
-            name: format!("{}:{}", source.as_str(), total.response_name())
-                .parse()
-                .expect("counts are a valid id"),
-            usage: Usage::of(counts),
-            source,
-        };
-        let model = stamped(self.raw, &MODEL).unwrap_or_default();
-        let is_one_model_and_day = previous.read.as_ref().is_none_or(|(read, read_of)| {
-            read.date_naive() == self.timestamp.date_naive() && read_of == model
-        });
-        let counts = total.usage.counts();
-        let (rise, source) = match previous.change_to(counts, Some(self.timestamp), model) {
-            Change::Rise(rise) if is_one_model_and_day => (rise, UsageSource::WorkedOut),
-            Change::Rise(rise) => (rise, UsageSource::Unexplained),
-            Change::Restart => (counts, UsageSource::Unexplained),
-            Change::Repeat => return Vec::new(),
-            Change::Damage(rise) => return vec![rest_of(rise, UsageSource::WorkedOut)],
-        };
-        let last_counts = last.usage.counts();
-        let recorded = || CountedUsage {
-            name: total.response_name(),
-            usage: last.usage,
-            source: UsageSource::Recorded,
-        };
-        if is_past_a_call(last_counts, Some(model)) {
-            // The next good reading can still account for the increase.
-            return vec![recorded()];
-        }
-        let response = (last_counts != [0; 5])
-            .then(|| difference(rise, last_counts))
-            .flatten();
-        let rest = response.unwrap_or(rise);
-        response
-            .map(|_| recorded())
-            .into_iter()
-            .chain((rest != [0; 5]).then(|| rest_of(rest, source)))
-            .collect()
     }
 
     /// The row of `counted`, usage of thread `thread` that only a `token_count` holds.

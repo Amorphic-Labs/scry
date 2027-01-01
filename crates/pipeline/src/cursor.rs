@@ -63,9 +63,21 @@ pub struct DatabaseCursor {
 pub struct FileContext {
     harness_version: Option<HarnessVersion>,
     entries: BTreeMap<AttributeKey, String>,
+    // Keep the last time in the cursor. Sending it on every line would split every resource batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_time: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl FileContext {
+    /// Remember the file's latest timestamp. Stamp it only on lines that lack one.
+    pub fn remember_time(&mut self, at: Option<chrono::DateTime<chrono::Utc>>, key: &AttributeKey) {
+        self.remove(key);
+        if let Some(at) = at.filter(|t| t.timestamp_nanos_opt().is_some()) {
+            self.last_time = Some(at);
+        } else if let Some(last) = self.last_time {
+            self.set(key.clone(), last.to_rfc3339());
+        }
+    }
     /// Sets the harness version that wrote the file's later records.
     pub fn set_harness_version(&mut self, version: HarnessVersion) {
         self.harness_version = Some(version);
