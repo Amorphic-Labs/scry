@@ -356,9 +356,9 @@ pub(crate) fn stored_condition(prefix: KeyPrefix<'_>, ids: &str) -> String {
                 (SessionSet::In(sessions), true) => format!(" AND session_id IN {sessions}"),
                 // A row of no session is stored, if at all, among the null sessions the sort key
                 // keeps together, since every `event_id` belongs to one session: the fixture test
-                // `assert_one_session_and_row_per_key` holds it, and `EventId::for_extra_field`
-                // hashes the session into the id of `core_content_extra_fields`, the one
-                // session-sorted table whose `session_id` is Nullable.
+                // `assert_one_session_and_row_per_key` holds it, and `EventId::for_extra_field` and
+                // `EventId::for_uncounted_record` hash the session into the ids of the two
+                // session-sorted tables whose `session_id` is Nullable.
                 (SessionSet::Null, true) => " AND session_id IS NULL".to_owned(),
                 (SessionSet::In(_) | SessionSet::Null, false) | (SessionSet::Any, _) => {
                     String::new()
@@ -410,6 +410,7 @@ pub const fn sorts_by_session(table: CoreTable) -> bool {
         | CoreTable::Message
         | CoreTable::ContentMessages
         | CoreTable::ContentExtraFields
+        | CoreTable::UncountedRecord
         | CoreTable::ToolCall
         | CoreTable::ToolCallEnd
         | CoreTable::ToolCallDecision
@@ -3678,6 +3679,7 @@ per_core_table! {
     Error => CoreError,
     ContentErrors => ContentError,
     ContentExtraFields => ContentExtraField,
+    UncountedRecord => UncountedRecord,
     QuotaSample => QuotaSample,
     ScryMetric => ScryMetric,
     Host => Host,
@@ -3717,6 +3719,7 @@ impl TurnColumn {
             | CoreTable::ContentToolResults
             | CoreTable::ContentErrors
             | CoreTable::ContentExtraFields
+            | CoreTable::UncountedRecord
             | CoreTable::ToolCallShell
             | CoreTable::QuotaSample
             | CoreTable::ScryMetric

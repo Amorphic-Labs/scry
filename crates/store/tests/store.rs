@@ -847,6 +847,16 @@ impl Fixture {
                 "message.brand_new[].text".to_owned(),
                 r#"["héllo"]"#.to_owned(),
             ))),
+            CoreRow::UncountedRecord(Box::new(scry_schema::UncountedRecordRow {
+                header: self.at("synthetic.transcript"),
+                session_id: Some(session),
+                record_kind: Some(parsed("line")),
+                llm_call_id: None,
+                reason: scry_schema::UncountedReason::Damaged,
+                file: Some(parsed("/work/s-1.jsonl")),
+                line: Some(7),
+                source_offset: Some(4_096),
+            })),
         ]
     }
 }
@@ -951,8 +961,8 @@ async fn every_core_statement_runs_twice_without_changing_the_schema() {
     assert_eq!(schema(&client).await, first);
     assert_eq!(
         first.tables.len(),
-        75,
-        "7 raw tables, 48 core tables, core_link, core_pipeline_range, core_session_block, \
+        76,
+        "7 raw tables, 49 core tables, core_link, core_pipeline_range, core_session_block, \
          core_monitor_run, core_llm_call_line, core_session_fact, core_session_step, \
          core_slow_threshold, 4 dictionaries, the monitor_runs view and 7 records views"
     );
@@ -4640,6 +4650,7 @@ fn with_tenant(mut row: CoreRow, tenant: TenantId) -> CoreRow {
         CoreRow::Error(r) => &mut r.header,
         CoreRow::ContentErrors(r) => &mut r.header,
         CoreRow::ContentExtraFields(r) => &mut r.header,
+        CoreRow::UncountedRecord(r) => &mut r.header,
         CoreRow::QuotaSample(r) => &mut r.header,
         CoreRow::ScryMetric(r) => &mut r.header,
         CoreRow::Host(r) => &mut r.header,

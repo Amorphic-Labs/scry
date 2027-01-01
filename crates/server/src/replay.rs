@@ -63,7 +63,7 @@ use crate::normalize::{
 };
 use crate::repeat::Progress;
 use crate::scan::{PassBlocks, read_fitting};
-use crate::session_index::{SESSION_INDEX_VERSION, record_time, session_blocks};
+use crate::session_index::{SESSION_INDEX_VERSION, session_blocks};
 use crate::{App, Problem, ProblemKind, ServerConfig, SignInKey, Stores};
 use crate::{expiry, host, link};
 
@@ -2373,7 +2373,7 @@ impl SessionRecords {
                 .or_default()
                 .extend(nameless.map(place));
         }
-        self.newest = self.newest.max(records.iter().map(record_time).max());
+        self.newest = self.newest.max(records.iter().map(RawRecord::time).max());
     }
 
     /// The records of each of `owners`, the session's harness first, whose newest record alone says

@@ -23,6 +23,7 @@ mod shell;
 mod source;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
+mod uncounted;
 
 pub use cursor::{AgentCursor, DatabaseCursor, FileContext, FileCursor, FileFingerprint};
 pub use deleted::{DeletedSession, DeletedSessions, DeletedSessionsError, DeletionCause, Listed};

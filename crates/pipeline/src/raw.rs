@@ -54,6 +54,16 @@ impl RawRecord {
         log.attributes.get(envelope::OFFSET)?.parse().ok()
     }
 
+    /// When it happened, as its raw table keeps it: a log's `Timestamp`, which for a wrapped record is
+    /// when the agent read it, a span's start or a metric point's time.
+    pub fn time(&self) -> DateTime<Utc> {
+        match &self.signal {
+            RawSignal::Log(log) => log.timestamp,
+            RawSignal::Span(span) => span.start,
+            RawSignal::Metric(metric) => metric.time,
+        }
+    }
+
     /// Masks in `rows`' content and labels each copy of a value the `scry.secret.*` tags of the
     /// record or of its resource name, so no content row holds a tagged value outside its `secrets`
     /// column and no title, branch, hook command or artifact address holds one at all.
