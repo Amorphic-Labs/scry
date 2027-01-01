@@ -275,14 +275,53 @@ pub(crate) enum IdleWait {
     Poll,
     /// Wake early without postponing the next poll. A closed sender leaves polling in place.
     OnChange(watch::Receiver<()>),
-    /// Run on each change, after a failure too, and start the wait again, so the interval passes
-    /// only while no change comes.
-    After(watch::Receiver<()>),
+    /// Follow call lines when present, even after a failure. Open pages shorten the poll.
+    Settle {
+        open_pages: watch::Receiver<usize>,
+        after: Option<watch::Receiver<()>>,
+    },
+}
+
+impl IdleWait {
+    /// Wake a background pass on the first open page. After a watched pass, even
+    /// reconnects wait out the three seconds. Closing the last page leaves only
+    /// the regular deadline and any call lines notification.
+    async fn wake(&mut self, was_watched: bool, has_passed: bool) {
+        match self {
+            Self::Poll => {}
+            Self::OnChange(changes) => {
+                if has_passed && changes.changed().await.is_ok() {
+                    return;
+                }
+            }
+            Self::Settle { open_pages, after } => {
+                let page = async {
+                    if was_watched {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                    open_pages.wait_for(|&count| count > 0).await.map(|_| ())
+                };
+                let followed = async {
+                    if let Some(passes) = after
+                        && passes.changed().await.is_ok()
+                    {
+                        return;
+                    }
+                    std::future::pending::<()>().await;
+                };
+                tokio::select! {
+                    Ok(()) = page => return,
+                    () = followed => return,
+                }
+            }
+        }
+        std::future::pending::<()>().await;
+    }
 }
 
 /// Runs `pass` until `cancel` fires. Progress repeats immediately, an idle pass follows
 /// `wait`, and failures and panics wait the full interval `every` even when changes arrive,
-/// unless `wait` is [`IdleWait::After`].
+/// unless `wait` is [`IdleWait::Settle`].
 /// Each pass runs in its own task, so a panic in harness code ends only that pass.
 /// A cancelled pass is aborted where it stands: its cursor's
 /// lock is released on a task of its own and a saved plan stays saved for the next run.
@@ -299,6 +338,8 @@ pub(crate) async fn repeat<F, E>(
 {
     let mut next_poll = None;
     loop {
+        let was_watched =
+            matches!(&wait, IdleWait::Settle { open_pages, .. } if *open_pages.borrow() > 0);
         let mut task = AbortOnDropHandle::new(tokio::spawn(pass().instrument(Span::current())));
         let joined = tokio::select! {
             () = cancel.cancelled() => None,
@@ -339,19 +380,10 @@ pub(crate) async fn repeat<F, E>(
             _ => tokio::time::sleep(every),
         };
         let kept_deadline = matches!(wait, IdleWait::OnChange(_)).then(|| poll.deadline());
-        let change = async {
-            if let IdleWait::OnChange(receiver) | IdleWait::After(receiver) = &mut wait
-                && (has_passed || kept_deadline.is_none())
-                && receiver.changed().await.is_ok()
-            {
-                return;
-            }
-            std::future::pending::<()>().await;
-        };
         tokio::select! {
             () = cancel.cancelled() => return,
             () = poll => next_poll = None,
-            () = change => next_poll = kept_deadline,
+            () = wait.wake(was_watched, has_passed) => next_poll = kept_deadline,
         }
     }
 }
@@ -513,7 +545,10 @@ mod tests {
         let looped = tokio::spawn(repeat(
             cancel.clone(),
             Duration::from_secs(120),
-            IdleWait::After(passes_before),
+            IdleWait::Settle {
+                open_pages: watch::Sender::new(0).subscribe(),
+                after: Some(passes_before),
+            },
             move || {
                 let is_first = started.fetch_add(1, Ordering::Relaxed) == 0;
                 async move {
