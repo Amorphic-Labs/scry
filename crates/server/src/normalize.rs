@@ -475,7 +475,8 @@ pub(crate) async fn run_off_workers<T: Send + 'static>(
 /// Maps each of `records` with every one of `normalizers` that reads its stream of its table, in
 /// record order. Calls `session_of` once per record in input order, even for records no normalizer
 /// reads. Each normalizer counts the records it accounts for into its entry of `counts`. All rows
-/// of a record share its session lookup and secret tags.
+/// of a record share its session lookup and secret tags. A record is read as
+/// [`RawRecord::readable`] gives it.
 pub(crate) fn map_records(
     normalizers: &[Arc<dyn Normalizer>],
     records: &[RawRecord],
@@ -484,6 +485,7 @@ pub(crate) fn map_records(
 ) -> Vec<CoreRow> {
     let mut rows = Vec::new();
     for record in records {
+        let record = &*record.readable();
         let first = rows.len();
         let session = session_of(record);
         for normalizer in normalizers

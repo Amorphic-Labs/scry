@@ -19,6 +19,7 @@ mod link;
 mod live;
 mod normalize;
 mod raw;
+mod repair;
 mod shell;
 mod source;
 #[cfg(any(test, feature = "test-util"))]
@@ -52,6 +53,7 @@ pub use raw::{
     RawInput, RawLog, RawMetric, RawRecord, RawSignal, RawSpan, RawSpanEvent,
     is_tracing_default_name,
 };
+pub use repair::repaired_line;
 pub use shell::shell_row;
 pub use source::{
     Captured, Position, SinkClosedError, Source, SourceCtx, SourceDescriptor, SourceError,

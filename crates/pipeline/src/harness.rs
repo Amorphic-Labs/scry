@@ -544,10 +544,10 @@ pub struct NativeIds {
     pub tool_call: Option<NativeId>,
 }
 
-/// The session `harness`'s ids place `record` in, with the id its normalizers derive; `None`
-/// when they name none.
+/// The session `harness`'s ids place `record` in, read as its normalizers read it
+/// ([`RawRecord::readable`]), with the id they derive; `None` when they name none.
 pub fn record_session(harness: &dyn Harness, record: &RawRecord) -> Option<SessionId> {
-    let native = harness.ids(record).session?;
+    let native = harness.ids(&record.readable()).session?;
     Some(SessionId::derive(
         Owner::Harness(&harness.def().kind),
         &[&native],
