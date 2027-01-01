@@ -54,6 +54,8 @@ pub struct SessionStates {
     inner: Mutex<Inner>,
     changed: Notify,
     pub(crate) relist: watch::Sender<()>,
+    #[cfg(test)]
+    pub(crate) listings: watch::Sender<BTreeMap<std::path::PathBuf, u64>>,
     table: watch::Sender<Arc<StateTable>>,
 }
 
