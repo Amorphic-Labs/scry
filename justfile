@@ -602,6 +602,7 @@ declared-fields:
 record harness version:
     python3 -B tools/recorder/record.py "{{harness}}" "{{version}}"
     SCRY_RECORDINGS="$PWD/target/recordings/{{harness}}" cargo test --locked -p "scry-harness-{{harness}}" --test recordings -- --ignored
+    cargo test --locked -p scry-known-totals --test recordings
 
 # The scorecard's checks: every metric query against synthetic rows in a scratch database of the
 # dev stores, the runner end to end against a stand-in API, and the grading from fixed rows.

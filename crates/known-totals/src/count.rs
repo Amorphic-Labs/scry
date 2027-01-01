@@ -128,6 +128,8 @@ const THREAD_START: usize = "rollout-2026-08-20T09-00-00-".len();
 /// One of the lines a transcript writes for a call while its reply streams.
 struct TranscriptLine {
     call: CountedCall,
+    /// Older interactive forks copy the first turn's timestamps but leave out its prompt marker.
+    has_prompt_marker: bool,
     /// Whether the line is this session's own, and not copied from another.
     is_own: bool,
     /// Whether the reply had ended, so its output is final.
@@ -145,14 +147,17 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
     let mut by_id: BTreeMap<String, Vec<TranscriptLine>> = BTreeMap::new();
     for file in files {
         let mut in_file: Vec<TranscriptLine> = Vec::new();
+        let mut has_prompt_marker = false;
         for (number, line) in lines(&file) {
+            has_prompt_marker |= line["type"] == "last-prompt";
             let agent = text(&line, "agentId").filter(|_| line["isSidechain"] != false);
             let Some(session) = agent.or_else(|| text(&line, "sessionId")) else {
                 continue;
             };
             sessions.insert(session.clone());
-            let original = text(&line["forkedFrom"], "sessionId")
-                .or_else(|| text(&line, "requestSessionId"))
+            let original = text(&line, "requestSessionId")
+                .filter(|_| line["isSidechain"] != true)
+                .or_else(|| text(&line["forkedFrom"], "sessionId"))
                 .filter(|original| *original != session);
             if let (None, Some(time)) = (&original, text(&line, "timestamp")) {
                 let first = first_times.entry(session.clone()).or_insert(time.clone());
@@ -161,12 +166,7 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
                 }
             }
             let message = &line["message"];
-            let results = message["content"].as_array().into_iter().flatten();
-            if results
-                .filter_map(|result| result["content"].as_array())
-                .flatten()
-                .any(|said| said["text"] == FORK_STARTED)
-            {
+            if is_fork_start(message) {
                 for copy in &mut in_file {
                     copy.is_own = false;
                 }
@@ -195,8 +195,11 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
                 (tokens.output, reasoning) = (0, 0);
             }
             in_file.push(TranscriptLine {
+                has_prompt_marker,
+                is_own: original.is_none(),
                 call: CountedCall {
-                    session,
+                    // A copied reply may be the only surviving record of the request.
+                    session: original.unwrap_or(session),
                     id,
                     path: file.path.clone(),
                     line: number,
@@ -204,7 +207,6 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
                     tokens,
                     reasoning,
                 },
-                is_own: original.is_none(),
                 has_ended,
             });
         }
@@ -215,13 +217,13 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
     let calls = by_id
         .into_values()
         .filter_map(|lines| {
-            let oldest = |line: &TranscriptLine| {
-                let session = &line.call.session;
-                (first_times.get(session).cloned(), session.clone())
-            };
             let owner = lines
                 .iter()
-                .min_by_key(|line| (!line.is_own, oldest(line)))
+                .min_by_key(|line| {
+                    let session = &line.call.session;
+                    let first = first_times.get(session);
+                    (!line.is_own, first, !line.has_prompt_marker, session)
+                })
                 .map(|line| line.call.session.clone())?;
             lines
                 .into_iter()
@@ -229,6 +231,7 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
                 .max_by_key(|line| {
                     (
                         line.has_ended,
+                        line.is_own,
                         line.call.tokens.prompt(),
                         line.call.tokens.output,
                     )
@@ -237,6 +240,14 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
         })
         .collect();
     CountedFiles { calls, sessions }
+}
+
+fn is_fork_start(message: &Value) -> bool {
+    let results = message["content"].as_array().into_iter().flatten();
+    results
+        .filter_map(|result| result["content"].as_array())
+        .flatten()
+        .any(|said| said["text"] == FORK_STARTED)
 }
 
 /// What `usage` counts, or the requests it was made of when it lists them.
@@ -650,6 +661,24 @@ mod tests {
                     "{harness:?} {troubles:?}, seed {seed}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_copied_answer_names_its_requester_when_only_the_fork_survives() {
+        let harness = Harness::ClaudeCode;
+        let history = History::invent(harness, &[Trouble::UnmarkedFork], 1);
+        let [_, fork] = &history.files[..] else {
+            panic!("an original and a fork");
+        };
+        let calls = CountedFiles::of(harness, [fork.clone()]).calls;
+        assert_eq!(calls.len(), history.calls.len());
+        for call in &history.calls {
+            assert!(
+                calls
+                    .iter()
+                    .any(|found| found.id == call.id && found.session == call.session)
+            );
         }
     }
 
