@@ -3,6 +3,7 @@
 
 mod capture;
 mod link;
+mod live;
 mod normalize;
 mod request_hash;
 
@@ -63,6 +64,11 @@ impl Harness for ClaudeCode {
 
     fn ids(&self, raw: &RawRecord) -> NativeIds {
         capture::ids(raw)
+    }
+
+    fn live_readers(&self, roots: &Roots) -> Vec<Box<dyn scry_pipeline::LiveReader>> {
+        let config = roots.resolve(&(&self.def().kind).into(), &capture::config_dir());
+        vec![Box::new(live::Sessions(config))]
     }
 
     fn sources(&self, roots: &Roots) -> Vec<Box<dyn Source>> {

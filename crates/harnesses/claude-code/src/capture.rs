@@ -35,7 +35,7 @@ const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 const TESTED_VERSION: &str = "2.1.358";
 
 /// The config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`. Transcripts live under it.
-fn config_dir() -> RootSpec {
+pub(crate) fn config_dir() -> RootSpec {
     RootSpec {
         env: CONFIG_DIR_ENV.into(),
         default: PathBuf::from(".claude"),
