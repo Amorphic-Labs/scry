@@ -1,0 +1,12 @@
+Take the first block's output count before the stop line can supply the final count.
+just test scry-harness-claude-code
+
+--- a/crates/harnesses/claude-code/src/normalize/conversation/transcript.rs
++++ b/crates/harnesses/claude-code/src/normalize/conversation/transcript.rs
+@@ -1908,5 +1908,5 @@
+             reasoning_effort: entry.effort.clone(),
+             output_reasoning,
+-            tokens: usage.counts.buckets(has_stopped),
++            tokens: usage.counts.buckets(true),
+             service_tier: usage.service_tier.clone(),
+             claude_code_inference_geo: usage.inference_geo.clone(),

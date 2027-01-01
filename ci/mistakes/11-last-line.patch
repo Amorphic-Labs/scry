@@ -1,0 +1,12 @@
+Wait for a newline even after the final JSON object is complete.
+just test scry-agent
+
+--- a/crates/agent/src/tail.rs
++++ b/crates/agent/src/tail.rs
+@@ -818,5 +818,5 @@
+                 // Only the last object can still be growing. Earlier ones are ready even if
+                 // the writer stopped halfway through the next.
+-                if !text.ends_with(b"\n") && !is_json_object(text) {
++                if !text.ends_with(b"\n") && (to == buffer.len() || !is_json_object(text)) {
+                     tracked.partial_end = tracked.offset + text.len() as u64;
+                     return Ok(ReadStop::End);

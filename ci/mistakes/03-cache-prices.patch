@@ -1,0 +1,17 @@
+Look up the other cache lifetime's rate for each write.
+just test-int scry-feature-usage-cost
+
+--- a/crates/query/src/call_sql.rs
++++ b/crates/query/src/call_sql.rs
+@@ -1434,5 +1434,10 @@
+ /// The price in force for one bucket of the current line, nano-dollars per million tokens, or
+ /// null: the exact service tier and region first, then a price that names neither.
+-fn price_sql(bucket: &str) -> String {
++fn price_sql(bucket: &str) -> String {
++    let bucket = match bucket {
++        "cache_write_5m" => "cache_write_1h",
++        "cache_write_1h" => "cache_write_5m",
++        other => other,
++    };
+     let lookup = |tier: &str, region: &str| {
+         format!(

@@ -1,0 +1,13 @@
+Record every deletion as dropping usage, even when the session kept it.
+just test scry-pipeline
+
+--- a/crates/pipeline/src/deleted.rs
++++ b/crates/pipeline/src/deleted.rs
+@@ -229,5 +229,6 @@
+                 }
+             }
+-            Some(Change::Deleted(deleted))
++            deleted.keeps_usage = false;
++            Some(Change::Deleted(deleted))
+         })
+         .map(drop)

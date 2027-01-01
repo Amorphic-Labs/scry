@@ -1,0 +1,12 @@
+Give a subagent's model call to the root session in its transcript.
+just test scry-harness-claude-code
+
+--- a/crates/harnesses/claude-code/src/normalize/conversation/transcript.rs
++++ b/crates/harnesses/claude-code/src/normalize/conversation/transcript.rs
+@@ -1757,5 +1757,5 @@
+         }
+         if let Some(call) = call {
+-            rows.extend(self.call(entry, call, entry.ids().chain().session));
++            rows.extend(self.call(entry, call, &entry.session_id));
+         }
+         if let Some(reason) = entry.uncounted_reason() {
