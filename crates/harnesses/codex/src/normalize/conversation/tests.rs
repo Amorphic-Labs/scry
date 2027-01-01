@@ -77,8 +77,14 @@ fn rollout_records(path: &Path, text: &str, first_block: u64) -> Vec<RawRecord> 
     let mut ctx = FileContext::default();
     let mut offset = 0;
     let mut records = Vec::new();
-    for (block, line) in (first_block..).zip(text.lines()) {
+    let mut lines = (first_block..).zip(text.lines()).peekable();
+    while let Some((block, line)) = lines.next() {
         file_context(surface(), line.as_bytes(), &mut ctx);
+        if let Some(finish) = scry_pipeline::Harness::following_line(&crate::Codex::default(), &ctx)
+            && let Some((_, next)) = lines.peek()
+        {
+            finish(&mut ctx, next.as_bytes());
+        }
         let resource = ctx
             .harness_version()
             .map(|version| (envelope::HARNESS_VERSION.to_owned(), version.to_string()))
@@ -3327,7 +3333,7 @@ fn every_conversation_normalizer_is_at_its_version() {
         .iter()
         .map(|normalizer| (normalizer.id().to_string(), normalizer.version()))
         .collect();
-    let expected = [("rollout", 11), ("otel", 12), ("hook", 6), ("quota", 3)]
+    let expected = [("rollout", 12), ("otel", 12), ("hook", 6), ("quota", 3)]
         .map(|(name, version)| (format!("codex.conversation.{name}"), version));
     assert_eq!(versions, expected);
 }

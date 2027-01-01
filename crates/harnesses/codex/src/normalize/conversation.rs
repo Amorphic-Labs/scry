@@ -18,13 +18,16 @@ pub(crate) use rollout::ReadKind;
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use scry_pipeline::{Normalizer, RawRecord, RowContext};
+use scry_pipeline::{Normalizer, RawRecord, RowContext, token_count};
 use scry_schema::{
     AttributeKey, CoreRow, CoreTable, EventId, HarnessKind, LlmCallRow, NativeId, Owner,
     QuotaSampleRow, QuotaSource, QuotaWindow, SessionId, Speed, StepHeader, StepStatus,
     TokenBuckets, TokenCheck, TurnId,
 };
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
+
+use crate::capture::is_past_a_call;
 
 pub(crate) fn normalizers() -> Vec<Box<dyn Normalizer>> {
     vec![
@@ -96,18 +99,67 @@ fn speed_of(tier: &str) -> Option<Speed> {
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[expect(clippy::struct_field_names, reason = "the fields are Codex's own keys")]
 struct Usage {
+    #[serde(deserialize_with = "count")]
     input_tokens: u64,
+    #[serde(deserialize_with = "count")]
     cached_input_tokens: u64,
     /// Absent before Codex counted cache writes.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     cache_write_input_tokens: u64,
+    #[serde(deserialize_with = "count")]
     output_tokens: u64,
     /// The part of `output_tokens` spent reasoning; absent where Codex's record leaves it out.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "token_count")]
     reasoning_output_tokens: Option<u64>,
 }
 
+/// A count Codex always writes, read as [`token_count`] reads one.
+fn count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    token_count(deserializer)?.ok_or_else(|| D::Error::custom("a token count is null"))
+}
+
 impl Usage {
+    /// The counts in the order Codex adds them up, a missing one 0.
+    fn counts(self) -> [u64; 5] {
+        let Self {
+            input_tokens,
+            cached_input_tokens,
+            cache_write_input_tokens,
+            output_tokens,
+            reasoning_output_tokens,
+        } = self;
+        [
+            input_tokens,
+            cached_input_tokens,
+            cache_write_input_tokens,
+            output_tokens,
+            reasoning_output_tokens.unwrap_or(0),
+        ]
+    }
+
+    /// The usage that [`Self::counts`] gives `counts` of.
+    const fn of(counts: [u64; 5]) -> Self {
+        let [
+            input_tokens,
+            cached_input_tokens,
+            cache_write_input_tokens,
+            output_tokens,
+            reasoning,
+        ] = counts;
+        Self {
+            input_tokens,
+            cached_input_tokens,
+            cache_write_input_tokens,
+            output_tokens,
+            reasoning_output_tokens: Some(reasoning),
+        }
+    }
+
+    /// Whether it names a count that `model` can't have taken or written ([`is_past_a_call`]).
+    fn is_implausible(self, model: Option<&str>) -> bool {
+        is_past_a_call(self.counts(), model)
+    }
+
     /// scry's exclusive buckets. Cache reads come out of input first, then the cache writes,
     /// capped at what input has left (`AgentsView` #2083). Codex states no cache lifetime, so
     /// writes count as OpenAI's default in-memory five-minute cache, and the one-hour bucket,

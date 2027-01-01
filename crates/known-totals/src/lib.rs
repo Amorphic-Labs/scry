@@ -199,12 +199,6 @@ pub const MISCOUNTED: &[Miscount] = &[
     },
     Miscount {
         harness: Harness::Codex,
-        troubles: &[Trouble::DecimalCounts],
-        differences: "call 1 1/0, call 2 1/0, call 3 1/0",
-        instead: "a count with a decimal point makes its line malformed, so no reply counts",
-    },
-    Miscount {
-        harness: Harness::Codex,
         troubles: &[Trouble::UnmarkedFork],
         differences: "call 4 1/0, call 5 1/0",
         instead: "every line counts as a copy until one of the lost ones, so the fork's own replies are \
@@ -224,26 +218,21 @@ pub const MISCOUNTED: &[Miscount] = &[
     },
     Miscount {
         harness: Harness::Codex,
+        troubles: &[
+            Trouble::MissingUsageRecords,
+            Trouble::Fork,
+            Trouble::ClockStep,
+        ],
+        differences: "",
+        instead: "the same ends the copy, and nothing but the running totals says whose the copied calls are",
+    },
+    Miscount {
+        harness: Harness::Codex,
         troubles: &[Trouble::ForkWithoutFirstLine],
         differences: "session 3 1/0, call 1 nanoUSD 148630250/113476200, call 2 nanoUSD 91389250/68391400, \
             call 3 nanoUSD 113336250/78281000",
         instead: "the fork has no session row and its copies count as its own lines: the original's calls get the fork's day and its \
          prices when its file is read first, and count again where only running totals tell them",
-    },
-    Miscount {
-        harness: Harness::Codex,
-        troubles: &[Trouble::AbsurdCounts],
-        differences: "resp_000055f070ab1cbbf170 in session 1 calls 0/1 nanoUSD 0/4500000000063780000 output \
-            0/2126 read 0/9000000000000000 reasoning 0/1617, resp_0000db0215941d86a66f in session 1 \
-            calls 0/1 input 0/1011 nanoUSD 0/18446744073709551615 output 0/18446744073709551615 read \
-            0/37810 reasoning 0/320 write5m 0/513",
-        instead: "counts up to 2^64 are summed",
-    },
-    Miscount {
-        harness: Harness::Codex,
-        troubles: &[Trouble::MissingUsageRecords],
-        differences: "call 1 1/0, call 2 1/0, call 3 1/0",
-        instead: "the running totals of a release that writes usage records are never read",
     },
 ];
 

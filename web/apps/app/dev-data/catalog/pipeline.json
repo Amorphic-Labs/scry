@@ -1240,7 +1240,7 @@
       "scan_version": null,
       "streams": ["codex.rollout"],
       "table": "raw_otel_logs",
-      "version": 11
+      "version": 12
     },
     {
       "id": "codex.tools.cell",
