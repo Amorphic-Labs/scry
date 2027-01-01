@@ -626,7 +626,7 @@ fn current_lines_sql(
 /// - `model`, now the line's: the iteration's, else the call's; `call_model`, the call's own (the
 ///   served, else the requested), the same on each of its lines; `priced_model`, the model whose
 ///   prices apply: the model's alias (`model_aliases`) first, then the model itself when `prices`
-///   holds its own rows, else the price catalog's model of that name ([`MODEL_SPELLING`]), else the
+///   holds its own rows, else the price catalog's model of that name (`MODEL_SPELLING`), else the
 ///   model itself; `is_aliased` when that isn't `model`.
 /// - The line's five buckets (nullable: null is unknown; a call's output is its row's, else its
 ///   Claude Code end fact's), `prompt_tokens` (its input side), `prompt_tier` (`base` or `long`),
@@ -776,7 +776,7 @@ impl TokenBucket {
 
 /// The model a row's `named_model`, an id as its provider spells it, is priced as: itself when
 /// prices hold its own rows, else the catalog model a rule names by the whole id, else the model of
-/// the name the id spells ([`MODEL_SPELLING`]) when prices hold that one's rows or a rule names it,
+/// the name the id spells (`MODEL_SPELLING`) when prices hold that one's rows or a rule names it,
 /// else `named_model` itself, which has no price. It reads rows that have `spelled_model`, that
 /// name, beside `named_model`.
 ///
@@ -809,7 +809,7 @@ fn priced_model_sql() -> String {
 }
 
 /// The name of the model the SQL expression `model` holds the id of, without its provider's marks
-/// and its day ([`MODEL_SPELLING`]).
+/// and its day (`MODEL_SPELLING`).
 fn spelled_model_sql(model: &str) -> String {
     // The ClickHouse client takes a `?` for a value to bind, so the pattern writes it as its code.
     let pattern = MODEL_SPELLING.replace('\\', r"\\").replace('?', r"\x3F");
