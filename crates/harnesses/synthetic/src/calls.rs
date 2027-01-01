@@ -45,6 +45,7 @@ fn read(raw: &RawRecord) -> CallReading {
         return Ok(Vec::new());
     };
     let line: Line = serde_json::from_str(&log.body).map_err(|_| Damaged)?;
+    line.ts.timestamp_nanos_opt().ok_or(Damaged)?;
     let owner = Owner::Harness(&DEF.kind);
     let session = SessionId::derive(owner, &[&line.session_id]);
     let holds = match line.body {

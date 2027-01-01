@@ -375,7 +375,12 @@ fn telemetry(raw: &RawRecord) -> CallReading {
         .ok_or(Damaged)?;
     let reading = Reading {
         session: session_id(&thread),
-        at: time.as_str().parse().map_err(|_| Damaged)?,
+        at: time
+            .as_str()
+            .parse::<DateTime<Utc>>()
+            .ok()
+            .filter(|at| at.timestamp_nanos_opt().is_some())
+            .ok_or(Damaged)?,
         model: text("model"),
         tier,
         origin: LineOrigin::ModelTelemetry,

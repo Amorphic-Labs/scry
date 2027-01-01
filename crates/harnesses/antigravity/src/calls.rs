@@ -37,6 +37,7 @@ fn read(raw: &RawRecord) -> CallReading {
     let owner = Owner::Harness(&HarnessKind::Antigravity);
     let session = SessionId::derive(owner, &[&native]);
     let step: Line = serde_json::from_str(&log.body).map_err(|_| Damaged)?;
+    step.created_at.timestamp_nanos_opt().ok_or(Damaged)?;
     let line = |holds| CallLine {
         session,
         at: step.created_at,

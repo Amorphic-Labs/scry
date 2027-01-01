@@ -70,6 +70,7 @@ fn update(raw: &RawRecord) -> CallReading {
         Some(ms) => DateTime::from_timestamp_millis(ms),
         None => DateTime::from_timestamp(timestamp.ok_or(Damaged)?, 0),
     }
+    .filter(|at| at.timestamp_nanos_opt().is_some())
     .ok_or(Damaged)?;
     let session = session_id(&native);
     let line = |holds| CallLine { session, at, holds };

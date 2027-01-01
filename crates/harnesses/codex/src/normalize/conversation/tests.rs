@@ -3342,6 +3342,21 @@ fn every_conversation_normalizer_is_at_its_version() {
 }
 
 #[test]
+fn an_event_time_outside_nanoseconds_cannot_enter_a_call_list() {
+    let read = crate::calls::STREAMS[1].read;
+    let mut raw = otel_log_records(&fixture())
+        .into_iter()
+        .find(|raw| read(raw).is_ok_and(|lines| !lines.is_empty()))
+        .expect("a response");
+    let RawSignal::Log(log) = &mut raw.signal else {
+        unreachable!()
+    };
+    log.attributes
+        .insert("event.timestamp".into(), "2500-01-01T00:00:01Z".into());
+    assert!(read(&raw).is_err());
+}
+
+#[test]
 fn completed_events_cover_only_their_model() {
     let records = otel_log_records(&fixture());
     let lines: Vec<_> = records

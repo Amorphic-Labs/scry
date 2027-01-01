@@ -676,6 +676,13 @@ mod tests {
     }
 
     #[test]
+    fn a_call_time_outside_nanoseconds_cannot_enter_a_call_list() {
+        let body =
+            r#"{"type":"call","session_id":"example","call_id":"one","ts":"2500-01-01T00:00:00Z"}"#;
+        assert!((crate::calls::STREAMS[0].read)(&log("", body, &[])).is_err());
+    }
+
+    #[test]
     fn missing_tokens_are_distinct_from_an_explicit_zero() {
         let read = |output: &str| {
             let body = format!(

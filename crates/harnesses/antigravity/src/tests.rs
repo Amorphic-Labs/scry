@@ -672,6 +672,15 @@ proptest! {
 }
 
 #[test]
+fn a_planner_time_outside_nanoseconds_cannot_enter_a_call_list() {
+    let raw = records(
+        CONVERSATION,
+        r#"{"type":"PLANNER_RESPONSE","created_at":"2500-01-01T00:00:01Z","step_index":1}"#,
+    );
+    assert!((calls::STREAMS[0].read)(&raw[0]).is_err());
+}
+
+#[test]
 fn the_planner_call_survives_unreadable_tool_arguments() {
     let raw = records(
         CONVERSATION,

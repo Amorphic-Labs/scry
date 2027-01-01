@@ -345,6 +345,15 @@ async fn detection_finds_the_first_dotted_number_its_binary_prints() {
 }
 
 #[test]
+fn a_tool_time_outside_nanoseconds_cannot_enter_a_call_list() {
+    let raw = update(
+        &mut FileContext::default(),
+        r#"{"timestamp":16725225600,"params":{"sessionId":"example","update":{"sessionUpdate":"tool_call","toolCallId":"one"}}}"#,
+    );
+    assert!((calls::STREAMS[0].read)(&raw).is_err());
+}
+
+#[test]
 fn a_request_across_midnight_counts_on_the_day_it_started() {
     let raw = event("grok_code.api_request", &[("duration_ms", "3000")]);
     let lines = (calls::STREAMS[1].read)(&raw).expect("usage");
