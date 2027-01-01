@@ -1307,10 +1307,16 @@ async fn a_secret_purge_rederives_the_rows_of_a_connectors_masked_record() {
         ts: later(),
     };
     r.write_foreign([origin.session(session, None)]).await;
-    r.insert_logs(&[Log {
-        stream: EventsConnector::stream().to_string(),
-        ..Log::tagged(format!("a:9:title_{secret}"), &secret)
-    }])
+    // Masking hides a tagged secret in a title, so the connector's copy is one the sanitizer left
+    // untagged, beside a tagged one elsewhere.
+    r.insert_logs(&[
+        Log {
+            stream: EventsConnector::stream().to_string(),
+            attributes: Vec::new(),
+            ..Log::tagged(format!("a:9:title_{secret}"), &secret)
+        },
+        Log::tagged(format!("b:1:tagged_{secret}"), &secret),
+    ])
     .await;
     r.normalize_connector(&EventsConnector::new(1)).await;
     assert_eq!(r.titles("a").await, [format!("v1:title_{secret}")]);

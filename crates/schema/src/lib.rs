@@ -56,10 +56,10 @@ pub use entity::{
     SessionBillingRow, SessionBlockRow, SessionColumn, SessionEndRow, SessionEventKind,
     SessionEventRow, SessionHookRow, SessionMetricRow, SessionOrchestratorRow, SessionRow,
     ShellParseStatus, ShellStage, SkillName, Speed, StepHeader, StepStatus, StoredResult,
-    TableRows, Temporality, TokenBuckets, TokenCheck, ToolCallDecisionRow, ToolCallEndRow,
-    ToolCallOtelRow, ToolCallRow, ToolCallShellRow, ToolCategory, ToolKind, ToolName,
-    TraceParentSource, TurnEndRow, TurnRow, TurnStarter, Unit, UnitKind, WaitEndRow, WaitKind,
-    WaitRow, Withheld,
+    TITLE_EVENT_KINDS, TableRows, Temporality, TokenBuckets, TokenCheck, ToolCallDecisionRow,
+    ToolCallEndRow, ToolCallOtelRow, ToolCallRow, ToolCallShellRow, ToolCategory, ToolKind,
+    ToolName, TraceParentSource, TurnEndRow, TurnRow, TurnStarter, Unit, UnitKind, WaitEndRow,
+    WaitKind, WaitRow, Withheld,
 };
 pub use event_id::{
     AnyEntity, ClaudeCodeApiRequestId, Entity, EventId, InvalidHexIdError, InvalidSha256HashError,

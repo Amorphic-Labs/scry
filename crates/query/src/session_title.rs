@@ -1,12 +1,10 @@
 //! The one rule for a session's title, which every reader of titles reads it through.
 
-use scry_schema::{ANTIGRAVITY_OBSERVED_NS_ATTRIBUTE, ANTIGRAVITY_TITLE_EVENT_KIND};
+use scry_schema::{
+    ANTIGRAVITY_OBSERVED_NS_ATTRIBUTE, ANTIGRAVITY_TITLE_EVENT_KIND, TITLE_EVENT_KINDS,
+};
 
 use crate::TenantCondition;
-
-/// Claude Code's `TitleKind` events, lowest rank first. Other events such as
-/// `git_branch` store text in the same column but never name the session.
-const TITLE_KINDS: [&str; 3] = ["ai-title", "custom-title", "agent-name"];
 
 /// The order that makes a row newer than another of its subject: its time, then its raw block
 /// and offset among rows of one time.
@@ -42,7 +40,7 @@ pub fn antigravity_summary_order_sql() -> String {
 /// `session_id`, such as `session_id IN (…)`, which keeps the read to those sessions through each
 /// table's sort key.
 pub fn session_titles_sql(tenant_condition: TenantCondition, session_condition: &str) -> String {
-    let kinds = TITLE_KINDS.map(|kind| format!("'{kind}'")).join(", ");
+    let kinds = TITLE_EVENT_KINDS.map(|kind| format!("'{kind}'")).join(", ");
     format!(
         "(SELECT titled_session_id, toNullable(argMax(title, rank)) AS ranked_title \
          FROM (SELECT session_id AS titled_session_id, assumeNotNull(title) AS title, \

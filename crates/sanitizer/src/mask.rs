@@ -202,6 +202,28 @@ impl RecordSecrets {
         *secrets = masked.into();
     }
 
+    /// Masks the runs [`Self::mask`] would in `label`, a text whose row keeps no secrets, such as a
+    /// session's title. Each becomes `[secret:<rule>]`, with no index, since nothing reveals it.
+    pub fn mask_label<L: AsRef<str> + From<String>>(&self, label: &mut L) {
+        let text = label.as_ref();
+        let runs = self.runs(text);
+        if runs.is_empty() {
+            return;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut done = 0;
+        for Run {
+            start, end, rule, ..
+        } in runs
+        {
+            out.push_str(&text[done..start]);
+            write!(out, "[secret:{}]", rule_name(&self.rules[rule])).expect("writing to a String");
+            done = end;
+        }
+        out.push_str(&text[done..]);
+        *label = out.into();
+    }
+
     /// The runs of `text` to mask, in order and apart.
     ///
     /// Takes time in proportion to `text`, whatever the secrets: a page an agent fetched may hold
@@ -365,16 +387,12 @@ pub struct Placeholder<'a> {
 }
 
 impl<'a> Placeholder<'a> {
-    /// The placeholder of the `index`th secret, tagged by `rule`. A tag reaches the server from any
-    /// sender, so a rule with a byte that could end the placeholder or a JSON string is spelled
-    /// `unknown`.
+    /// The placeholder of the `index`th secret, tagged by `rule`.
     fn new(rule: &'a str, index: usize) -> Self {
-        let rule = if !rule.is_empty() && rule.bytes().all(is_rule_byte) {
-            rule
-        } else {
-            "unknown"
-        };
-        Self { rule, index }
+        Self {
+            rule: rule_name(rule),
+            index,
+        }
     }
 
     /// Each placeholder in `text`, with its byte range.
@@ -398,6 +416,16 @@ impl<'a> Placeholder<'a> {
 impl std::fmt::Display for Placeholder<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "[secret:{}:{}]", self.rule, self.index)
+    }
+}
+
+/// `rule` as a placeholder spells it. A tag reaches the server from any sender, so a rule with a
+/// byte that could end the placeholder or a JSON string is spelled `unknown`.
+fn rule_name(rule: &str) -> &str {
+    if !rule.is_empty() && rule.bytes().all(is_rule_byte) {
+        rule
+    } else {
+        "unknown"
     }
 }
 
@@ -730,6 +758,19 @@ mod tests {
                 kept: vec![path],
             }
         );
+    }
+
+    #[test]
+    fn a_label_is_masked_without_an_index() {
+        let value = secret();
+        let secrets = RecordSecrets::new([tagged("test-rule", &value)]).expect("a secret");
+        let mut label: Box<str> = format!("rotate {value}, then {value}").into();
+        secrets.mask_label(&mut label);
+        assert_eq!(
+            &*label,
+            "rotate [secret:test-rule], then [secret:test-rule]"
+        );
+        assert_eq!(Placeholder::find_all(&label).count(), 0);
     }
 
     #[test]
