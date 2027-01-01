@@ -1313,18 +1313,20 @@ impl ClickHouse {
 
     /// The steps that replay every record of `harness`'s `streams`, each of a raw table, that its
     /// session index version `index_version` holds, newest first: each session, then the records
-    /// that name none, in groups of up to `STEP_BLOCKS` blocks of one raw table.
+    /// that name none, in groups of up to `STEP_BLOCKS` blocks of one raw table. A version
+    /// bump also clears the rows of sessions the new index no longer names.
     pub async fn read_replay_steps(
         &self,
         harness: &HarnessKind,
         index_version: u32,
         streams: &[(RawTable, StreamName)],
+        trigger: ReplayTriggerKind,
     ) -> Result<Vec<ReplayStep>, ClickHouseError> {
         let (tables, streams): (Vec<&str>, Vec<&str>) = streams
             .iter()
             .map(|(table, stream)| (table.as_str(), stream.as_str()))
             .unzip();
-        let within = "harness = {harness:String} AND index_version = {version:UInt32} \
+        let within = "harness = {harness:String} \
              AND has(arrayZip({tables:Array(String)}, {streams:Array(String)}), \
                (raw_table, stream))";
         let query = |sql: &str| {
@@ -1335,9 +1337,16 @@ impl ClickHouse {
                 .param("tables", &tables)
                 .param("streams", &streams)
         };
+        // A copy can be the last record indexed under its old owner. List that owner
+        // for the swap too, but read its blocks only from the current index.
+        let versions = if trigger == ReplayTriggerKind::VersionBump {
+            "index_version <= {version:UInt32}"
+        } else {
+            "index_version = {version:UInt32}"
+        };
         let sessions: Vec<IndexedSession> = query(&format!(
             "SELECT tenant_id, assumeNotNull(session_id) AS session FROM core_session_block \
-             WHERE {within} AND session_id IS NOT NULL \
+             WHERE {within} AND {versions} AND session_id IS NOT NULL \
              GROUP BY tenant_id, session_id ORDER BY max(ts) DESC, tenant_id, session_id"
         ))
         .fetch_all()
@@ -1345,7 +1354,8 @@ impl ClickHouse {
         .map_err(|e| self.error(e))?;
         let sessionless: Vec<ListedBlock> = query(&format!(
             "SELECT DISTINCT tenant_id, raw_table, block FROM core_session_block \
-             WHERE {within} AND session_id IS NULL ORDER BY tenant_id, raw_table, block"
+             WHERE {within} AND index_version = {{version:UInt32}} AND session_id IS NULL \
+             ORDER BY tenant_id, raw_table, block"
         ))
         .fetch_all()
         .await

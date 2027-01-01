@@ -750,8 +750,8 @@ const ASSISTANT: &[Field] = &[
         "requestNotRecorded",
         "core_llm_call attribute: the call's request has no `api-request` line",
     ),
-    // Only on a headless fork's copies: the session that asked for the answer.
-    Field::column("requestSessionId", "core_session.parent_session_id"),
+    // A queued fork's copy also names the fork's parent.
+    Field::column("requestSessionId", "core_llm_call.session_id"),
     Field::column("requestedModel", "core_llm_call.requested_model"),
     Field::gap(
         "promptCacheRequested",

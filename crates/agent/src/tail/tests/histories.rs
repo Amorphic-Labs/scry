@@ -12,8 +12,8 @@ use opentelemetry_proto::tonic::common::v1::{KeyValue, any_value};
 use scry_harness_claude_code::ClaudeCode;
 use scry_harness_codex::Codex;
 use scry_known_totals::{
-    Harness as HarnessName, History, HistoryFile, MISCOUNTED, Model, Random, Tokens, Totals,
-    Trouble, is_miscounted,
+    CountedFiles, Harness as HarnessName, History, HistoryFile, MISCOUNTED, Model, Random, Tokens,
+    Totals, Trouble, is_miscounted,
 };
 use scry_pipeline::{Normalizer, RawLog, RawRecord, RawSignal, envelope, test_util};
 use scry_schema::{CoreRow, EventId, HarnessKind, HostId, ModelId, NativeId, Owner, SessionId};
@@ -263,6 +263,52 @@ fn session_id(harness: HarnessName, session: &str) -> SessionId {
     let kind: HarnessKind = harness.as_str().parse().expect("a harness kind");
     let native: NativeId = session.parse().expect("a native id");
     SessionId::derive(Owner::Harness(&kind), &[&native])
+}
+
+/// Check every writer of a request, before deduplication could hide a second session claiming it.
+#[test]
+fn recorded_calls_belong_to_the_sessions_the_counter_found() {
+    for (name, harness) in HarnessName::ALL.into_iter().zip(harnesses()) {
+        assert_eq!(name.as_str(), harness.def().kind.as_str());
+        let normalizers = harness.normalizers();
+        let recordings = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../harnesses")
+            .join(name.as_str())
+            .join("tests/recordings");
+        for scenario in test_util::recorded_scenarios(&recordings) {
+            let files = test_util::recorded_files(&*harness, &scenario);
+            let records = files.iter().flat_map(|file| file.records(&*harness));
+            let mut writers = HashSet::new();
+            for record in records {
+                for row in test_util::rows(&normalizers, &record) {
+                    if let CoreRow::LlmCall(call) = row {
+                        writers.insert((call.request_id.to_string(), call.step.session_id));
+                    }
+                }
+            }
+            let files = files.into_iter().map(|file| HistoryFile {
+                path: file.path,
+                bytes: file.text.into_bytes(),
+            });
+            let counted = CountedFiles::of(name, files);
+            for call in counted.calls {
+                assert!(
+                    writers.remove(&(call.id, session_id(name, &call.session))),
+                    "{}",
+                    scenario.display()
+                );
+            }
+            let unmarked = ["2.1.302", "2.1.310", "2.1.316", "2.1.319", "2.1.325"]
+                .iter()
+                .any(|version| scenario.ends_with(Path::new(version).join("fork")));
+            assert_eq!(
+                writers.len(),
+                usize::from(unmarked),
+                "{}: {writers:?}",
+                scenario.display()
+            );
+        }
+    }
 }
 
 /// What `history`'s sessions add up to.
@@ -628,18 +674,14 @@ fn assert_intact_calls_count_once(
     } = damaged;
     let has = |trouble| history.troubles.contains(&trouble);
     let files = || history.files.iter().zip(originals).enumerate();
-    // A fork or forked subagent is known by lines before its own calls. While nothing else tells,
-    // damage to those hides its calls, can give a headless one its original's, and makes copied
-    // running totals count again, as does a copied line written once more after them.
-    let is_fork = |index: usize| match harness {
-        HarnessName::ClaudeCode => has(Trouble::HeadlessFork) && index == history.files.len() - 1,
-        HarnessName::Codex => {
-            let first_line = originals[index].bytes.split(|byte| *byte == b'\n').next();
-            first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
-        }
+    // A Codex fork or forked subagent is known by lines before its own calls. While nothing else
+    // tells, damage to those hides its calls and makes copied running totals count again, as does a
+    // copied line written once more after them.
+    let is_fork = |index: usize| {
+        let first_line = originals[index].bytes.split(|byte| *byte == b'\n').next();
+        first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
     };
     let can_hide = is_miscounted(*harness, &[Trouble::UnmarkedFork]);
-    let can_move = can_hide && has(Trouble::HeadlessFork);
     let can_repeat = is_miscounted(
         *harness,
         &[Trouble::OlderRelease, Trouble::ForkWithoutFirstLine],
@@ -680,7 +722,7 @@ fn assert_intact_calls_count_once(
                 .collect();
             let own = session_id(*harness, &call.session);
             let is_right = match sessions.as_slice() {
-                [session] => *session == own || can_move,
+                [session] => *session == own,
                 sessions => {
                     can_repeat && sessions.iter().filter(|session| **session == own).count() == 1
                 }
