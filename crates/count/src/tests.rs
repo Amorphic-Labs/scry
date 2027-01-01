@@ -1282,6 +1282,34 @@ fn a_fork_can_be_the_only_holder_of_a_response_another_fork_copied_as_a_total() 
 }
 
 #[test]
+fn unrelated_responses_without_message_ids_keep_their_models() {
+    let response = |holder, origin, model: &str| {
+        version(holder, 1, |r| {
+            r.id = CallKey::Request {
+                call: LlmCallId::from_bytes(*r.id.event().as_bytes()),
+                message: 0,
+            };
+            r.origin = origin;
+            r.model = Some(model.parse().expect("a model"));
+        })
+    };
+    let own = response(1, LineOrigin::Own, "model-a");
+    for other in [
+        response(1, LineOrigin::Own, "model-b"),
+        response(2, copy(3), "model-b"),
+    ] {
+        let result = table(&[own.clone(), other]);
+        assert_eq!(
+            result
+                .sessions()
+                .map(|s| result.calls(s).len())
+                .sum::<usize>(),
+            2
+        );
+    }
+}
+
+#[test]
 fn a_response_copied_without_its_turn_keeps_its_original_model() {
     let response = |holder, origin, missing| {
         version(holder, 1, |v| {

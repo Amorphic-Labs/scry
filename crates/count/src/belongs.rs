@@ -398,19 +398,26 @@ impl Histories<'_> {
     }
 
     fn resolve<'a>(&mut self, mut versions: Vec<Version<'a>>, output: &mut [Decisions<'a>]) {
-        // Most shared ids have the same concrete request in every holder.
-        // Without a message id a repeated response gets its model from the
-        // preceding turn. A moved line or a copy can have lost that context.
-        let own = versions.iter().find(|v| !v.holder.copied);
+        // A retimed or moved Codex response can lose its turn's model.
+        // Fill that gap only within one thread and never reconcile two known models.
+        let thread = |v: &Version<'_>| {
+            v.copied_from()
+                .unwrap_or(self.lists[v.holder.index].session)
+        };
+        let model = versions.iter().find_map(|v| v.detail.model.as_ref());
         if versions.first().is_some_and(|first| {
-            versions.iter().all(|v| {
-                v.is_request()
-                    && v.key == first.key
-                    && (v.detail.model == first.detail.model
-                        || first.key == 0
-                            && (v.holder.copied
-                                || own.is_some_and(|o| v.holder.index == o.holder.index)))
-            })
+            versions
+                .iter()
+                .all(|v| v.is_request() && v.key == first.key)
+                && (versions
+                    .iter()
+                    .all(|v| v.detail.model == first.detail.model)
+                    || first.key == 0
+                        && versions.iter().all(|v| thread(v) == thread(first))
+                        && versions
+                            .iter()
+                            .filter_map(|v| v.detail.model.as_ref())
+                            .all(|m| Some(m) == model))
         }) {
             self.choose(&versions, output);
             return;
