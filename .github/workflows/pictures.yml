@@ -9,22 +9,24 @@ permissions:
 
 jobs:
   pictures:
-    # A bot updating its notes must neither cancel a comparison nor replace its result.
+    # A bot updating its notes must neither cancel a comparison nor replace its result. Its job does
+    # nothing under another name, because a skipped job would show that expression as its name.
     name: ${{ github.event.action == 'edited' && github.event.sender.type == 'Bot' && 'Bot edit' || 'pictures' }}
-    if: ${{ github.event.action != 'edited' || github.event.sender.type != 'Bot' }}
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'edited' && github.event.sender.type == 'Bot' && github.run_id || 'pictures' }}
       cancel-in-progress: true
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event.action != 'edited' || github.event.sender.type != 'Bot'
         with:
           fetch-depth: 2
           persist-credentials: false
       # Compare the proposed merge to its first parent, which the event's base commit can lag behind.
       # Even a Rust-only PR gets a result.
       - id: changes
+        if: github.event.action != 'edited' || github.event.sender.type != 'Bot'
         run: |
           BASE="$(git rev-parse HEAD^1)"
           if git diff --quiet "$BASE" HEAD -- web; then
