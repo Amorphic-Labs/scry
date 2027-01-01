@@ -101,6 +101,7 @@ check-changed:
 # rust-check and web-check cover formatting.
 # Run every pre-commit hook and a secret scan over all tracked files.
 hooks:
+    python3 -B tools/test_steady.py
     SKIP=cargo-fmt,vp-check,betterleaks prek run --all-files
     git ls-files -z | while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done | xargs -0 betterleaks dir --no-banner --redact
     recipe="$(just --show raw-sample)"; curls="$(grep 'curl ' <<<"$recipe")" || { echo "raw-sample: no curl query to check"; exit 1; }; status=0; grep -v 'max_memory_usage=' <<<"$curls" || status=$?; [ "$status" = 1 ] || { echo "raw-sample: a query without max_memory_usage, the cap that keeps a copy from starving either server's other queries"; exit 1; }
@@ -571,6 +572,13 @@ raw-sample hours: services-up
 # Print and record the install's data-health scorecard.
 data-health:
     DATA_HEALTH_SECRETS="{{state_dir}}/secrets.env" deploy/data-health/run.sh
+
+# Compare offline readers on invented sessions (Linux x86-64, bubblewrap, Python 3.12+).
+# To refresh a pin and print changed entries, run e.g. `just other-counters ccusage@20.1.4`.
+other-counters update="":
+    @command -v bwrap >/dev/null || { echo 'Install bubblewrap to run other-counters on Linux. No readers ran.' >&2; exit 1; }
+    python3 -B -m unittest discover -s tools/counters
+    python3 -B tools/counters/run.py {{quote(update)}}
 
 # Counts Claude Code's and Codex's session files on this machine with a program that shares no code
 # with scry's readers, and prints both totals and, for each session they part on, the file and line

@@ -1,8 +1,12 @@
 # These ignored tests read this machine's own agent sessions, so no recipe runs them: run one by
 # hand with `cargo test`, as its file says. The last one reads a recording `just record` has made.
 [profile.default]
+retries = 0
 default-filter = "not (test(/real_(rollouts|transcripts|state)/) | binary(request_digest_real) | test(a_new_recording_is_read_in_full))"
 
 # CI: run every test, not stopping at the first failure.
 [profile.ci]
 fail-fast = false
+# A test that waits for something that never comes is stopped and named. The longest takes six
+# minutes.
+slow-timeout = { period = "60s", terminate-after = 20 }

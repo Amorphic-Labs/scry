@@ -161,26 +161,7 @@ impl ExtraField {
     ) -> impl Iterator<Item = CoreRow> {
         // The content is digested once for every field of the record.
         let raw = record.raw();
-        let (ts, digest) = match &raw.signal {
-            RawSignal::Log(log) => {
-                // An OTel event's body is only its name, so its attributes tell two apart.
-                let content = std::iter::once(log.body.as_str())
-                    .chain(harness_attributes(&log.attributes).flat_map(pair));
-                (log.timestamp, RecordDigest::new(content))
-            }
-            RawSignal::Span(span) => {
-                let content = [span.trace_id.as_str(), span.span_id.as_str()];
-                (span.start, RecordDigest::new(content))
-            }
-            RawSignal::Metric(metric) => {
-                // A point has no body: its metric, time and attributes tell it apart.
-                let time = metric.time.to_rfc3339();
-                let content = [metric.name.as_str(), time.as_str()]
-                    .into_iter()
-                    .chain(harness_attributes(&metric.attributes).flat_map(pair));
-                (metric.time, RecordDigest::new(content))
-            }
-        };
+        let (ts, digest) = (raw.time(), content_digest(raw));
         fields.into_iter().map(move |field| {
             let event_id = EventId::for_extra_field(&raw.stream, session_id, &field.path, &digest);
             let header = record.header(event_id, ts, BTreeMap::new());
@@ -192,6 +173,27 @@ impl ExtraField {
                 field.value,
             )))
         })
+    }
+}
+
+/// The digest of what `record` holds, which a re-sent record gives again.
+pub(crate) fn content_digest(record: &RawRecord) -> RecordDigest {
+    match &record.signal {
+        RawSignal::Log(log) => {
+            // An OTel event's body is only its name, so its attributes tell two apart.
+            let content = std::iter::once(log.body.as_str())
+                .chain(harness_attributes(&log.attributes).flat_map(pair));
+            RecordDigest::new(content)
+        }
+        RawSignal::Span(span) => RecordDigest::new([span.trace_id.as_str(), span.span_id.as_str()]),
+        RawSignal::Metric(metric) => {
+            // A point has no body: its metric, time and attributes tell it apart.
+            let time = metric.time.to_rfc3339();
+            let content = [metric.name.as_str(), time.as_str()]
+                .into_iter()
+                .chain(harness_attributes(&metric.attributes).flat_map(pair));
+            RecordDigest::new(content)
+        }
     }
 }
 

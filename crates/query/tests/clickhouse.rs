@@ -766,6 +766,50 @@ fn a_facet_counts_as_a_call_until_a_call_of_its_own_lands() {
 
 #[test]
 #[ignore = "needs the services"]
+fn a_reply_without_a_request_id_counts_once_though_its_two_records_share_no_key() {
+    let ch = ClickHouse::connect();
+    let tenant = ch.new_tenant();
+    // Session 100's transcript call 11 is facet 1's reply, which named no request. Facet 2 is a side
+    // request, which no transcript holds. Session 200 has telemetry alone.
+    insert_facets(
+        &ch,
+        &[
+            (tenant, 1, 100, "claude-code.otel", "NULL", 10, "high"),
+            (tenant, 2, 100, "claude-code.otel", "NULL", 20, "high"),
+            (tenant, 3, 200, "claude-code.otel", "NULL", 30, "high"),
+        ],
+    );
+    ch.run(
+        &format!(
+            "ALTER TABLE core_llm_call_otel \
+             UPDATE attributes = map('claude-code.unkeyed_call', 'true') \
+             WHERE tenant_id = '{tenant}' AND event_id IN ({}, {}) SETTINGS mutations_sync = 1",
+            id(1),
+            id(3)
+        ),
+        &[],
+    );
+    insert_calls(
+        &ch,
+        tenant,
+        "2030-01-01 00:00:00",
+        &[(11, 100, "claude-code.transcript", 10, "NULL")],
+    );
+    let range = TimeRange::new(at("2030-01-01T00:00:00Z"), at("2030-01-02T00:00:00Z"))
+        .expect("a valid range");
+    let counted: Vec<String> = ch.reading(tenant).fetch(&CompiledQuery::<()>::over(
+        range,
+        format!(
+            "SELECT lower(hex(event_id)) FROM ({}) AS call ORDER BY event_id",
+            scry_query::calls_sql(TenantCondition::Setting, &ts_in_range_sql())
+        ),
+        Vec::new(),
+    ));
+    assert_eq!(counted, [2, 3, 11].map(|call| format!("{call:032x}")));
+}
+
+#[test]
+#[ignore = "needs the services"]
 fn a_sessions_otel_prompts_show_only_until_a_transcript_or_rollout_user_message_lands() {
     let ch = ClickHouse::connect();
     let (a, b) = (ch.new_tenant(), ch.new_tenant());

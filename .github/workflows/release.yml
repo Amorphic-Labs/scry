@@ -41,6 +41,7 @@ jobs:
       contents: write
       # To read how CI ended and what guards the environment.
       actions: read
+      issues: read
     outputs:
       version: ${{ steps.ready.outputs.version }}
     steps:

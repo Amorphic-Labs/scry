@@ -38,8 +38,9 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
     KindDeclaration, MapOutcome, MappedRows, Normalizer, RawInput, RawLog, RawRecord, RawSignal,
-    RowContext, RuleName, SkipRule, SkippedRecord, message_template,
+    RowContext, RuleName, SkipRule, SkippedRecord, message_template, token_count,
 };
+use scry_query::call_tokens_max;
 use scry_schema::{
     ApiErrorCode, ClaudeCodeApiRequestRow, ClaudeCodeLlmCallEndRow, ClaudeCodeLlmCallIterationRow,
     ClaudeCodeModelFallbackRow, ClaudeCodeRequestPartKind, ClaudeCodeRequestPartRow, CompactionRow,
@@ -49,6 +50,7 @@ use scry_schema::{
     ModelId, NativeId, NormalizerId, ReasoningEffort, RecordKind, Relation, RequestBase,
     STORED_RESULT, ServiceTier, SessionEventRow, SessionId, SessionRow, Sha256Hash, Speed,
     StepHeader, StepStatus, StoredResult, TokenBuckets, TurnEndRow, TurnId, TurnRow, TurnStarter,
+    UncountedReason,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -56,7 +58,7 @@ use serde_json::value::RawValue;
 
 use super::{
     CacheWrites, KIND, attempt_id, call_id, ended_step, message_id, open_step, owner, session_id,
-    turn_id,
+    session_tokens, turn_id,
 };
 use crate::capture::{
     copied_request, is_fork_copy, lenient, line_agent, line_prompt, workflow_run_id,
@@ -194,7 +196,7 @@ impl Normalizer for TranscriptNormalizer {
     }
 
     fn version(&self) -> u32 {
-        18
+        20
     }
 
     fn inputs(&self) -> &[RawInput] {
@@ -220,21 +222,12 @@ impl Normalizer for TranscriptNormalizer {
         let Some(kind) = ReadKind::parse(kind.as_str()) else {
             return MapOutcome::Unmapped;
         };
-        // Every kind but a request replay record is a conversation entry.
-        let entry = match kind {
-            ReadKind::ApiRequest => {
-                let (Ok(request), Some(offset)) = (
-                    serde_json::from_str::<ApiRequestLine>(&log.body),
-                    source_offset,
-                ) else {
-                    return MapOutcome::Malformed;
-                };
-                return request
-                    .attempt(record, offset)
-                    .map_or(MapOutcome::Malformed, MapOutcome::Mapped);
-            }
+        // Every kind but a request replay record and a running total is a conversation entry.
+        let mut entry = match kind {
+            ReadKind::ApiRequest => return ApiRequestLine::map(record, log),
             ReadKind::ApiRequestBlob => return BlobLine::map(record, log),
             ReadKind::ApiRequestShape => return ShapeLine::map(record, log),
+            ReadKind::CostState => return session_tokens::map(record, log),
             ReadKind::User
             | ReadKind::Assistant
             | ReadKind::CompactBoundary
@@ -265,7 +258,7 @@ impl Normalizer for TranscriptNormalizer {
             ReadKind::Assistant if entry.is_zero_usage_copy() => {
                 return MapOutcome::Skipped(ZERO_USAGE_COPY);
             }
-            ReadKind::Assistant => return line.assistant(&entry),
+            ReadKind::Assistant => return line.assistant(&mut entry),
             ReadKind::CompactBoundary => match system() {
                 Some(system) => vec![system.compaction(&entry, record)],
                 None => return MapOutcome::Malformed,
@@ -298,7 +291,10 @@ impl Normalizer for TranscriptNormalizer {
                 rows.extend(line.turn_end(&entry, StepStatus::Error));
                 rows
             }
-            ReadKind::ApiRequest | ReadKind::ApiRequestBlob | ReadKind::ApiRequestShape => {
+            ReadKind::ApiRequest
+            | ReadKind::ApiRequestBlob
+            | ReadKind::ApiRequestShape
+            | ReadKind::CostState => {
                 unreachable!("mapped before the line is read as an entry")
             }
         };
@@ -319,7 +315,7 @@ pub(crate) const FORK_COPY: SkipRule = SkipRule {
              the call in that session. The tools reader skips copies",
     record: SkippedRecord::Copy,
 };
-/// An assistant line Claude Code appends again with zero usage; every real request has input.
+/// An assistant line Claude Code appends again with zero usage, which no answer has.
 /// The original line, earlier in the same file, writes its rows.
 pub(crate) const ZERO_USAGE_COPY: SkipRule = SkipRule {
     name: RuleName::new("zero_usage_copy"),
@@ -354,6 +350,7 @@ scry_pipeline::read_kinds! {
         ApiRequest => "api-request",
         ApiRequestBlob => "api-request-blob",
         ApiRequestShape => "api-request-shape",
+        CostState => "cost-state",
         CompactBoundary => "system/compact_boundary",
         ModelFallback => "system/model_fallback",
         ModelRefusalFallback => "system/model_refusal_fallback",
@@ -478,6 +475,9 @@ struct Entry<R = serde::de::IgnoredAny> {
     prompt_id: Option<NativeId>,
     #[serde(default, deserialize_with = "lenient")]
     request_id: Option<NativeId>,
+    /// Which of its response's content blocks the line holds, from 0 (Claude Code 2.1.296).
+    #[serde(default)]
+    api_block_index: Option<u32>,
     /// The `id` of the `api-request` line of the attempt that answered, unless a fetch hook
     /// changed the request.
     #[serde(default, deserialize_with = "lenient")]
@@ -789,13 +789,13 @@ impl StopReason {
 /// The token counts of a call or of one of its iterations, as the API reports them.
 #[derive(Deserialize)]
 struct Counts {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "token_count")]
     input_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "token_count")]
     cache_read_input_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "token_count")]
     cache_creation_input_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "token_count")]
     output_tokens: Option<u64>,
     #[serde(default)]
     cache_creation: Option<CacheCreation>,
@@ -803,9 +803,9 @@ struct Counts {
 
 #[derive(Deserialize)]
 struct CacheCreation {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "token_count")]
     ephemeral_5m_input_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "token_count")]
     ephemeral_1h_input_tokens: Option<u64>,
 }
 
@@ -828,7 +828,7 @@ struct Usage {
 /// What `output_tokens` is made of.
 #[derive(Deserialize)]
 struct OutputTokensDetails {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "token_count")]
     thinking_tokens: Option<u64>,
 }
 
@@ -847,6 +847,27 @@ impl Iteration {
 }
 
 impl Usage {
+    /// Whether `message`, whose usage it is, names a count its model can't have taken or written
+    /// ([`call_tokens_max`]).
+    fn is_implausible(&self, message: &Message) -> bool {
+        let max = |model: Option<&ModelId>| call_tokens_max(model.map(ModelId::as_str));
+        let thinking = self
+            .output_tokens_details
+            .as_ref()
+            .and_then(|details| details.thinking_tokens);
+        // The call's own counts add up its iterations'.
+        let iteration_count = self.iterations.as_ref().map_or(1, |all| all.len().max(1));
+        let call_max = max(message.model.as_ref()).saturating_mul(iteration_count as u64);
+        self.counts
+            .all()
+            .chain(thinking)
+            .any(|count| count > call_max)
+            || self.iterations.iter().flatten().any(|iteration| {
+                let max = max(iteration.effective_model(message));
+                iteration.counts.all().any(|count| count > max)
+            })
+    }
+
     /// Each iteration with its buckets, output included. Claude Code writes the call's cache write
     /// split on each iteration; one that has only the total takes its split from the call's, where
     /// the iterations' totals add up to the call's and leave it only one.
@@ -871,6 +892,32 @@ impl Usage {
 }
 
 impl Counts {
+    /// Every count it names.
+    fn all(&self) -> impl Iterator<Item = u64> {
+        let Self {
+            input_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+            output_tokens,
+            cache_creation,
+        } = self;
+        let lifetimes = cache_creation.iter().flat_map(
+            |&CacheCreation {
+                 ephemeral_5m_input_tokens,
+                 ephemeral_1h_input_tokens,
+             }| [ephemeral_5m_input_tokens, ephemeral_1h_input_tokens],
+        );
+        [
+            *input_tokens,
+            *cache_read_input_tokens,
+            *cache_creation_input_tokens,
+            *output_tokens,
+        ]
+        .into_iter()
+        .chain(lifetimes)
+        .flatten()
+    }
+
     fn cache_writes(&self) -> CacheWrites {
         let nested = self.cache_creation.as_ref();
         CacheWrites::split(
@@ -892,25 +939,20 @@ impl Counts {
         }
     }
 
-    /// Whether every input and cache count is zero: a re-appended copy, since every real
-    /// request has input.
+    /// Whether it counts nothing: a re-appended copy, whose counts are all zero. A reply without
+    /// input that wrote output is a gateway's, which doesn't say what it sent.
     fn is_zero_copy(&self) -> bool {
-        let buckets = self.buckets(false);
-        [
-            buckets.input_uncached,
-            buckets.cache_read,
-            buckets.cache_write_5m,
-            buckets.cache_write_1h,
-        ]
-        .iter()
-        .all(|count| count.unwrap_or(0) == 0)
+        self.all().all(|count| count == 0)
     }
 }
 
-/// The model call an assistant line writes: its message, `requestId` and usage.
+/// The model call an assistant line writes: its message, the id that keys it and its usage.
 #[derive(Clone, Copy)]
 struct WrittenCall<'e> {
     message: &'e Message,
+    /// Its `requestId`, else the API's id of the message, which each line of the response repeats,
+    /// else the id of the response's first line: a cloud provider's or a gateway's response can come
+    /// without the `request-id` header Claude Code takes the first from.
     request_id: &'e NativeId,
     usage: &'e Usage,
 }
@@ -1098,24 +1140,57 @@ impl<R> Entry<R> {
 
     /// The call this line writes, when it names a model Claude Code didn't write the line as
     /// itself and isn't an API error line, which made none. The line's message names this call
-    /// and no other.
+    /// and no other. None when its counts can't be the model's, so no total takes them
+    /// ([`Self::uncounted_reason`]).
     fn written_call(&self) -> Option<WrittenCall<'_>> {
-        if self.is_api_error_message == Some(true) {
+        let message = self.answer()?;
+        let usage = message.usage.as_ref()?;
+        if usage.counts.all().next().is_none() || usage.is_implausible(message) {
             return None;
         }
-        let message = self
-            .message
-            .as_ref()
-            .filter(|message| message.model.is_some() && !message.is_synthetic())?;
         Some(WrittenCall {
             message,
-            request_id: self.request_id.as_ref()?,
-            usage: message.usage.as_ref()?,
+            request_id: self.reply_key()?,
+            usage,
         })
     }
 
-    /// Whether the line is an assistant line appended again with zero usage, as every real
-    /// request has input; an API error line writes no call. A fork's copy is its own case, which
+    /// Why no total counts the answer this line holds: a count its model can't have, or no usage.
+    fn uncounted_reason(&self) -> Option<UncountedReason> {
+        let answer = self.answer()?;
+        match &answer.usage {
+            None => Some(UncountedReason::Damaged),
+            Some(usage) if usage.counts.all().next().is_none() => Some(UncountedReason::Damaged),
+            Some(usage) => usage
+                .is_implausible(answer)
+                .then_some(UncountedReason::ImplausibleTokens),
+        }
+    }
+
+    /// The message of a model's answer: one that names a model, and that Claude Code didn't write
+    /// itself, as it does an API error.
+    fn answer(&self) -> Option<&Message> {
+        self.message.as_ref().filter(|message| {
+            self.is_api_error_message != Some(true)
+                && message.model.is_some()
+                && !message.is_synthetic()
+        })
+    }
+
+    /// The call this line names, even when it has no usable counts.
+    fn reply_key(&self) -> Option<&NativeId> {
+        let message = self.answer()?;
+        // Each line of a response repeats its usage, so without an id of the response only its first
+        // line reports the call.
+        let is_first_line = self.api_block_index.is_none_or(|index| index == 0);
+        self.request_id
+            .as_ref()
+            .or(message.id.as_ref())
+            .or_else(|| is_first_line.then_some(&self.uuid))
+    }
+
+    /// Whether the line is an assistant line appended again with zero usage, which no answer has;
+    /// an API error line writes no call. A fork's copy is its own case, which
     /// every reader checks first.
     fn is_zero_usage_copy(&self) -> bool {
         self.written_call()
@@ -1644,7 +1719,17 @@ impl Line<'_> {
         })))
     }
 
-    fn assistant(&self, entry: &Entry) -> MapOutcome {
+    fn assistant(&self, entry: &mut Entry) -> MapOutcome {
+        if let Some(key) = self
+            .record
+            .raw()
+            .resource
+            .get(crate::capture::REPLY_KEY.as_str())
+            && entry.request_id.as_ref().map(NativeId::as_str) != Some(key)
+            && let Ok(id) = key.parse()
+        {
+            entry.request_id = Some(id);
+        }
         if let Some(requester) = entry.copied_request() {
             // The fork can outlive the original. Its copy has the same call id and
             // counts, but the file offset and current prompt belong to the fork.
@@ -1672,6 +1757,14 @@ impl Line<'_> {
         }
         if let Some(call) = call {
             rows.extend(self.call(entry, call, entry.ids().chain().session));
+        }
+        if let Some(reason) = entry.uncounted_reason() {
+            rows.push(self.record.uncounted(
+                Some(session_id(entry.ids().chain().session)),
+                ReadKind::Assistant.as_str().parse().ok(),
+                entry.reply_key().map(call_id),
+                reason,
+            ));
         }
         rows.extend(
             entry
@@ -1896,6 +1989,20 @@ struct ApiRequestLine {
 }
 
 impl ApiRequestLine {
+    /// Maps `log`, an `api-request` line, to its attempt's rows; malformed when it breaks the line's
+    /// schema.
+    fn map(record: RowContext<'_>, log: &RawLog) -> MapOutcome {
+        let (Ok(request), Some(offset)) = (
+            serde_json::from_str::<Self>(&log.body),
+            record.raw().file_offset(),
+        ) else {
+            return MapOutcome::Malformed;
+        };
+        request
+            .attempt(record, offset)
+            .map_or(MapOutcome::Malformed, MapOutcome::Mapped)
+    }
+
     /// The attempt's row, and its settings' row when the line holds `params` or `cacheControl`;
     /// `None` when `params` breaks its schema, or `base` and `keep` disagree.
     fn attempt(self, record: RowContext<'_>, source_offset: u64) -> Option<MappedRows> {

@@ -399,6 +399,7 @@ fn poll(mut done: impl FnMut() -> bool) -> bool {
         if done() {
             return true;
         }
+        // test-wait: poll readiness until the two-minute deadline.
         sleep(Duration::from_millis(500));
     }
     false

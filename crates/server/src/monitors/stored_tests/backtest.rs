@@ -200,6 +200,7 @@ async fn a_backtest_fires_and_resolves_where_the_live_runner_does() {
     no_data["trigger_from_runs"] = json!(2);
     let crossing_id = create(&setup.app, crossing.clone()).await;
     let no_data_id = create(&setup.app, no_data.clone()).await;
+    setup.date_changes().await;
     setup.calls(CODEX, 3, minutes_and(0, 30)).await;
     setup.calls(CLAUDE, 3, minutes_and(0, 30)).await;
     setup.calls(CODEX, 4, minutes_and(2, 30)).await;
@@ -815,6 +816,7 @@ async fn a_backtest_estimates_its_span_from_its_newest_runs_read_not_its_wait_fo
         })
     };
     wait_for_blocked_advisory_lock(&setup.app.stores.postgres).await;
+    // test-wait: measure the effect of a real three-second lock wait on the estimate.
     tokio::time::sleep(Duration::from_secs(3)).await;
     swap.release().await.expect("releases");
     let (status, _, backtest) = running

@@ -776,7 +776,7 @@ struct Untyped {
 /// The kind of an [`Untyped`] line.
 const UNTYPED: &str = "untyped";
 
-fn rollout_kind(record: &RawRecord) -> Option<RecordKind> {
+pub(crate) fn rollout_kind(record: &RawRecord) -> Option<RecordKind> {
     let RawSignal::Log(log) = &record.signal else {
         return None;
     };

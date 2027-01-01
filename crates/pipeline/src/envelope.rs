@@ -57,11 +57,15 @@ impl Build {
 pub const FILE: &str = "scry.file";
 /// Log: the record's byte offset in its file, in decompressed bytes for a compressed file.
 pub const OFFSET: &str = "scry.offset";
-/// Log: a file line's length in bytes, its newline included.
+/// Log: a file line's length in bytes, its newline included when it has one.
 ///
 /// The next line of the file starts at its [`OFFSET`] plus this, unless a blank line, which the
 /// agent never sends, comes between. In decompressed bytes for a compressed file.
 pub const LENGTH: &str = "scry.length";
+/// Log: a file line's number in its file, from 1, blank lines counted.
+///
+/// Absent on a line sent by an agent from before it counted them.
+pub const LINE: &str = "scry.line";
 /// Log: the identity of a file line's file that outlives a rename or a move.
 ///
 /// It is `<inode>:<birth_unix_nanos>`, the inode and birth time the agent keys the file's cursor

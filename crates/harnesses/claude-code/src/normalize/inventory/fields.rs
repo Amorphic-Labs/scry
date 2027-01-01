@@ -26,6 +26,7 @@ pub(super) fn conversation_transcript(kind: conversation::ReadKind) -> Box<[Fiel
         ReadKind::ApiRequest => &[API_REQUEST],
         ReadKind::ApiRequestBlob => &[API_REQUEST_BLOB],
         ReadKind::ApiRequestShape => &[API_REQUEST_SHAPE],
+        ReadKind::CostState => &[COST_STATE],
         ReadKind::CompactBoundary => &[SYSTEM, LINE_CONTEXT, SYSTEM_FORK, COMPACT_BOUNDARY],
         ReadKind::ModelFallback | ReadKind::ModelRefusalFallback => {
             &[SYSTEM, LINE_CONTEXT, SYSTEM_FORK, MODEL_FALLBACK]
@@ -104,10 +105,20 @@ pub(super) fn transcript(parts: &[&[Field]]) -> Box<[Field]> {
     own.iter().chain(unread).copied().collect()
 }
 
-/// The file context the agent stamps on every transcript line after the line that set it
-/// (`capture.rs` `PROMPT_ID`, `QUEUED_AT` and `HEADLESS_FORK_COPY`), as a kind whose own fields
-/// don't name a key leaves it.
+/// File context on a transcript line whose own kind doesn't read the key.
 const FILE_CONTEXT: &[Field] = &[
+    Field::dropped(
+        "resource.claude-code.reply_key",
+        "the last assistant reply's key on a line that writes no call",
+    ),
+    Field::dropped(
+        "resource.claude-code.message_id",
+        "the message whose later blocks keep the reply's key",
+    ),
+    Field::dropped(
+        "resource.claude-code.reused_request",
+        "a request id common to separate replies",
+    ),
     Field::dropped(
         "resource.claude-code.prompt_id",
         "the file's latest `promptId`, which no row of the line's kind takes its turn from",
@@ -119,6 +130,11 @@ const FILE_CONTEXT: &[Field] = &[
     Field::dropped(
         "resource.claude-code.queued_at",
         "when the file's headless run queued its prompt, by which the agent marks a fork's copies",
+    ),
+    Field::dropped(
+        "resource.claude-code.copied_answer_at",
+        "when the first answer the fork copied was written, by which its running total is told from its \
+         original's (rule `carried_total`)",
     ),
 ];
 
@@ -736,6 +752,7 @@ const ASSISTANT: &[Field] = &[
         "core_llm_call.output_reasoning",
     ),
     Field::column("requestId", "core_llm_call.request_id"),
+    Field::column("resource.claude-code.reply_key", "core_llm_call.request_id"),
     // A fetch hook's change to the request moves the ref (2.1.325).
     Field::column("requestRef", "core_llm_call.claude_code_api_request_id"),
     Field::column(
@@ -909,6 +926,56 @@ const API_REQUEST_BLOB: &[Field] = &[
     Field::column("hash", "core_claude_code_request_part.hash"),
     Field::column("message", "core_content_claude_code_request_parts.body"),
 ];
+
+/// A `cost-state` line: the session's running total, by model.
+const COST_STATE: &[Field] = &[
+    Field::dropped("type", KIND),
+    Field::column("sessionId", "core_session_metric.session_id"),
+    Field::column("startTime", "core_session_metric.series_start"),
+    Field::keyed("modelUsage"),
+    Field::column("modelUsage.*.inputTokens", "core_session_metric.value"),
+    Field::column("modelUsage.*.outputTokens", "core_session_metric.value"),
+    Field::column(
+        "modelUsage.*.cacheReadInputTokens",
+        "core_session_metric.value",
+    ),
+    Field::column(
+        "modelUsage.*.cacheCreationInputTokens",
+        "core_session_metric.value",
+    ),
+    Field::column(
+        "modelUsage.*.cacheCreationEphemeral1hInputTokens",
+        "core_session_metric.value",
+    ),
+    Field::dropped(
+        "modelUsage.*.cacheCreationEphemeral5mInputTokens",
+        "the rest of `cacheCreationInputTokens`",
+    ),
+    Field::dropped(
+        "modelUsage.*.thinkingTokens",
+        "a part of `outputTokens`, which each listed call states for itself",
+    ),
+    Field::dropped(
+        "modelUsage.*.webSearchRequests",
+        "a count of searches, which the price list doesn't price",
+    ),
+    Field::dropped("modelUsage.*.costUSD", OWN_COST),
+    Field::dropped("totalCostUSD", OWN_COST),
+    Field::dropped(
+        "hasUnknownModelCost",
+        "about Claude Code's own estimate, which no column holds",
+    ),
+    Field::dropped("totalAPIDuration", SUMMED_ROWS),
+    Field::dropped("totalAPIDurationWithoutRetries", SUMMED_ROWS),
+    Field::dropped("totalDuration", SUMMED_ROWS),
+    Field::dropped("totalToolDuration", SUMMED_ROWS),
+    Field::dropped("totalLinesAdded", SUMMED_ROWS),
+    Field::dropped("totalLinesRemoved", SUMMED_ROWS),
+];
+/// Why a running total's cost is dropped.
+const OWN_COST: &str = "Claude Code's own estimate, where scry prices the tokens itself";
+/// Why a running total's other sums are dropped.
+const SUMMED_ROWS: &str = "a sum of what the session's own rows state one by one";
 
 /// An `api-request-shape` line: a request's system prompt and tools.
 const API_REQUEST_SHAPE: &[Field] = &[

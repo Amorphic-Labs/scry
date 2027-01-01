@@ -243,6 +243,7 @@ impl Source for DatabaseRows {
             .push(ctx.resume().to_vec());
         for (index, &(body, watermark)) in self.rows.iter().enumerate() {
             if index > 0 {
+                // test-wait: separate the fake source's rows across delivery batches.
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
             let record = Captured {
@@ -293,7 +294,7 @@ struct InFlight {
 
 #[derive(Debug)]
 struct Received {
-    mode: Mode,
+    mode: watch::Sender<Mode>,
     /// When each refusal was answered.
     refusals: Vec<std::time::Instant>,
     in_flight: InFlight,
@@ -313,7 +314,7 @@ impl Received {
         in_flight.most = in_flight.most.max(in_flight.now);
         in_flight.large_overlapped |= in_flight.now > 1 && (large || in_flight.large);
         in_flight.large |= large;
-        self.mode
+        *self.mode.borrow()
     }
 
     fn leave(&mut self, size: usize) {
@@ -337,7 +338,7 @@ impl Collector {
     /// A collector answering on `listener`.
     fn start_on(listener: TcpListener, mode: Mode) -> (Self, SocketAddr) {
         let collector = Self(Arc::new(Mutex::new(Received {
-            mode,
+            mode: watch::Sender::new(mode),
             refusals: Vec::new(),
             in_flight: InFlight::default(),
             authorizations: Vec::new(),
@@ -362,7 +363,7 @@ impl Collector {
     }
 
     fn set(&self, mode: Mode) {
-        self.0.lock().expect("not poisoned").mode = mode;
+        self.0.lock().expect("not poisoned").mode.send_replace(mode);
     }
 
     fn refused(&self) -> usize {
@@ -447,13 +448,11 @@ impl Collector {
                 Err(Status::unavailable("busy"))
             }
             Mode::Hang => {
-                let mode = loop {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    let mode = self.0.lock().expect("not poisoned").mode;
-                    if !matches!(mode, Mode::Hang) {
-                        break mode;
-                    }
-                };
+                let mut modes = self.0.lock().expect("not poisoned").mode.subscribe();
+                let mode = *modes
+                    .wait_for(|mode| !matches!(mode, Mode::Hang))
+                    .await
+                    .expect("collector still running");
                 Box::pin(self.answer_by(mode, size, holds)).await
             }
             Mode::RejectAbove(limit) if size > limit => {
@@ -468,6 +467,7 @@ impl Collector {
                 Err(Status::unavailable("busy"))
             }
             Mode::Slow(pause) => {
+                // test-wait: simulate the collector latency the sender measures.
                 tokio::time::sleep(pause).await;
                 Ok(())
             }
@@ -537,6 +537,7 @@ impl MetricsService for Collector {
 
 /// A running agent and its receivers' addresses.
 struct Agent {
+    states: Arc<crate::SessionStates>,
     grpc: SocketAddr,
     http: SocketAddr,
     hook: SocketAddr,
@@ -715,10 +716,12 @@ impl ReceivingAgent {
             cursor_save: Duration::ZERO,
             report_interval: Duration::from_millis(100),
         };
+        let states = Arc::clone(self.receiving.states());
         let serving =
             self.receiving
                 .serve(tenant, test_token(), Arc::new(policy), queue_disk, pacing);
         Agent {
+            states,
             grpc: self.grpc,
             http: self.http,
             hook: self.hook,
@@ -765,19 +768,37 @@ async fn the_collector_token_never_shows_in_debug_output() {
 }
 
 /// Waits up to 30 s for `done`.
-async fn eventually(what: &str, done: impl Fn() -> bool) {
+pub(crate) async fn eventually(what: &str, done: impl Fn() -> bool) {
     for _ in 0..600 {
         if done() {
             return;
         }
+        // test-wait: poll the condition for at most 600 attempts.
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("timed out waiting for {what}");
 }
 
-/// Waits until every tailer has listed its files again.
-async fn next_listing() {
-    tokio::time::sleep(tail::POLL + Duration::from_millis(500)).await;
+/// Waits for every tailer to finish a listing begun after this call.
+async fn next_listing(agent: &Agent) {
+    let mut listings = agent.states.listings.subscribe();
+    let before = listings.borrow().clone();
+    // The first completion may belong to a listing already in flight.
+    for round in 1..=2 {
+        agent.states.relist.send_replace(());
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            listings.wait_for(|counts| {
+                !counts.is_empty()
+                    && counts.iter().all(|(path, &count)| {
+                        count >= before.get(path).copied().unwrap_or_default() + round
+                    })
+            }),
+        )
+        .await
+        .expect("all tailers listed")
+        .expect("the agent is running");
+    }
 }
 
 fn body(record: &LogRecord) -> Option<String> {
@@ -891,6 +912,7 @@ async fn a_second_small_batch_waits_a_full_interval_after_a_slow_delivery() {
     })
     .await;
     append(&file, "second\n");
+    // test-wait: hold the first delivery past a full batch interval.
     tokio::time::sleep(Duration::from_millis(1500)).await;
 
     #[expect(
@@ -1068,6 +1090,7 @@ async fn a_source_stream_the_collector_refuses_for_good_keeps_its_cursor_and_sen
 
     // The refused row's stream is given up: the next row is never sent, and no cursor saved.
     eventually("a refusal", || collector.refused() >= 1).await;
+    // test-wait: observe that later rows stay unsent across batch intervals.
     tokio::time::sleep(Duration::from_millis(600)).await;
     agent.stop().await;
     assert_eq!(collector.bodies(), Vec::<String>::new());
@@ -1081,6 +1104,7 @@ async fn cursor_reaches(state_dir: &Path, file: &Path, offset: u64) {
         if cursor(state_dir, file).await == Some(offset) {
             return;
         }
+        // test-wait: poll the acknowledged file offset within the bound.
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(cursor(state_dir, file).await, Some(offset));
@@ -1093,6 +1117,7 @@ async fn database_cursor_reaches(state_dir: &Path, expected: &DatabaseCursor) {
         if saved.databases() == std::slice::from_ref(expected) {
             return;
         }
+        // test-wait: poll the saved database watermark within the bound.
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let saved = CursorFile::load(state_dir).await.expect("readable");
@@ -1155,7 +1180,7 @@ async fn a_file_refused_for_good_is_held_while_the_rest_flows() {
         .await
         .expect("accepted");
     eventually("the later records", || collector.bodies().len() == 3).await;
-    next_listing().await;
+    next_listing(&agent).await;
     assert_eq!(collector.bodies().len(), 3);
     assert!(collector.bodies().iter().all(|body| !body.contains("held")));
     assert_eq!(cursor(state.path(), &held).await, None);
@@ -1186,12 +1211,12 @@ async fn a_file_renamed_while_its_refused_export_is_pending_stays_held() {
     let renamed = transcript(home.path(), "b.jsonl");
     std::fs::rename(&file, &renamed).expect("renames");
     append(&renamed, "later\n");
-    next_listing().await;
+    next_listing(&agent).await;
     collector.set(Mode::RejectHolding("poison"));
 
     // The later line waits behind the refused one, and no cursor passes it.
     eventually("the hold", || collector.refused() == 2).await;
-    next_listing().await;
+    next_listing(&agent).await;
     assert_eq!(collector.bodies(), Vec::<String>::new());
     assert_eq!(cursor(state.path(), &file).await, None);
     assert_eq!(cursor(state.path(), &renamed).await, None);
@@ -1220,7 +1245,7 @@ async fn a_held_file_archived_while_held_is_sent_once_released() {
     append(&held, "held 2\n");
     std::fs::create_dir_all(home.path().join("archived")).expect("creates");
     std::fs::rename(&held, home.path().join("archived/held.jsonl")).expect("renames");
-    next_listing().await;
+    next_listing(&agent).await;
 
     // Once the collector takes it, every line arrives in order.
     collector.set(Mode::Accept);
@@ -1254,13 +1279,13 @@ async fn a_file_moved_to_another_surface_while_running_resumes_from_its_acknowle
     std::fs::create_dir_all(home.path().join("archive")).expect("creates");
     let archived = home.path().join("archive/a.jsonl");
     std::fs::rename(&file, &archived).expect("moves");
-    next_listing().await;
+    next_listing(&agent).await;
     assert_eq!(collector.bodies(), ["one", "two", "three", "four", "five"]);
 
     // The archive's tailer reads it on from there.
     append(&archived, "six\n");
     eventually("the appended line", || collector.bodies().len() == 6).await;
-    next_listing().await;
+    next_listing(&agent).await;
     assert_eq!(collector.bodies()[5..], ["six"]);
     agent.stop().await;
 }
@@ -1296,7 +1321,7 @@ async fn a_compressed_transcript_arrives_in_decompressed_offsets_and_once_across
     // A restart decodes it up to its cursor and sends nothing again.
     let (second, address) = Collector::start(Mode::Accept).await;
     let agent = Agent::start(address, state.path(), home.path()).await;
-    next_listing().await;
+    next_listing(&agent).await;
     agent.stop().await;
     assert_eq!(second.bodies(), Vec::<String>::new());
 }
@@ -1324,7 +1349,7 @@ async fn a_transcript_replaced_by_its_compressed_copy_is_sent_again_whole() {
     // Every line again at its own offset, which its rows collapse onto: none is missed.
     eventually("the lines again", || collector.bodies().len() == 4).await;
     cursor_reaches(state.path(), &compressed, lines.len() as u64).await;
-    next_listing().await;
+    next_listing(&agent).await;
     agent.stop().await;
     assert_eq!(collector.bodies(), ["one", "two", "one", "two"]);
     let offsets: Vec<_> = collector
@@ -1352,6 +1377,7 @@ async fn a_held_file_stops_being_retried_after_its_last_retry() {
     // The batch and the file alone are refused, then 3 retries 200, 400 and 800 ms after the
     // last answer: never early, and at most the first pause late.
     eventually("the last retry", || collector.refused() == 5).await;
+    // test-wait: observe a full retry interval without another attempt.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(collector.refused(), 5);
     let pauses = collector.pauses_between_refusals(1);
@@ -1366,7 +1392,7 @@ async fn a_held_file_stops_being_retried_after_its_last_retry() {
     append(&held, "held 2\n");
     append(&other, "other 1\n");
     eventually("the other file", || collector.bodies() == ["other 1"]).await;
-    next_listing().await;
+    next_listing(&agent).await;
     assert_eq!(collector.bodies(), ["other 1"]);
     assert_eq!(collector.refused(), 5);
     assert_eq!(cursor(state.path(), &held).await, None);
@@ -1438,7 +1464,7 @@ async fn a_restart_resends_exactly_what_was_not_acknowledged() {
     let (second, address) = Collector::start(Mode::Accept).await;
     let agent = Agent::start(address, state.path(), home.path()).await;
     eventually("the later lines", || second.bodies().len() == 2).await;
-    next_listing().await;
+    next_listing(&agent).await;
     assert_eq!(second.bodies(), ["c", "d"]);
     assert_eq!(first.bodies(), ["version 2.0.0", "mode fast", "a", "b"]);
     for (resource, _) in second.records() {
@@ -1519,6 +1545,7 @@ async fn a_request_received_before_the_agent_runs_is_spooled_then_sent_with_the_
         200
     );
     assert_eq!(file_count(&spool), 1);
+    // test-wait: prove the spool stays untouched for a full reader interval.
     tokio::time::sleep(POLL).await;
     assert_eq!(collector.bodies(), Vec::<String>::new());
 
@@ -1554,20 +1581,20 @@ async fn connections_and_requests_across_the_agents_start_are_all_served() {
         .await
         .expect("answered");
 
-    // A new connection every 10 ms while the agent starts running.
+    // Keep the gRPC connection open across the switch from spooling to forwarding.
     let http = receiving.http;
-    let sending = tokio::spawn(async move {
-        let mut statuses = Vec::new();
-        for n in 0..20 {
+    let send = async |range: std::ops::Range<u8>| {
+        for n in range {
             let request = log_request("test-harness", &[&format!("http {n}")]);
-            statuses.push(post_raw(http, &request.encode_to_vec()).await);
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert_eq!(post_raw(http, &request.encode_to_vec()).await, 200);
         }
-        statuses
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let agent = receiving.run(HeldRetry::default());
-    assert_eq!(sending.await.expect("no panic"), [200; 20]);
+    };
+    send(0..10).await;
+    let (agent, ()) = tokio::join!(
+        receiving.run_until_forwarding(HeldRetry::default(), None),
+        send(10..15),
+    );
+    send(15..20).await;
     client
         .export(log_request("test-harness", &["grpc after"]))
         .await
@@ -1719,7 +1746,11 @@ async fn a_held_files_values_count_once_when_the_collector_takes_it() {
     collector.set(Mode::Accept);
     eventually("the held file", || collector.bodies().len() == 2).await;
     // Several reports after the collector took it: one tag from each file.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let reports = collector.0.lock().expect("not poisoned").metrics.len();
+    eventually("three more reports", || {
+        collector.0.lock().expect("not poisoned").metrics.len() >= reports + 3
+    })
+    .await;
     assert_eq!(
         last_host_secret_point(&collector, envelope::AGENT_TAGGED_VALUES),
         Some(2)
@@ -1746,6 +1777,7 @@ async fn a_spooled_request_refused_for_good_is_counted_held_and_kept_for_the_nex
     })
     .await;
     // Not retried before the next start: the wait outlasts the reader's next listing.
+    // test-wait: observe the held request across a full spool scan interval.
     tokio::time::sleep(POLL + Duration::from_millis(500)).await;
     assert_eq!(collector.refused(), 1);
     assert_eq!(file_count(&spool), 1);
@@ -1868,11 +1900,16 @@ async fn only_the_agents_report_is_forwarded_while_the_collectors_disk_is_low_an
     let (collector, address) = Collector::start(Mode::Accept).await;
     let free_bytes = Arc::new(AtomicU64::new(0));
     let reading = Arc::clone(&free_bytes);
+    let checks = Arc::new(AtomicU64::new(0));
+    let checked = Arc::clone(&checks);
     let agent = Agent::start_with_disk(
         address,
         state.path(),
         home.path(),
-        Arc::new(move || Ok(reading.load(Ordering::Relaxed))),
+        Arc::new(move || {
+            checked.fetch_add(1, Ordering::Relaxed);
+            Ok(reading.load(Ordering::Relaxed))
+        }),
     )
     .await;
     let file = transcript(home.path(), "s-1.jsonl");
@@ -1899,7 +1936,11 @@ async fn only_the_agents_report_is_forwarded_while_the_collectors_disk_is_low_an
     .await;
 
     // Over several of the guard's checks, nothing reaches the collector and the cursor stays.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    let before = checks.load(Ordering::Relaxed);
+    eventually("three disk checks", || {
+        checks.load(Ordering::Relaxed) >= before + 3
+    })
+    .await;
     assert_eq!(collector.records(), []);
     assert_eq!(cursor(state.path(), &file).await, None);
 
@@ -2104,9 +2145,8 @@ async fn an_agent_restarted_before_the_collector_acknowledged_resends_every_spoo
     bodies.sort();
     assert_eq!(bodies, ["sample 1", "{}"]);
     eventually("the spool cleared", || file_count(&spool) == 0).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(collector.bodies().len(), 2, "nothing sent twice");
     agent.stop().await;
+    assert_eq!(collector.bodies().len(), 2, "nothing sent twice");
 }
 
 #[tokio::test]
@@ -2146,6 +2186,7 @@ async fn a_spooled_record_refused_for_good_waits_in_the_spool_for_the_next_start
         file_count(&spool) == 1 && collector.bodies().len() == 2
     })
     .await;
+    // test-wait: observe the held record across a full spool scan interval.
     tokio::time::sleep(POLL + Duration::from_millis(500)).await;
     assert_eq!(collector.bodies(), ["good 1", "good 3"]);
     assert_eq!(collector.refused(), 2, "refused in its batch, then alone");
@@ -2170,6 +2211,7 @@ async fn a_spooled_record_refused_for_good_waits_in_the_spool_for_the_next_start
 struct BusyConnector {
     id: ExtId,
     sampled_unix_nanos: Arc<std::sync::atomic::AtomicU64>,
+    emit: Arc<tokio::sync::Notify>,
 }
 
 impl Connector for BusyConnector {
@@ -2189,6 +2231,7 @@ impl Connector for BusyConnector {
                     streams: Box::new([LIVE_STREAM.parse().expect("a valid stream")]),
                 },
                 sampled_unix_nanos: Arc::clone(&self.sampled_unix_nanos),
+                emit: Arc::clone(&self.emit),
             }),
         ]
     }
@@ -2232,6 +2275,7 @@ impl Source for DatabaseFlood {
 struct LateSample {
     descriptor: SourceDescriptor,
     sampled_unix_nanos: Arc<std::sync::atomic::AtomicU64>,
+    emit: Arc<tokio::sync::Notify>,
 }
 
 #[async_trait]
@@ -2241,7 +2285,7 @@ impl Source for LateSample {
     }
 
     async fn run(&self, ctx: SourceCtx) -> Result<(), SourceError> {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        self.emit.notified().await;
         let record = Captured {
             stream: LIVE_STREAM.parse().expect("a valid stream"),
             body: b"sample 1".as_slice().into(),
@@ -2260,12 +2304,14 @@ impl Source for LateSample {
 async fn a_live_record_is_spooled_at_its_receive_time_while_another_source_waits_on_delivery() {
     let state = tempfile::tempdir().expect("tempdir");
     let home = tempfile::tempdir().expect("tempdir");
-    // The collector is down, so the delivery takes no more and the database rows wait.
-    let (_collector, address) = Collector::start(Mode::Refuse).await;
+    // Only a database row can trigger the refusal, even if a report arrives first.
+    let (collector, address) = Collector::start(Mode::BusyHolding("row")).await;
+    let emit = Arc::new(tokio::sync::Notify::new());
     let sampled_unix_nanos = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let connector = BusyConnector {
         id: "test-busy".parse().expect("a valid id"),
         sampled_unix_nanos: Arc::clone(&sampled_unix_nanos),
+        emit: Arc::clone(&emit),
     };
     let runtime = Agent::runtime(
         address,
@@ -2277,7 +2323,18 @@ async fn a_live_record_is_spooled_at_its_receive_time_while_another_source_waits
     let agent = Agent::start_runtime(runtime, HeldRetry::default()).await;
     let spool = spool_of(state.path(), agent.hook);
 
-    eventually("the sample spooled", || file_count(&spool) == 1).await;
+    eventually("the database export refused", || collector.refused() > 0).await;
+    emit.notify_one();
+    // A temporary file also counts as one entry, but can disappear between listing and read.
+    eventually("the sample published", || {
+        std::fs::read_dir(&spool).expect("listed").any(|entry| {
+            let name = entry.expect("an entry").file_name();
+            !name.as_encoded_bytes().starts_with(b".")
+                && name.as_encoded_bytes().ends_with(b".record")
+        })
+    })
+    .await;
+    assert_eq!(file_count(&spool), 1);
     let entry = std::fs::read_dir(&spool)
         .expect("listed")
         .next()
@@ -2536,6 +2593,8 @@ async fn acknowledged_cursors_wait_out_the_save_interval_unless_one_moves_back_o
     let harnesses: Vec<Arc<dyn Harness>> = vec![Arc::new(TestHarness::new())];
     let (tailed, lines) = mpsc::channel(1);
     let (_captured_sink, captured) = mpsc::channel(1);
+    let cursors = CursorFile::load(state.path()).await.expect("readable");
+    let mut acknowledged = cursors.subscribe_files();
     let delivery = Delivery::new(
         lines,
         watch::Sender::new(1).subscribe(),
@@ -2547,7 +2606,7 @@ async fn acknowledged_cursors_wait_out_the_save_interval_unless_one_moves_back_o
         )),
         Sanitizer::new(Arc::new(Policy::local())),
         forwarder(address),
-        CursorFile::load(state.path()).await.expect("readable"),
+        cursors,
         watch::Sender::default(),
         HeldRetry::default(),
         Duration::from_hours(1),
@@ -2556,7 +2615,7 @@ async fn acknowledged_cursors_wait_out_the_save_interval_unless_one_moves_back_o
     let cancel = CancellationToken::new();
     let delivering = tokio::spawn(delivery.run(captured, cancel.clone()));
     let file = Path::new("/transcripts/a.jsonl");
-    let deliver_up_to = async |end: u64| {
+    let mut deliver_up_to = async |end: u64, saved: u64| {
         let line = Line {
             stream: "test.transcript".parse().expect("a valid stream"),
             path: file.to_owned(),
@@ -2565,6 +2624,7 @@ async fn acknowledged_cursors_wait_out_the_save_interval_unless_one_moves_back_o
                 inode: 2,
                 birth_unix_nanos: None,
             },
+            number: 1,
             start: end - 1,
             end,
             body: end.to_string().into_bytes(),
@@ -2576,16 +2636,19 @@ async fn acknowledged_cursors_wait_out_the_save_interval_unless_one_moves_back_o
             collector.bodies().last() == Some(&end.to_string())
         })
         .await;
-        // An acknowledged line's save, if it is due, follows within this.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        acknowledged
+            .changed()
+            .await
+            .expect("the line was acknowledged");
+        cursor_reaches(state.path(), file, saved).await;
         cursor(state.path(), file).await
     };
 
-    assert_eq!(deliver_up_to(20).await, Some(20));
-    assert_eq!(deliver_up_to(30).await, Some(20));
+    assert_eq!(deliver_up_to(20, 20).await, Some(20));
+    assert_eq!(deliver_up_to(30, 20).await, Some(20));
     // The file was truncated and read again from its start.
-    assert_eq!(deliver_up_to(5).await, Some(5));
-    assert_eq!(deliver_up_to(9).await, Some(5));
+    assert_eq!(deliver_up_to(5, 5).await, Some(5));
+    assert_eq!(deliver_up_to(9, 5).await, Some(5));
 
     cancel.cancel();
     delivering.await.expect("no panic").expect("never fails");
@@ -2612,6 +2675,7 @@ async fn an_opened_feed_sends_the_lines_and_captured_records_that_wait_for_one()
     eventually("the first records", || collector.bodies().len() == 2).await;
     append(&file, "line 2\n");
     assert_eq!(hook("h-2").await, 202);
+    // test-wait: measure a full idle interval without premature delivery.
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(collector.bodies().len(), 2);
 
@@ -2885,6 +2949,7 @@ fn the_deadline_covers_sanitizing() {
         let router = http_router_with(state.path(), address, limit, None, sanitizer.clone()).await;
         // The scan thread stays busy past the deadline, so sanitizing waits for it, and the one
         // blocking thread too, for which the spool write after the forward times out waits.
+        // test-wait: keep the blocking pool occupied past the forwarding deadline.
         let keep_busy = || std::thread::sleep(DEADLINE + Duration::from_secs(5));
         tokio::time::timeout(Duration::from_millis(100), sanitizer.scan(keep_busy))
             .await
@@ -3091,6 +3156,7 @@ async fn a_request_whose_token_the_collector_refuses_is_held_in_the_spool() {
     })
     .await;
     // Not retried before the next start: the wait outlasts the reader's next listing.
+    // test-wait: observe the refusal across a full spool scan interval.
     tokio::time::sleep(POLL + Duration::from_millis(500)).await;
     assert_eq!(collector.refused(), 2, "refused live, then once resent");
     assert_eq!(file_count(&spool), 1);
@@ -3438,6 +3504,14 @@ async fn a_request_above_the_receive_limit_is_refused() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
+fn secret_tags(attributes: &[KeyValue]) -> Vec<String> {
+    attributes
+        .iter()
+        .filter(|attribute| attribute.key.starts_with(envelope::SECRET_PREFIX))
+        .map(|attribute| text(std::slice::from_ref(attribute), &attribute.key).unwrap_or_default())
+        .collect()
+}
+
 #[tokio::test]
 async fn secrets_are_tagged_and_bodies_unchanged() {
     let state = tempfile::tempdir().expect("tempdir");
@@ -3493,15 +3567,6 @@ async fn secrets_are_tagged_and_bodies_unchanged() {
     eventually("every record", || collector.records().len() == 4).await;
 
     // Each record, the span and its event carry one tag that holds no part of the secret.
-    let secret_tags = |attributes: &[KeyValue]| -> Vec<String> {
-        attributes
-            .iter()
-            .filter(|attribute| attribute.key.starts_with(envelope::SECRET_PREFIX))
-            .map(|attribute| {
-                text(std::slice::from_ref(attribute), &attribute.key).unwrap_or_default()
-            })
-            .collect()
-    };
     let mut bodies = Vec::new();
     for (_, record) in collector.records() {
         let tags = secret_tags(&record.attributes);
@@ -3531,12 +3596,23 @@ async fn secrets_are_tagged_and_bodies_unchanged() {
     assert_eq!(text(&event.attributes, "output").as_deref(), Some(SECRET));
     // A metric's resource is tagged, and its data points never: a new attribute would change their
     // series.
+    // An agent report can arrive before the submitted gauge.
     let metrics = collector.0.lock().expect("not poisoned").metrics.clone();
-    let resource = metrics[0].resource_metrics[0].resource.as_ref();
+    let submitted = metrics
+        .iter()
+        .flat_map(|request| &request.resource_metrics)
+        .find(|resource| {
+            resource
+                .scope_metrics
+                .iter()
+                .any(|scope| scope.metrics.iter().any(|metric| metric.name == "runs"))
+        })
+        .expect("the submitted gauge");
+    let resource = submitted.resource.as_ref();
     let attributes = &resource.expect("a resource").attributes;
     assert_eq!(secret_tags(attributes).len(), 1);
     assert_eq!(
-        metrics[0].resource_metrics[0].scope_metrics,
+        submitted.scope_metrics,
         gauge.resource_metrics[0].scope_metrics
     );
     agent.stop().await;
@@ -3682,8 +3758,15 @@ async fn a_request_waiting_for_a_slot_when_forwarding_pauses_is_not_sent() {
     }
     let in_flight = || collector.0.lock().expect("not poisoned").in_flight.now;
     eventually("four requests in flight", || in_flight() == 4).await;
-    send("5");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let request = log_request("test-harness", &["5"]);
+    let mut fifth = Box::pin(async move { ("5", forwarder.logs(request).await) });
+    assert!(
+        fifth
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    sends.spawn(fifth);
 
     // The pause starts while the fifth waits; the four in flight still complete.
     queue_disk_free_bytes.send_replace(0);

@@ -7,7 +7,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::stored_tests::{app_reading, client_on, send};
+use crate::stored_tests::{app_reading, client_on, send, server_now};
 
 async fn seed(client: &clickhouse::Client, tenant: TenantId, sql: &str) {
     client
@@ -219,11 +219,12 @@ async fn activity_pages_count_open_steps_only_while_running() {
     let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
     let app = app_reading((*database).clone(), tenant).await;
     let client = client_on(&database);
-    seed(&client, tenant, "INSERT INTO core_session_fact \
+    let now = server_now();
+    seed(&client, tenant, &format!("INSERT INTO core_session_fact \
         (tenant_id, session_id, start, last_activity_at, harness) \
-        SELECT {tenant:UUID}, toFixedString(unhex(leftPad(hex(number),32,'0')),16), \
-            now64(3) - INTERVAL 2 HOUR, if(number = 1, now64(3) - INTERVAL 10 SECOND, now64(3) - INTERVAL 1 HOUR), 'codex' \
-        FROM numbers(1,101)").await;
+        SELECT {{tenant:UUID}}, toFixedString(unhex(leftPad(hex(number),32,'0')),16), \
+            {now} - INTERVAL 2 HOUR, if(number = 1, {now} - INTERVAL 10 SECOND, {now} - INTERVAL 1 HOUR), 'codex' \
+        FROM numbers(1,101)")).await;
     seed(&client, tenant, &format!("INSERT INTO core_link (tenant_id, linker, linker_version, unit, generation, kind) \
         SELECT {{tenant:UUID}}, '{SESSION_STEPS_CONSUMER}', 1, session_id, 1, 'batch' FROM core_session_fact WHERE tenant_id = {{tenant:UUID}}")).await;
     seed(&client, tenant, "INSERT INTO core_session_step \

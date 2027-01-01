@@ -107,7 +107,7 @@ pub(crate) const CERTIFICATES: [Certificate; 3] = [
         ],
         views: &[(
             "llm_call_idle_gaps",
-            "79637d24f7f18fef2bb52d973b97af68b1178e1f0c701f9a88e57d01b1c95851",
+            "aed4883c6a270141e7e4e3c64aa7320dc6a44d4b1f802298b4f108a0370e0bd7",
         )],
     },
 ];

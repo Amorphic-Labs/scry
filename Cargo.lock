@@ -2285,6 +2285,7 @@ dependencies = [
  "scry-query",
  "scry-schema",
  "scry-store",
+ "serde",
 ]
 
 [[package]]
@@ -2374,6 +2375,7 @@ dependencies = [
  "proptest",
  "rustix",
  "scry-pipeline",
+ "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "serde",
@@ -2396,6 +2398,7 @@ dependencies = [
  "quick-xml",
  "rustix",
  "scry-pipeline",
+ "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "serde",
@@ -2456,6 +2459,7 @@ name = "scry-pipeline"
 version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "proptest",
  "regex",
@@ -2489,6 +2493,7 @@ dependencies = [
  "chrono",
  "insta",
  "proptest",
+ "regex",
  "scry-schema",
  "scry-store",
  "serde",

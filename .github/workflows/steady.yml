@@ -1,0 +1,62 @@
+name: Weekly tests
+
+on:
+  schedule:
+    - cron: "37 9 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  repeat:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - zone: Asia/Kathmandu
+          - zone: America/Los_Angeles
+            start: "2028-03-12 01:59:00"
+          - zone: UTC
+            start: "2028-02-29 12:00:00"
+          - zone: UTC
+            start: "2028-12-31 23:59:00"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          tools: just github:nextest-rs/nextest
+          web: true
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - run: sudo apt-get update && sudo apt-get install --yes libfaketime
+      # The first shuffled Rust and web round and the database clients use the
+      # shifted wall clock. Database servers, the CLI, agent tests and
+      # monotonic timers keep real time. All test processes inherit the zone.
+      - run: python3 tools/steady.py
+        env:
+          NEXTEST_PROFILE: ci
+          TZ: ${{ matrix.zone }}
+          START: ${{ matrix.start }}
+          LC_ALL: en_US.UTF-8
+
+  report:
+    needs: repeat
+    if: ${{ failure() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/test_issues.py weekly

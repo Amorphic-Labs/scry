@@ -1,0 +1,60 @@
+name: Other counters
+
+on:
+  schedule:
+    - cron: "43 10 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: other-counters
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    name: Compare invented histories
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          tools: just
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      # As for the nightly recordings, allow bubblewrap to create private namespaces on Ubuntu.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap
+          sudo sysctl --write --ignore kernel.apparmor_restrict_unprivileged_userns=0
+      - run: just other-counters
+
+  issue:
+    name: Report a failed comparison
+    needs: compare
+    if: failure()
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      issues: write # Only this job can open or update the failure issue.
+    steps:
+      - name: Open or update the issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="The nightly comparison with other counters failed"
+          open="$(gh issue list --state open --search "\"$title\" in:title" --json number,title |
+            jq -r --arg title "$title" '[.[] | select(.title == $title)][0].number // empty')"
+          body="The [nightly run]($RUN_URL) failed. Run \`just other-counters\` to reproduce it. A plus marks a new difference and a minus marks one that disappeared."
+          if [ -z "$open" ]; then
+            gh issue create --title "$title" --body "$body"
+          else
+            gh issue comment "$open" --body "$body"
+          fi

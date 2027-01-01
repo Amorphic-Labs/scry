@@ -17,19 +17,20 @@ use scry_schema::{
     CompactionRow, ContentMessageRow, CoreRow, CoreTable, Entrypoint, ErrorClass, ErrorRow,
     EventId, FallibleRow, HarnessKind, HostPath, LlmCallRow, MessageRole, MessageRow, ModelId,
     NativeId, NormalizerId, QuotaSource, ReasoningEffort, Relation, ServiceTier, SessionId,
-    SessionRow, StepStatus, TurnEndRow, TurnId, TurnRow, TurnStarter,
+    SessionRow, StepStatus, TurnEndRow, TurnId, TurnRow, TurnStarter, USAGE_SOURCE_ATTRIBUTE,
+    UncountedReason, UsageSource,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    KIND, QuotaReading, QuotaSnapshot, Usage, call_id, open_step, owner, session_id, speed_of,
-    stamped, turn_id,
+    KIND, QuotaReading, QuotaSnapshot, Usage, call_id, count, open_step, owner, session_id,
+    speed_of, stamped, turn_id,
 };
 use crate::capture::{
-    COMPACTION_RESPONSE_ID, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW, INHERITED_BY,
-    INHERITED_TOKENS, MODEL, THREAD_SERVICE_TIER, TURN_ID, UNNAMED_CALL, USAGE_RECORDS, ids,
-    release_of,
+    COMPACTION_RESPONSE_ID, Change, EFFORT, FORKED_TOTAL, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW,
+    INHERITED_BY, INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID,
+    UNANSWERED_TOTAL, UNNAMED_CALL, USAGE_RECORDS, difference, ids, is_past_a_call, release_of,
 };
 use crate::normalize::inventory::{self, COPIED_HISTORY};
 use crate::normalize::{Identity, position};
@@ -343,31 +344,24 @@ struct TokenInfo {
 struct TotalUsage {
     #[serde(flatten)]
     usage: Usage,
+    #[serde(deserialize_with = "count")]
     total_tokens: u64,
 }
 
 impl TotalUsage {
-    /// The counts Codex adds up, each 0 on an estimate.
-    fn counts(&self) -> [u64; 5] {
-        let Usage {
-            input_tokens,
-            cached_input_tokens,
-            cache_write_input_tokens,
-            output_tokens,
-            reasoning_output_tokens,
-        } = self.usage;
-        [
-            input_tokens,
-            cached_input_tokens,
-            cache_write_input_tokens,
-            output_tokens,
-            reasoning_output_tokens.unwrap_or(0),
-        ]
-    }
-
     /// Codex's estimate of the tokens left after a compaction, when this is one.
     fn compaction_estimate(&self) -> Option<u64> {
-        (self.counts() == [0; 5] && self.total_tokens > 0).then_some(self.total_tokens)
+        (self.usage.counts() == [0; 5] && self.total_tokens > 0).then_some(self.total_tokens)
+    }
+
+    /// The name scry gives the response this thread's total counts last, which has none of its own.
+    /// A line that repeats the usage repeats the total too, so it keys the same call.
+    fn response_name(&self) -> NativeId {
+        let [input, cached, cache_write, output, reasoning] = self.usage.counts();
+        let total = self.total_tokens;
+        format!("token_count:{input}/{cached}/{cache_write}/{output}/{reasoning}/{total}")
+            .parse()
+            .expect("counts are a valid id")
     }
 }
 
@@ -548,7 +542,7 @@ impl Normalizer for RolloutNormalizer {
     }
 
     fn version(&self) -> u32 {
-        11
+        12
     }
 
     fn inputs(&self) -> &[RawInput] {
@@ -620,7 +614,13 @@ impl Normalizer for RolloutNormalizer {
             (Item::EventMsg(Event::TokenCount { info, rate_limits }), _) => {
                 return line.token_count(thread, info, rate_limits);
             }
-            (Item::TokenUsageRecord(record), _) => vec![line.call(record.into())],
+            (Item::TokenUsageRecord(record), _)
+                if stamped(line.raw, &crate::capture::COUNTED_RESPONSE)
+                    == Some(record.response_id.as_str()) =>
+            {
+                return MapOutcome::Skipped(REPEATED_USAGE);
+            }
+            (Item::TokenUsageRecord(record), _) => vec![line.counted_call(record.into())],
             // A line that names no thread, in a file whose name names none.
             (
                 Item::EventMsg(
@@ -754,6 +754,14 @@ impl From<UsageRecord> for Response {
             usage: record.usage,
         }
     }
+}
+
+/// Usage that only a `token_count` holds.
+struct CountedUsage {
+    /// What keys its row in its thread.
+    name: NativeId,
+    usage: Usage,
+    source: UsageSource,
 }
 
 /// One rollout line being mapped.
@@ -901,21 +909,35 @@ impl Line<'_> {
             .as_ref()
             .and_then(|info| info.last_token_usage.as_ref()?.compaction_estimate())
             .zip(stamped(self.raw, &COMPACTION_RESPONSE_ID));
-        let usage = info.and_then(|info| self.counted_response(info));
-        let is_call = usage.is_some();
+        let damaged = stamped(self.raw, &PREVIOUS_TOTAL).is_some()
+            && info
+                .as_ref()
+                .and_then(|info| info.total_token_usage.as_ref())
+                .is_some_and(|total| {
+                    crate::capture::inconsistent_total(total.usage.counts(), total.total_tokens)
+                });
+        let usage = info
+            .filter(|_| !damaged)
+            .map_or_default(|info| self.counted_usage(info));
+        let is_call = damaged || !usage.is_empty();
         // An estimate counts no response, so a line records one or the other.
-        let recorded = match (&thread, estimate, usage) {
-            (_, None, None) => None,
-            (None, ..) => return MapOutcome::Unmapped,
-            (Some(thread), Some((estimate, call)), _) => self.compaction(thread, call, estimate),
-            (Some(thread), None, Some((request_id, usage))) => Some(self.call(Response {
-                id: EventId::derive(owner(), &[thread, &request_id]),
-                request_id,
-                session: session_id(thread),
-                turn: self.stamped_turn(),
-                model: None,
-                usage,
-            })),
+        let recorded = match (&thread, estimate) {
+            (None, None) if !is_call => Vec::new(),
+            (None, _) => return MapOutcome::Unmapped,
+            (Some(thread), _) if damaged => vec![self.record.uncounted(
+                Some(session_id(thread)),
+                inventory::rollout_kind(self.raw),
+                None,
+                UncountedReason::ImplausibleTokens,
+            )],
+            (Some(thread), Some((estimate, call))) => self
+                .compaction(thread, call, estimate)
+                .into_iter()
+                .collect(),
+            (Some(thread), None) => usage
+                .into_iter()
+                .map(|counted| self.counted(thread, counted))
+                .collect(),
         };
         let samples = rate_limits.map(|limits| self.quota_samples(thread, limits));
         let rows = recorded
@@ -929,36 +951,153 @@ impl Line<'_> {
         }
     }
 
-    /// The usage of the response this `token_count` counts, and the name scry gives the response,
-    /// which has none here: the thread's running total after it. A line that repeats the usage
-    /// repeats the total too, so it keys the same call.
+    /// The usage this `token_count` counts: the last response's, and what its thread's running total
+    /// holds beside it that no line records.
     ///
     /// None when the usage is an estimate or empty, when Codex also writes it as a
     /// `token_usage_record`, or when the call is another thread's: the parent's a fork starts from,
     /// or a reviewer's.
-    fn counted_response(&self, info: TokenInfo) -> Option<(NativeId, Usage)> {
-        let (total, last) = (info.total_token_usage?, info.last_token_usage?);
+    fn counted_usage(&self, info: TokenInfo) -> Vec<CountedUsage> {
+        let (Some(total), Some(last)) = (info.total_token_usage, info.last_token_usage) else {
+            return Vec::new();
+        };
+        let is_another_threads = stamped(self.raw, &IN_FORWARDED_REVIEW).is_some()
+            || stamped(self.raw, &INHERITED_TOKENS) == Some(&total.total_tokens.to_string());
+        if is_another_threads {
+            return Vec::new();
+        }
+        if let Some(previous) = stamped(self.raw, &PREVIOUS_TOTAL) {
+            return self.usage_since(previous, &total, &last);
+        }
         let has_records = release_of(self.raw.harness_version.as_ref())
             .is_none_or(|release| release >= USAGE_RECORDS)
             || stamped(self.raw, &HAS_USAGE_RECORDS).is_some();
-        let is_another_threads = stamped(self.raw, &IN_FORWARDED_REVIEW).is_some()
-            || stamped(self.raw, &INHERITED_TOKENS) == Some(&total.total_tokens.to_string());
-        if has_records || is_another_threads || last.counts() == [0; 5] {
-            return None;
+        if has_records || last.usage.counts() == [0; 5] {
+            return Vec::new();
         }
-        let [input, cached, cache_write, output, reasoning] = total.counts();
-        let name = format!(
-            "token_count:{input}/{cached}/{cache_write}/{output}/{reasoning}/{}",
-            total.total_tokens
-        );
-        Some((name.parse().expect("counts are a valid id"), last.usage))
+        vec![CountedUsage {
+            name: total.response_name(),
+            usage: last.usage,
+            source: UsageSource::Recorded,
+        }]
+    }
+
+    /// The usage a rollout without `token_usage_record`s holds only in its running total: what
+    /// `total` adds to the one `previous` names, split into the `last` response's, which Codex
+    /// recorded, and the rest, which it didn't. A damaged total stands whole for its line, which
+    /// [`Self::counted`] leaves out, and the next total makes up for it.
+    fn usage_since(
+        &self,
+        previous: &str,
+        total: &TotalUsage,
+        last: &TotalUsage,
+    ) -> Vec<CountedUsage> {
+        let Ok(previous) = previous.parse::<Reading>() else {
+            // The first total of a fork that copied none, or of a file before the model's first output
+            // in it, only says where its own count starts. It can repeat the parent's or an earlier
+            // file's, whose last response that rollout counts.
+            debug_assert!([FORKED_TOTAL, UNANSWERED_TOTAL].contains(&previous));
+            return Vec::new();
+        };
+        let rest_of = |counts, source: UsageSource| CountedUsage {
+            name: format!("{}:{}", source.as_str(), total.response_name())
+                .parse()
+                .expect("counts are a valid id"),
+            usage: Usage::of(counts),
+            source,
+        };
+        let model = stamped(self.raw, &MODEL).unwrap_or_default();
+        let is_one_model_and_day = previous.read.as_ref().is_none_or(|(read, read_of)| {
+            read.date_naive() == self.timestamp.date_naive() && read_of == model
+        });
+        let counts = total.usage.counts();
+        let (rise, source) = match previous.change_to(counts, Some(self.timestamp), model) {
+            Change::Rise(rise) if is_one_model_and_day => (rise, UsageSource::WorkedOut),
+            Change::Rise(rise) => (rise, UsageSource::Unexplained),
+            Change::Restart => (counts, UsageSource::Unexplained),
+            Change::Repeat => return Vec::new(),
+            Change::Damage(rise) => return vec![rest_of(rise, UsageSource::WorkedOut)],
+        };
+        let last_counts = last.usage.counts();
+        let recorded = || CountedUsage {
+            name: total.response_name(),
+            usage: last.usage,
+            source: UsageSource::Recorded,
+        };
+        if is_past_a_call(last_counts, Some(model)) {
+            // The next good reading can still account for the increase.
+            return vec![recorded()];
+        }
+        let response = (last_counts != [0; 5])
+            .then(|| difference(rise, last_counts))
+            .flatten();
+        let rest = response.unwrap_or(rise);
+        response
+            .map(|_| recorded())
+            .into_iter()
+            .chain((rest != [0; 5]).then(|| rest_of(rest, source)))
+            .collect()
+    }
+
+    /// The row of `counted`, usage of thread `thread` that only a `token_count` holds.
+    fn counted(&self, thread: &NativeId, counted: CountedUsage) -> CoreRow {
+        let CountedUsage {
+            name,
+            usage,
+            source,
+        } = counted;
+        let recorded_id = stamped(self.raw, &crate::capture::COUNTED_RESPONSE)
+            .filter(|_| source == UsageSource::Recorded)
+            .and_then(|id| id.parse().ok());
+        let response = Response {
+            id: EventId::derive(owner(), &[thread, &name]),
+            request_id: recorded_id.unwrap_or(name),
+            session: session_id(thread),
+            turn: self.stamped_turn(),
+            model: None,
+            usage,
+        };
+        let mut row = self.counted_call(response);
+        if let CoreRow::LlmCall(row) = &mut row
+            && source != UsageSource::Recorded
+        {
+            row.header.attributes.insert(
+                USAGE_SOURCE_ATTRIBUTE.to_owned(),
+                source.as_str().to_owned(),
+            );
+            if source == UsageSource::Unexplained {
+                // Its tokens may be another turn's, on another model and day.
+                row.step.turn_id = None;
+                row.requested_model = None;
+                row.reasoning_effort = None;
+            }
+        }
+        row
+    }
+
+    /// The row of `response`, or of why it isn't counted when its model can't have its counts.
+    fn counted_call(&self, response: Response) -> CoreRow {
+        let model = response
+            .model
+            .as_deref()
+            .or_else(|| stamped(self.raw, &MODEL));
+        if response.usage.is_implausible(model) {
+            let kind = inventory::rollout_kind(self.raw);
+            return self.record.uncounted(
+                Some(response.session),
+                kind,
+                Some(response.id),
+                UncountedReason::ImplausibleTokens,
+            );
+        }
+        CoreRow::LlmCall(Box::new(self.call(response)))
     }
 
     /// One call, keyed on what names its response. The line is written when the call ends, so it
     /// carries the end and the status, and the call's start is unknown to it.
-    fn call(&self, response: Response) -> CoreRow {
+    fn call(&self, response: Response) -> LlmCallRow {
         let tier = stamped(self.raw, &THREAD_SERVICE_TIER);
-        CoreRow::LlmCall(Box::new(LlmCallRow {
+        LlmCallRow {
             header: self.header(response.id.into()),
             step: scry_schema::StepHeader {
                 end_time: Some(self.timestamp),
@@ -984,7 +1123,7 @@ impl Line<'_> {
             claude_code_inference_geo: None,
             speed: None,
             requested_speed: tier.and_then(speed_of),
-        }))
+        }
     }
 
     /// The compaction of thread `thread` whose estimate this `token_count` carries, with Codex's
@@ -1010,7 +1149,8 @@ impl Line<'_> {
             // The compaction call's input; its own row holds it.
             tokens_before: None,
             tokens_after: None,
-            tokens_after_estimated: Some(estimate),
+            tokens_after_estimated: (!is_past_a_call([estimate; 5], stamped(self.raw, &MODEL)))
+                .then_some(estimate),
         })))
     }
 

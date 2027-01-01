@@ -103,6 +103,7 @@ fn a_down_waits_for_the_up_it_stops() {
     up.lock_shared().expect("locks as a running up");
     let mut down = install.down("ok", &[]);
     wait_until("down marks the containers removed", || install.is_marked());
+    // test-wait: verify the process stays alive while up holds its lock.
     thread::sleep(Duration::from_millis(300));
     assert!(down.try_wait().expect("reads").is_none(), "up still runs");
     drop(up);

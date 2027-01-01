@@ -18,7 +18,7 @@ use scry_schema::{
 use scry_store::Written;
 use scry_store::server::purge::PurgeReach;
 
-use crate::session_index::{SessionBlocks, record_time};
+use crate::session_index::SessionBlocks;
 
 /// The streams `normalizers` read, per raw table: a harness's or a connector's, which its scans
 /// and replays read.
@@ -157,7 +157,7 @@ impl RangeCounts {
         session_id: Option<SessionId>,
         record_kind: Option<RecordKind>,
     ) -> &mut KindCounts {
-        let time = record_time(record);
+        let time = record.time();
         let key = RangeCountKey::new(
             record.tenant_id,
             record.stream.clone(),
@@ -412,7 +412,7 @@ fn returned_blocks(
                 block: place.block,
                 record_count: 0,
                 index_version: crate::session_index::SESSION_INDEX_VERSION,
-                ts: record_time(record),
+                ts: record.time(),
             },
         );
     }
@@ -475,7 +475,8 @@ pub(crate) async fn run_off_workers<T: Send + 'static>(
 /// Maps each of `records` with every one of `normalizers` that reads its stream of its table, in
 /// record order. Calls `session_of` once per record in input order, even for records no normalizer
 /// reads. Each normalizer counts the records it accounts for into its entry of `counts`. All rows
-/// of a record share its session lookup and secret tags.
+/// of a record share its session lookup and secret tags. A record is read as
+/// [`RawRecord::readable`] gives it.
 pub(crate) fn map_records(
     normalizers: &[Arc<dyn Normalizer>],
     records: &[RawRecord],
@@ -484,6 +485,7 @@ pub(crate) fn map_records(
 ) -> Vec<CoreRow> {
     let mut rows = Vec::new();
     for record in records {
+        let record = &*record.readable();
         let first = rows.len();
         let session = session_of(record);
         for normalizer in normalizers
@@ -526,6 +528,11 @@ fn map_record(
     };
     counts.add(record, session_id, &counted);
 
+    let context = RowContext::new(record, normalizer.version());
+    if let Some(reason) = counted.outcome.uncounted_reason(record) {
+        rows.push(context.uncounted(session_id, counted.kind.clone(), None, reason));
+    }
+
     // Only a record of a known kind has extra fields.
     let Counted {
         kind: Some(kind),
@@ -539,7 +546,6 @@ fn map_record(
         return;
     }
     let kept = counts.keep_extra_fields(record, &kind, session_id, extra_fields);
-    let context = RowContext::new(record, normalizer.version());
     rows.extend(ExtraField::rows(kept, context, &kind, session_id));
 }
 
@@ -553,6 +559,7 @@ mod tests {
     use scry_sanitizer::TaggedField;
     use scry_schema::{
         ANTIGRAVITY_TITLE_EVENT_KIND, ContentMessageRow, GIT_BRANCH_EVENT_KIND, SessionEventRow,
+        UncountedReason,
     };
 
     use super::*;
@@ -718,8 +725,35 @@ mod tests {
                 ),
             ])
         );
-        // An oversized placeholder's body is empty, so it writes nothing whatever it held.
-        assert_eq!(offsets(&range), [(2, 4)]);
+        // An oversized placeholder's body is empty, so it writes nothing whatever it held but that it
+        // isn't counted, as each record that can't be read does. None is a file's line, so the
+        // unmapped one isn't named.
+        let (uncounted, rest): (Vec<_>, Vec<_>) = range
+            .tables
+            .iter()
+            .flat_map(TableRows::rows)
+            .partition(|row| row.table() == CoreTable::UncountedRecord);
+        assert_eq!(
+            rest.iter()
+                .map(|row| row.header().raw_ref.offset)
+                .collect::<Vec<_>>(),
+            [4]
+        );
+        let reasons: Vec<_> = uncounted
+            .into_iter()
+            .map(|row| match row {
+                CoreRow::UncountedRecord(row) => (row.header.raw_ref.offset, row.reason),
+                other => panic!("an uncounted record: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                (2, UncountedReason::TooLarge),
+                (3, UncountedReason::TooLarge),
+                (5, UncountedReason::Damaged),
+            ]
+        );
     }
 
     // The `skip` record is skipped by its rule and also shows the fixture's setup flag.

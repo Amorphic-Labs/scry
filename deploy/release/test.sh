@@ -36,6 +36,7 @@ case "$1 $2" in
         if [ -e "$STATE/files/$(basename "$4")" ] || grep -qxF "$(basename "$4")" "$STATE/broken"; then echo "upload failed"; exit 1; fi
         cp "$4" "$STATE/files/" ;;
     "release edit") sed -i 's/true/false/' "$STATE/release" ;;
+    "api "*/issues\?*) cat "$STATE/issues.json" | json "$@" ;;
     "api "*/deployment-branch-policies) cat "$STATE/branches.json" ;;
     "api "*/environments/*) cat "$STATE/${2##*/}.json" ;;
     "api "*/contents/.github\?ref=*) jq -n --arg sha "$(cat "$STATE/workflows-${2##*=}")" '[{name: "workflows", $sha}]' | json "$@" ;;
@@ -47,6 +48,7 @@ chmod +x "$work/bin/gh"
 branches() { jq -n '{branch_policies: [$ARGS.positional[] | {name: ., type: "branch"}]}' --args "$@" >"$STATE/branches.json"; }
 fresh() {
     rm -rf "$STATE"; mkdir -p "$STATE/files" "$STATE/signed"
+    echo '[]' >"$STATE/issues.json"
     touch "$STATE/broken"; echo success >"$STATE/ci"
     echo same | tee "$STATE/workflows-main" >"$STATE/workflows-$GITHUB_SHA"
     branches main
@@ -66,6 +68,15 @@ ready="$work/checkout/deploy/release/ready.sh"
 fresh
 passes "a commit that passed CI behind a guarded environment is ready" "$ready"
 grep -qx "version=1.2.3" "$work/output"
+echo '[{"title":"Unsteady test: records a row","number":42}]' >"$STATE/issues.json"
+refuses "an unsteady test blocks publication" "::error::open unsteady test issues: 42" "$ready"
+passes "a dry run reports the blocking issue" env PUBLISH=false "$ready"
+grep -q "::warning::open unsteady test issues: 42" "$work/out"
+echo '[{"title":"Unsteady test: PR","pull_request":{},"number":8}]' >"$STATE/issues.json"
+passes "a pull request with the same prefix does not block publication" "$ready"
+rm "$STATE/issues.json"
+refuses "failure to list issues blocks publication" "::error::cannot check open unsteady test issues" "$ready"
+fresh
 echo failure >"$STATE/ci"
 refuses "a commit that failed CI" "::error::CI hasn't passed" "$ready"
 passes "a dry run reports the same and goes on" env PUBLISH=false "$ready"

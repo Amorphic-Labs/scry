@@ -82,6 +82,7 @@ async fn mutation_count(r: &Replaying, condition: &str) -> u64 {
 async fn wait_for_mutations(r: &Replaying, condition: &str) {
     tokio::time::timeout(Duration::from_secs(60), async {
         while mutation_count(r, condition).await == 0 {
+            // test-wait: poll mutation progress for at most a minute.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -240,9 +241,13 @@ async fn a_later_pass_waits_for_a_rewrite_left_pending_then_submits_its_own() {
     let (v1, runner, first) = session_replayed(&r).await;
     pass_a_run_interrupts(&r, &v1, &runner).await;
 
+    let mut polls = runner.mutation_polls.subscribe();
+    let before = *polls.borrow();
     let start_merges = async {
-        // Long enough for the pass to have looked at the mutations a few times.
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        polls
+            .wait_for(|count| *count >= before + 3)
+            .await
+            .expect("the runner polls");
         assert_eq!(
             mutation_count(&r, PENDING_REWRITES).await,
             1,
@@ -250,11 +255,12 @@ async fn a_later_pass_waits_for_a_rewrite_left_pending_then_submits_its_own() {
         );
         set_merges(&r, "START", &[first.table.as_str()]).await;
     };
-    let (passed, ()) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(60), runner.pass(&r.stores)),
-        start_merges
-    );
-    passed.expect("the pass compacts").expect("replays");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let (passed, ()) = tokio::join!(runner.pass(&r.stores), start_merges);
+        passed.expect("replays");
+    })
+    .await
+    .expect("the pass polls the pending rewrite and compacts");
 
     let first_rewrite_count = client_on(&r.database)
         .query(
@@ -280,24 +286,23 @@ async fn a_later_pass_waits_for_a_rewrite_left_pending_then_submits_its_own() {
 #[ignore = "needs the services"]
 async fn compaction_submits_no_rewrite_once_a_run_has_started() {
     let r = Replaying::new("compact-submit").await;
-    let (v1, mut runner, first) = session_replayed(&r).await;
-    // Longer than the steps below take, so the first rewrite finishes and the run starts while the
-    // pass sleeps between two looks at the mutations.
-    runner.compaction_poll = Duration::from_secs(5);
-
-    let start_run = async {
+    let (v1, runner, first) = session_replayed(&r).await;
+    let mut polls = runner.mutation_polls.subscribe();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let mut pass = std::pin::pin!(runner.pass(&r.stores));
+        tokio::select! {
+            result = &mut pass => panic!("pass ended before the pending rewrite: {result:?}"),
+            poll = polls.changed() => poll.expect("the runner saw the pending rewrite"),
+        }
+        // Leave the pass suspended between polls until the new run has started.
         wait_for_mutations(&r, PENDING_REWRITES).await;
-        // The pass has looked once and sleeps.
-        tokio::time::sleep(Duration::from_millis(500)).await;
         set_merges(&r, "START", &[first.table.as_str()]).await;
         wait_for_mutations(&r, "command LIKE '(APPLY PATCHES%' AND is_done").await;
         r.start_session(&v1, "a").await;
-    };
-    let (passed, ()) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(60), runner.pass(&r.stores)),
-        start_run
-    );
-    passed.expect("the pass ends").expect("replays");
+        pass.await.expect("replays");
+    })
+    .await
+    .expect("the pass ends");
 
     assert_eq!(
         mutation_count(&r, "command LIKE '(APPLY DELETED MASK%'").await,
@@ -534,6 +539,7 @@ async fn a_pass_without_a_replay_run_rewrites_the_superseded_batches_patch_parts
     tokio::time::timeout(Duration::from_secs(60), async {
         for superseded in Superseded::all() {
             while patch_part_count(&r, superseded.table).await > 0 {
+                // test-wait: poll until patch parts disappear or the minute expires.
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }

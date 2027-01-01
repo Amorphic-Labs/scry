@@ -14,6 +14,7 @@ mod expiry;
 mod purge;
 mod request;
 mod slow_thresholds;
+mod uncounted;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
@@ -28,7 +29,7 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, TimeZone as _, Utc};
 use scry_pipeline::envelope::Build;
 use scry_pipeline::{
     Connector, Harness, HostContext, LinkInput, Linker, MapOutcome, Normalizer, RawLines,
-    RawRecord, Related, Roots, RowContext,
+    RawRecord, Related, Roots, RowContext, UnreadPaths,
 };
 use scry_platform::SingleTenant;
 use scry_query::test_util::time_zones;
@@ -457,7 +458,9 @@ async fn heads_serve_one_read_until_it_is_older_than_their_max_age() {
 
     n.insert(Uuid::from_u128(random()), &["2"]).await;
     assert_eq!(heads.read(clickhouse, LOGS).await.expect("reads"), first);
-    tokio::time::sleep(max_age).await;
+    tokio::time::pause();
+    tokio::time::advance(max_age).await;
+    tokio::time::resume();
     let read_again = heads.read(clickhouse, LOGS).await.expect("reads");
     assert!(read_again.and_then(|head| head.block_max) > first.and_then(|head| head.block_max));
 }
@@ -1709,6 +1712,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         live: live::record(broadcast::channel(1).1, 1).0,
         states: (tenant, watch::Sender::default().subscribe()),
         open_feeds: watch::Sender::default(),
+        unread_paths: UnreadPaths::default(),
         harnesses: Vec::new().into(),
         connectors: Vec::new().into(),
         owners: Box::new([]),
@@ -3030,6 +3034,7 @@ async fn a_settle_whose_hold_fails_to_release_still_tells_the_live_feed() {
             if running > 0 {
                 break;
             }
+            // test-wait: poll until ClickHouse reports the parked statement.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -3359,11 +3364,11 @@ async fn a_turn_linkers_batch_queues_its_sessions_call_lines() {
 }
 
 /// Writes one hook run of the session `session` binds, of the tenant `tenant` binds: one step.
-const HOOK_RUN_SQL: &str = "INSERT INTO core_hook_run (tenant_id, event_id, ts, stream, session_id, \
-        start_time, status, event) \
+const HOOK_RUN_SQL: &str = "INSERT INTO core_hook_run (tenant_id, event_id, ts, stream, raw_ref, \
+        session_id, start_time, status, event) \
      SELECT {tenant:UUID}, toFixedString(unhex({session:String}), 16), '2026-11-01 01:00:00', \
-        'synthetic.hook', toFixedString(unhex({session:String}), 16), '2026-11-01 01:00:00', 'ok', \
-        'Stop'";
+        'synthetic.hook', ('raw_otel_logs', 1, 0), toFixedString(unhex({session:String}), 16), \
+        '2026-11-01 01:00:00', 'ok', 'Stop'";
 
 /// Writes one hook run of `session` of `tenant` on `client`'s database: one step.
 async fn write_hook_run(client: &clickhouse::Client, tenant: TenantId, session: SessionId) {
@@ -3374,6 +3379,104 @@ async fn write_hook_run(client: &clickhouse::Client, tenant: TenantId, session: 
         .execute()
         .await
         .expect("inserts a hook run");
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn an_open_feed_stores_a_new_hook_step_within_fifteen_seconds() {
+    let database = DedicatedDatabase::new("watched-step");
+    let stores = Arc::new(stores_on((*database).clone()).await);
+    let client = client_on(&database);
+    let tenant = site_tenant();
+    let session = SessionId::from_bytes(random().to_be_bytes());
+    let app = app_on(Arc::clone(&stores), tenant);
+    let (live, mut events) = broadcast::channel(1);
+    let steps = Arc::new(LinkConsumer::session_steps().with_live(&live));
+    let hooks = SourceTable::Core(CoreTable::HookRun);
+    stores
+        .postgres
+        .open_linker_cursors(
+            steps.id(),
+            steps.version(),
+            CoreTable::HookRun,
+            head(&stores.clickhouse, hooks).await,
+            BackfillStart::TableStart,
+        )
+        .await
+        .expect("opens");
+    let cursor = LinkCursor::for_consumer(&steps)
+        .find(|cursor| cursor.key().table() == hooks && cursor.key().pass() == CursorPass::Live)
+        .expect("the consumer reads hook runs");
+    let (tracker, cancel) = (TaskTracker::new(), CancellationToken::new());
+    let config = Arc::new(ServerConfig::default());
+    crate::spawn_settle_loops(
+        vec![steps],
+        &stores,
+        &config,
+        &app.failures,
+        &tracker,
+        &cancel,
+        &app.open_feeds,
+    );
+    let feed = router(Arc::clone(&app))
+        .oneshot(
+            Request::get("/api/v0/live")
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("the router is infallible");
+    assert_eq!(feed.status(), StatusCode::OK);
+    let stored = tokio::time::timeout(Duration::from_secs(15), async {
+        write_hook_run(&client, tenant, session).await;
+        while cursor
+            .pass(&stores, &fresh(), &config)
+            .await
+            .expect("passes")
+            == Progress::Advanced
+        {}
+        events.recv().await.expect("announces the stored step");
+        step_batches(&client, tenant).await
+    })
+    .await;
+    drop(feed);
+    cancel.cancel();
+    tracker.close();
+    tracker.wait().await;
+    let batches = stored.expect("the step reaches the store within fifteen seconds");
+    assert!(matches!(batches.steps.as_slice(), [(_, 1)]));
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn without_a_feed_a_fifteen_second_old_step_still_waits() {
+    let database = DedicatedDatabase::new("background-step");
+    let stores = Arc::new(stores_on((*database).clone()).await);
+    let client = client_on(&database);
+    let tenant = site_tenant();
+    let session = SessionId::from_bytes(random().to_be_bytes());
+    write_hook_run(&client, tenant, session).await;
+    let steps = Arc::new(LinkConsumer::session_steps());
+    let entry = Enqueue {
+        tenant_id: tenant,
+        unit: Unit::Session(session),
+        seen_at: link::now() - TimeDelta::seconds(15),
+        ended: false,
+    };
+    stores
+        .postgres
+        .enqueue(steps.id(), steps.version(), CursorPass::Live, &[entry])
+        .await
+        .expect("queues");
+    steps
+        .settle(&stores, &ServerConfig::default())
+        .await
+        .expect("settles");
+    assert_eq!(
+        queued_steps(&stores.postgres, tenant).await,
+        [Unit::Session(session)]
+    );
+    assert_eq!(step_batches(&client, tenant).await.steps, []);
 }
 
 /// Queues `session` of `tenant` for its steps, as an ended session the live cursor saw now.
@@ -4013,6 +4116,7 @@ async fn a_bulk_batch_that_cannot_read_its_sessions_rows_fails_as_that_read() {
             if running > 0 {
                 break;
             }
+            // test-wait: poll until ClickHouse reports the parked statement.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -4072,6 +4176,7 @@ async fn a_replays_wait_ends_only_once_the_bulk_statement_in_flight_lands() {
             if running > 0 {
                 break;
             }
+            // test-wait: poll until ClickHouse reports the parked statement.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -5044,6 +5149,19 @@ pub(crate) async fn send(
     (status, location, json)
 }
 
+/// The server's own time as SQL: it tells by its clock what is old or still runs, and the
+/// database's can differ.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a row of now, as the server under test reads it"
+)]
+pub(crate) fn server_now() -> String {
+    format!(
+        "fromUnixTimestamp64Milli({})",
+        Utc::now().timestamp_millis()
+    )
+}
+
 /// `at` as RFC 3339 text in UTC, to the second, as a request names an instant.
 pub(crate) fn rfc3339(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -5467,6 +5585,7 @@ async fn a_persons_put_replaces_the_identities_a_concurrent_write_gave_them() {
             .expect("reads the activity")
             .is_empty()
         {
+            // test-wait: poll the blocking database session until the deadline.
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
@@ -6018,7 +6137,10 @@ async fn assert_groupings_answer_as_the_metric_route(
     shape: &str,
 ) {
     let metric = figure["metric"].as_str().expect("a metric id");
-    let is_additive = matches!(metric, "usage.cost_estimated" | "scry.tokens");
+    let is_additive = matches!(
+        metric,
+        "usage.cost_estimated" | "scry.tokens" | "usage.unpriced_tokens"
+    );
     for (period, span) in ["current", "compared"].into_iter().zip(spans) {
         let groupings = &figure[period]["groupings"];
         assert_eq!(
@@ -6089,7 +6211,8 @@ async fn the_usage_figures_route_answers_each_figure_as_the_metric_route_does() 
             "scry.tokens",
             "usage.calls",
             "usage.sessions",
-            "usage.cache_read_share"
+            "usage.cache_read_share",
+            "usage.unpriced_tokens"
         ]
     );
     for figure in figures {
@@ -6148,7 +6271,7 @@ async fn the_usage_figures_route_answers_each_figure_as_the_metric_route_does() 
     // The range alone doesn't hold call 1, which is still the tenant's first line.
     assert_eq!(answer["first_line_at"], "2026-11-01T08:10:00Z", "{answer}");
     let figures = answer["figures"].as_array().expect("figures");
-    assert_eq!(figures.len(), 5);
+    assert_eq!(figures.len(), 6);
     for figure in figures {
         let metric = figure["metric"].as_str().expect("a metric id");
         assert_eq!(figure["compared"], serde_json::Value::Null, "{metric}");
@@ -7028,6 +7151,7 @@ async fn a_started_server_serves_its_build_and_the_api_until_cancelled() {
             open_feeds: watch::Sender::default(),
             deleted_sessions: Arc::default(),
             restore_pending: false,
+            unread_paths: UnreadPaths::default(),
         },
         cancel.clone(),
     ));
@@ -7093,6 +7217,7 @@ async fn a_server_refuses_to_start_with_a_metric_time_zone_clickhouse_doesnt_kno
             open_feeds: watch::Sender::default(),
             deleted_sessions: Arc::default(),
             restore_pending: false,
+            unread_paths: UnreadPaths::default(),
         },
         CancellationToken::new(),
     )
@@ -7194,6 +7319,7 @@ impl Overlap {
             self.changed.notify_all();
         }
         drop(seen);
+        // test-wait: measure whether excess blocking calls overlap the active ones.
         std::thread::sleep(Duration::from_millis(20));
         self.leave(caller);
     }
@@ -7337,6 +7463,7 @@ async fn assert_passes_reach_their_limit(name: &str) {
             .iter()
             .any(|n| n.inner.seen.load(Ordering::SeqCst) < bodies.len())
         {
+            // test-wait: poll the normalizers' progress until the deadline.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -7488,6 +7615,7 @@ async fn the_replay_runner_and_a_harness_scan_share_the_scan_pass_permits() {
             .any(|n| n.inner.seen.load(Ordering::SeqCst) < 50)
             || counting.seen.load(Ordering::SeqCst) < 50
         {
+            // test-wait: poll both scans until the deadline.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -7557,6 +7685,7 @@ async fn the_cursor_and_replay_loops_report_their_failing_passes_in_the_map_they
             {
                 return [cursor, replay];
             }
+            // test-wait: poll the failure map for both loops within the deadline.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -7663,6 +7792,7 @@ async fn a_settle_loop_reports_a_unit_that_fails_to_link_until_it_links() {
         &failures,
         &tracker,
         &cancel,
+        &watch::Sender::default(),
     );
 
     // The failed unit fails the pass, and the other unit links.
@@ -7671,6 +7801,7 @@ async fn a_settle_loop_reports_a_unit_that_fails_to_link_until_it_links() {
             if let Some(run) = failures.get(&key) {
                 return run;
             }
+            // test-wait: poll the failure map for the linker within the deadline.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -7718,6 +7849,7 @@ async fn a_settle_loop_reports_a_unit_that_fails_to_link_until_it_links() {
     linker.is_failing.store(false, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), async {
         while failures.get(&key).is_some() {
+            // test-wait: poll for the linker failure to clear within ten seconds.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -11192,6 +11324,7 @@ async fn the_links_route_reports_the_units_queued_and_relinked_apart_from_the_la
 #[ignore = "needs the services"]
 async fn the_history_import_route_counts_the_old_sessions_no_page_shows_in_full() {
     const OLD: &str = "'2026-01-01 00:00:00'";
+    let now = server_now();
     let tenant = Uuid::from_u128(random());
     let app = app_on(Arc::new(stores().await), TenantId::from_uuid(tenant));
     let import = async || {
@@ -11228,7 +11361,7 @@ async fn the_history_import_route_counts_the_old_sessions_no_page_shows_in_full(
             session("returned", OLD),
             session("stepless", OLD),
             session("ready", OLD),
-            session("live", "now64(9)"),
+            session("live", &now),
         ],
     )
     .await;
@@ -11285,7 +11418,7 @@ async fn the_history_import_route_counts_the_old_sessions_no_page_shows_in_full(
         &[
             call("unpriced", OLD),
             call("ready", OLD),
-            call("resumed", "now64(9)"),
+            call("resumed", &now),
         ],
     )
     .await;

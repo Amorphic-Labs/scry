@@ -707,6 +707,7 @@ async fn serve(
         open_feeds: agent.open_feeds().clone(),
         deleted_sessions,
         restore_pending: restore::kept_snapshot(site).is_some(),
+        unread_paths: agent.unread_paths().clone(),
     };
     let host = host_context(
         site,

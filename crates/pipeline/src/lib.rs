@@ -19,10 +19,13 @@ mod link;
 mod live;
 mod normalize;
 mod raw;
+mod repair;
 mod shell;
 mod source;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
+mod uncounted;
+mod unread;
 
 pub use cursor::{AgentCursor, DatabaseCursor, FileContext, FileCursor, FileFingerprint};
 pub use deleted::{DeletedSession, DeletedSessions, DeletedSessionsError, DeletionCause, Listed};
@@ -33,7 +36,7 @@ pub use harness::{
     Connector, Detection, DuplicateRangeStartError, Harness, HarnessDef, HookSurface, HostContext,
     Install, JsonlTail, NativeIds, OtlpSurface, RootSpec, Roots, SettingCheck, SurfaceSpec,
     TelemetryPlan, VersionRange, VersionRanges, is_compressed, milliseconds, record_session,
-    record_text_session, seconds, version_output,
+    record_text_session, seconds, token_count, version_output,
 };
 pub use inventory::{
     Counted, FlagCheck, KindDeclaration, Normalized, RecordOutcome, SetupFlag, StreamInventory,
@@ -51,8 +54,10 @@ pub use raw::{
     RawInput, RawLog, RawMetric, RawRecord, RawSignal, RawSpan, RawSpanEvent,
     is_tracing_default_name,
 };
+pub use repair::repaired_line;
 pub use shell::shell_row;
 pub use source::{
     Captured, Position, SinkClosedError, Source, SourceCtx, SourceDescriptor, SourceError,
     is_lasting_start_error,
 };
+pub use unread::{UnreadPath, UnreadPathReason, UnreadPaths};

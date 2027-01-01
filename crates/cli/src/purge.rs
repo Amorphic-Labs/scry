@@ -124,6 +124,7 @@ mod tests {
             let (mut connection, _) = listener.accept().await.expect("accepts");
             let mut sent = vec![0; 4096];
             let n = connection.read(&mut sent).await.expect("reads the request");
+            // test-wait: simulate a slow server response for the request deadline.
             tokio::time::sleep(delay).await;
             connection
                 .write_all(response.as_bytes())
