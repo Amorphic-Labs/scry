@@ -28,6 +28,7 @@ use crate::envelope::{AgentAttributes, Envelope};
 
 mod counters;
 mod odd_files;
+mod orders;
 
 fn harnesses() -> Vec<Arc<dyn Harness>> {
     vec![Arc::new(ClaudeCode::default()), Arc::new(Codex::default())]
@@ -256,6 +257,7 @@ fn records(request: &ExportLogsServiceRequest) -> Vec<RawRecord> {
                 }
                 other => panic!("a body the agent doesn't write: {other:?}"),
             };
+            let attributes = texts(&log.attributes);
             records.push(RawRecord {
                 block: 1,
                 offset: 0,
@@ -267,10 +269,17 @@ fn records(request: &ExportLogsServiceRequest) -> Vec<RawRecord> {
                     .and_then(|version| version.parse().ok()),
                 resource: resource.clone(),
                 signal: RawSignal::Log(RawLog {
-                    timestamp: DateTime::UNIX_EPOCH,
+                    // Hooks are timed by the receiver. File lines carry their own timestamps.
+                    timestamp: if attributes.contains_key(envelope::HOOK_ID) {
+                        DateTime::from_timestamp_nanos(
+                            log.observed_time_unix_nano.try_into().expect("hook time"),
+                        )
+                    } else {
+                        DateTime::UNIX_EPOCH
+                    },
                     event_name: String::new(),
                     body,
-                    attributes: texts(&log.attributes),
+                    attributes,
                     trace_id: None,
                     span_id: None,
                 }),
@@ -559,6 +568,14 @@ async fn a_damaged_rollout_loses_only_the_replies_it_damages() {
     read_damaged(HarnessName::Codex).await;
 }
 
+fn first_seed(variable: &str) -> u64 {
+    // Leave room for the rest of the run's seeds.
+    std::env::var(variable).map_or_else(
+        |_| RandomState::new().build_hasher().finish() >> 1,
+        |seed| seed.parse().expect("a seed"),
+    )
+}
+
 /// Reads damaged files of `harness`, other ones on each run: a failure names the seed that makes
 /// its files again.
 #[expect(
@@ -570,11 +587,7 @@ async fn a_damaged_rollout_loses_only_the_replies_it_damages() {
     reason = "the run ends at a wall-clock deadline"
 )]
 async fn read_damaged(harness: HarnessName) {
-    // Halved, so that no later seed overflows.
-    let first_seed = std::env::var(DAMAGE_SEED).map_or_else(
-        |_| RandomState::new().build_hasher().finish() >> 1,
-        |seed| seed.parse().expect("a seed"),
-    );
+    let first_seed = first_seed(DAMAGE_SEED);
     println!("damaged files from {DAMAGE_SEED}={first_seed}");
     let deadline = std::time::Instant::now() + DAMAGE_TIME;
     let normalizers = normalizers();
