@@ -21,6 +21,8 @@ use scry_schema::{CoreRow, EventId, HarnessKind, HostId, ModelId, NativeId, Owne
 use super::*;
 use crate::envelope::{AgentAttributes, Envelope};
 
+mod counters;
+
 fn harnesses() -> Vec<Arc<dyn Harness>> {
     vec![Arc::new(ClaudeCode::default()), Arc::new(Codex::default())]
 }
