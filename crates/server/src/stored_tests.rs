@@ -3359,11 +3359,11 @@ async fn a_turn_linkers_batch_queues_its_sessions_call_lines() {
 }
 
 /// Writes one hook run of the session `session` binds, of the tenant `tenant` binds: one step.
-const HOOK_RUN_SQL: &str = "INSERT INTO core_hook_run (tenant_id, event_id, ts, stream, session_id, \
-        start_time, status, event) \
+const HOOK_RUN_SQL: &str = "INSERT INTO core_hook_run (tenant_id, event_id, ts, stream, raw_ref, \
+        session_id, start_time, status, event) \
      SELECT {tenant:UUID}, toFixedString(unhex({session:String}), 16), '2026-11-01 01:00:00', \
-        'synthetic.hook', toFixedString(unhex({session:String}), 16), '2026-11-01 01:00:00', 'ok', \
-        'Stop'";
+        'synthetic.hook', ('raw_otel_logs', 1, 0), toFixedString(unhex({session:String}), 16), \
+        '2026-11-01 01:00:00', 'ok', 'Stop'";
 
 /// Writes one hook run of `session` of `tenant` on `client`'s database: one step.
 async fn write_hook_run(client: &clickhouse::Client, tenant: TenantId, session: SessionId) {
