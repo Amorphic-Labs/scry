@@ -10,15 +10,22 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use scry_schema::{
-    CoreRow, CoreTable, DataClass, EventId, HarnessKind, NormalizerId, Owner, RawTable, RecordKind,
-    SessionId, TenantId,
+    CoreRow, CoreTable, DataClass, EventId, HarnessKind, NativeId, NormalizerId, Owner, RawTable,
+    RecordKind, SessionId, TenantId,
 };
+use serde::Deserialize;
+use serde_json::Value;
 
 use scry_sanitizer::{Placeholder, Policy, TaggedField, TaggedText, decoded_json_text};
 
+use crate::fixture::{
+    CountedCall, Replacements, SessionFile, TOKEN_NAMES, counted_calls, files_of,
+    unknown_usage_fields,
+};
 use crate::{
     Counted, FieldFate, Harness, KindDeclaration, MapOutcome, MappedRows, Normalized, Normalizer,
-    RawRecord, RawSignal, RecordOutcome, RowContext, StreamInventory, WriterOutcome, fields,
+    RawRecord, RawSignal, RecordOutcome, RowContext, StreamInventory, SurfaceSpec, WriterOutcome,
+    fields,
 };
 
 /// How the normalize loop counts `record` across `normalizers`: the count of the one normalizer
@@ -493,6 +500,284 @@ pub fn recent_files(root: &Path, days: u64, is_wanted: impl Fn(&Path) -> bool) -
     files
 }
 
+/// One reply a recording's stand-in sent, a line of `replies.jsonl`.
+#[derive(Deserialize)]
+struct Reply {
+    /// Whether the harness writes the reply to its session files.
+    is_recorded: bool,
+    request_id: NativeId,
+    /// Each count under its name in [`TOKEN_NAMES`]; null when the API has no such count or the
+    /// reply ended before naming it.
+    tokens: BTreeMap<String, Option<u64>>,
+    /// What the reply said, and the tools it called.
+    text: Option<String>,
+    tools: Vec<String>,
+}
+
+/// The session files of the recorded `scenario`, a folder laid out as `harness`'s own.
+///
+/// # Panics
+///
+/// When a folder can't be listed or a file can't be read.
+pub fn recorded_files<'a>(harness: &'a dyn Harness, scenario: &Path) -> Vec<SessionFile<'a>> {
+    let surfaces = harness
+        .def()
+        .surfaces
+        .iter()
+        .filter_map(|surface| match surface {
+            SurfaceSpec::JsonlTail(surface) => Some(surface),
+            SurfaceSpec::Otlp(_) | SurfaceSpec::Hook(_) => None,
+        });
+    surfaces
+        .flat_map(|surface| {
+            let paths = files_of(surface, scenario, |folder, error| {
+                panic!("{}: {error}", folder.display())
+            });
+            paths.into_iter().map(move |path| SessionFile {
+                surface,
+                text: read(&scenario.join(&path)),
+                path,
+            })
+        })
+        .collect()
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The folders in `folder`, in name order; none when it isn't there.
+fn folders_in(folder: &Path) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+    folders
+}
+
+/// The recorded scenarios under `recordings`, `<version>/<scenario>/`, in name order.
+///
+/// # Panics
+///
+/// When there is none.
+pub fn recorded_scenarios(recordings: &Path) -> Vec<PathBuf> {
+    let scenarios: Vec<PathBuf> = folders_in(recordings)
+        .iter()
+        .flat_map(|version| folders_in(version))
+        .collect();
+    assert!(
+        !scenarios.is_empty(),
+        "{} holds no recording",
+        recordings.display()
+    );
+    scenarios
+}
+
+/// What keeps scry from reading the recordings under `recordings` ([`recorded_scenarios`]) in
+/// full, each problem naming the harness, the version and the record.
+///
+/// A record no rule covers, an unknown field in a record that holds a call's tokens, a reply in
+/// the session files that scry doesn't count once with the tokens the stand-in sent, and one
+/// whose text or tool calls scry doesn't read.
+///
+/// # Panics
+///
+/// When there is no recording, or one can't be read.
+pub fn recording_problems(harness: &dyn Harness, recordings: &Path) -> Vec<String> {
+    let normalizers = harness.normalizers();
+    let mut problems = Vec::new();
+    for scenario in &recorded_scenarios(recordings) {
+        let name = scenario
+            .strip_prefix(recordings)
+            .expect("a folder of the recordings");
+        let found = scenario_problems(harness, &normalizers, scenario).into_iter();
+        problems.extend(
+            found.map(|problem| format!("{} {}: {problem}", harness.def().kind, name.display())),
+        );
+    }
+    problems
+}
+
+/// The problems of one scenario.
+fn scenario_problems(
+    harness: &dyn Harness,
+    normalizers: &[Box<dyn Normalizer>],
+    scenario: &Path,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut records = Vec::new();
+    for file in recorded_files(harness, scenario) {
+        for (record, line) in file.records(harness).into_iter().zip(1..) {
+            let inventory = inventory_of(normalizers, &record);
+            let kind = inventory
+                .kind_of(&record)
+                .map_or_else(|| "no kind".to_owned(), |kind| kind.to_string());
+            let place = format!("{} record {line} ({kind})", file.path.display());
+            let outcome = outcome(normalizers, &record);
+            if matches!(
+                outcome,
+                RecordOutcome::Unmapped | RecordOutcome::Malformed | RecordOutcome::Oversized
+            ) {
+                problems.push(format!("{place} is {outcome:?}"));
+            }
+            let unknown = unknown_usage_fields(&inventory, &record).into_iter();
+            problems.extend(unknown.map(|path| format!("{place} has the unknown field {path}")));
+            records.push(record);
+        }
+    }
+
+    let replies: Vec<Reply> = read(&scenario.join(REPLIES))
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a reply"))
+        .filter(|reply: &Reply| reply.is_recorded)
+        .collect();
+    let sent: Vec<CountedCall> = replies
+        .iter()
+        .map(|reply| CountedCall {
+            request_id: reply.request_id.clone(),
+            tokens: TOKEN_NAMES.map(|name| reply.tokens[name]),
+        })
+        .collect();
+    let counted = counted_calls(normalizers, &records);
+    let missing = surplus(&sent, &counted).into_iter();
+    problems.extend(missing.map(|call| format!("sent and not counted: {call:?}")));
+    let extra = surplus(&counted, &sent).into_iter();
+    problems.extend(extra.map(|call| format!("counted and not sent: {call:?}")));
+
+    let replies_read = ReadReplies::new(normalizers, &records);
+    let said: Vec<String> = replies.iter().filter_map(|r| r.text.clone()).collect();
+    let unread = surplus(&said, &replies_read.texts).into_iter();
+    problems.extend(unread.map(|text| format!("sent and not read as a message: {text:?}")));
+    let called: Vec<String> = replies.into_iter().flat_map(|reply| reply.tools).collect();
+    let unread = surplus(&called, &replies_read.ended_tools).into_iter();
+    problems.extend(unread.map(|tool| format!("called and not read with its result: {tool}")));
+    problems
+}
+
+/// The values of `left` that `right` doesn't hold, or holds fewer times.
+fn surplus<'a, T: PartialEq>(left: &'a [T], right: &[T]) -> Vec<&'a T> {
+    let mut right: Vec<&T> = right.iter().collect();
+    left.iter()
+        .filter(|value| {
+            let found = right.iter().position(|other| other == value);
+            found.map(|at| right.swap_remove(at)).is_none()
+        })
+        .collect()
+}
+
+/// What scry reads of a session's replies beside their tokens.
+struct ReadReplies {
+    /// The text of each message.
+    texts: Vec<String>,
+    /// The name of each tool call that has its result.
+    ended_tools: Vec<String>,
+}
+
+impl ReadReplies {
+    /// A row that two records write under one key is read once, as in the store.
+    fn new(normalizers: &[Box<dyn Normalizer>], records: &[RawRecord]) -> Self {
+        let mut texts = BTreeMap::new();
+        let mut tools = BTreeMap::new();
+        let mut ended = BTreeSet::new();
+        for row in records.iter().flat_map(|record| rows(normalizers, record)) {
+            match row {
+                CoreRow::ContentMessages(content) => {
+                    texts.insert(content.header.event_id, content.text.into_string());
+                }
+                CoreRow::ToolCall(call) => {
+                    tools.insert(call.header.event_id, call.name.to_string());
+                }
+                CoreRow::ToolCallEnd(end) => {
+                    ended.insert(end.header.event_id);
+                }
+                _ => {}
+            }
+        }
+        tools.retain(|id, _| ended.contains(id));
+        Self {
+            texts: texts.into_values().collect(),
+            ended_tools: tools.into_values().collect(),
+        }
+    }
+}
+
+/// The file that names a recording's harness, version and date.
+const ABOUT: &str = "recording.json";
+/// The file of a scenario that lists the replies the stand-in sent.
+const REPLIES: &str = "replies.jsonl";
+
+/// Copies the recordings of one version in `from` to `to`, with every text, path and name in the
+/// session files replaced ([`Replacements`]), so that only invented text is committed. What `to`
+/// held is removed.
+///
+/// # Panics
+///
+/// When a file can't be read or written.
+pub fn write_recording(harness: &dyn Harness, from: &Path, to: &Path) {
+    if to.exists() {
+        std::fs::remove_dir_all(to).expect("the old recording goes");
+    }
+    write(&to.join(ABOUT), &read(&from.join(ABOUT)));
+    for scenario in folders_in(from) {
+        let to = to.join(scenario.file_name().expect("a scenario's name"));
+        let files = recorded_files(harness, &scenario);
+        let mut replies: Vec<Value> = read(&scenario.join(REPLIES))
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a reply"))
+            .collect();
+        // The scripted runs ask only for public models.
+        let models = replies
+            .iter()
+            .filter_map(|reply| Some(reply["model"].as_str()?.to_owned()));
+        let mut replacements = Replacements::new(harness, &files, models);
+        for file in &files {
+            let file = replacements.file(file);
+            write(&to.join(&file.path), &file.text);
+        }
+        for reply in &mut replies {
+            for key in ["request_id", "text", "tools"] {
+                let values = match &mut reply[key] {
+                    Value::Array(values) => values.as_mut_slice(),
+                    value => std::slice::from_mut(value),
+                };
+                for value in values {
+                    if let Value::String(text) = value {
+                        *text = replacements.text(key, std::mem::take(text));
+                    }
+                }
+            }
+        }
+        let lines: Vec<String> = replies.iter().map(Value::to_string).collect();
+        write(&to.join(REPLIES), &(lines.join("\n") + "\n"));
+    }
+}
+
+/// Copies the recorded `scenario` to `to`, with `old` replaced by `new` in its session files, for
+/// a test of what [`recording_problems`] finds.
+///
+/// # Panics
+///
+/// When a file can't be read or written, or none holds `old`.
+pub fn write_changed(harness: &dyn Harness, scenario: &Path, to: &Path, old: &str, new: &str) {
+    let files = recorded_files(harness, scenario);
+    assert!(
+        files.iter().any(|file| file.text.contains(old)),
+        "no file holds {old}"
+    );
+    for file in files {
+        write(&to.join(&file.path), &file.text.replace(old, new));
+    }
+    write(&to.join(REPLIES), &read(&scenario.join(REPLIES)));
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().expect("a file's folder")).expect("a folder is made");
+    std::fs::write(path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
 /// What masking leaves in the content rows of real records, for a harness's manual real-data
 /// check: counts and rule names only, never a value.
 #[derive(Debug, Default)]
@@ -866,6 +1151,12 @@ mod tests {
     #[should_panic(expected = "test.lines line: no record checks its fields")]
     fn a_read_kind_without_a_record_fails_the_check() {
         check_fields(&reader(&[Field::dropped("a", "test")]), &[]);
+    }
+
+    #[test]
+    fn a_value_held_more_often_is_a_surplus() {
+        assert_eq!(surplus(&["a", "b", "b"], &["b", "a"]), [&"b"]);
+        assert_eq!(surplus(&["b", "a"], &["a", "b", "b"]), [&""; 0]);
     }
 
     #[test]

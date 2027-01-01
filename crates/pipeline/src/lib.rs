@@ -11,6 +11,7 @@ mod cursor;
 mod expiry;
 mod failure;
 mod fields;
+pub mod fixture;
 mod harness;
 mod inventory;
 mod link;
