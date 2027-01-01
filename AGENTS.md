@@ -15,6 +15,7 @@ Record a decision's reason in the pull request, and in the comment beside the co
 - **Normalizer**: maps one stream's raw records to core rows, the same way on every replay.
 - **Linker**: joins records that describe the same thing, such as a tool call and its approval.
 - **Tested version**: a version of a harness whose output scry's normalizers were checked against and mapped in full. A newer one is marked untested.
+- **Recording**: the session files of scripted runs of one version of a harness, played against a stand-in for the model's API, with the replies the stand-in sent. Its texts are replaced before it is committed.
 - **Raw**: every record as it arrived. **Core**: the tables normalizers and linkers build from raw, rebuilt by a replay.
 
 # Everything committed is public
@@ -24,6 +25,7 @@ Commit only fixtures that are synthetic or come from scripted runs, and no real 
 # Layout
 
 - `crates/`: Rust. Stem crates (`schema`, `pipeline`, `sanitizer`, `query`, `platform`) plus `store`, `agent`, `server` and `cli` (the `scry` binary). Harnesses, connectors and features depend only on stem crates, never on each other. `store` holds the database clients and migration runners and is used only by `server` and `cli`, so no harness or feature compiles database drivers; a stem crate's integration tests (`tests/`) may use it as a dev-dependency, for its `test-util` helpers.
+- `tools/recorder/`: Python. The stand-in for the model's APIs and the scripted runs `just record` plays against it.
 - `web/`: the pnpm workspace. `apps/app` is the TanStack Start SPA, built to static files that `scry-server` embeds; `packages/api` holds the Orval-generated client.
 
 # Commands
@@ -41,6 +43,7 @@ Commit only fixtures that are synthetic or come from scripted runs, and no real 
 | `just dev-catalog` | rewrites the web dev server's catalogs (`web/apps/app/dev-data/catalog/`) from this build's server, after a change to a metric, migration, built-in monitor, seed price or normalizer; scry-server's stored test fails while they are stale | ~2 min |
 | `just declared-fields` | rewrites the declared fields the data-health scorecard reads (`deploy/data-health/declared-fields.tsv`), after a change to a harness's or connector's fields; scry-cli's test fails while they are stale | ~30 s |
 | `just rust-dependencies` | the crates' licences, advisories, ages and audits, and unused ones, after a change to `Cargo.toml` or `Cargo.lock` | seconds |
+| `just record <harness> <version>` | that version of Claude Code or Codex (`latest` for npm's newest), installed from npm and played against a stand-in in a sandbox without a network: scry reads every record and counts each reply in the session files as the stand-in sent it. It writes the recording to the harness's `tests/recordings/`, which its tests check from then on; the Newest harnesses workflow runs it every night | ~2 min |
 | `just web-browser` | every route in Chromium on the synthetic data sets at 390, 1280 and 1440 px, as CI's `browser` job runs it | ~15 min |
 | `just hooks` | every pre-commit hook and a secret scan over all tracked files | ~3 s |
 | `just rust-check` / `just web-check` | one stack: everything CI's `rust` or `web` job runs | most of `just check`'s time / about a minute |

@@ -548,6 +548,19 @@ data-health:
 declared-fields:
     SCRY_WRITE_DECLARED_FIELDS=1 cargo nextest run --locked -p scry-cli -E 'test(the_scorecards_declared_fields_are_the_inventories)'
 
+# Installs the version from npm into target/recorder/, plays every scripted session against a
+# stand-in for the model's API in a sandbox without a network (tools/recorder/record.py), and keeps
+# the session files with every text replaced in the harness crate's tests/recordings/<version>/,
+# which the crate's tests check from then on. It fails, naming the harness, the version and the
+# record, when scry has no rule for a record, a record that holds a call's tokens has an unknown
+# field, or scry reads a reply in the session files otherwise than the stand-in sent it. `version`
+# is `latest` or a number; it needs npm, bubblewrap and python3. `cargo test`, since nextest's
+# default filter leaves the recording's own check out.
+# Record a version's scripted sessions and check that scry reads them in full.
+record harness version:
+    python3 -B tools/recorder/record.py "{{harness}}" "{{version}}"
+    SCRY_RECORDINGS="$PWD/target/recordings/{{harness}}" cargo test --locked -p "scry-harness-{{harness}}" --test recordings -- --ignored
+
 # The scorecard's checks: every metric query against synthetic rows in a scratch database of the
 # dev stores, the runner end to end against a stand-in API, and the grading from fixed rows.
 # Test the data-health scorecard.
