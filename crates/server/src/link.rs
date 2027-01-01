@@ -21,7 +21,8 @@ use scry_query::{
     CALL_LINES_CONSUMER, CALL_LINES_READS, CALL_LINES_VERSION, SAMPLE_REACH_DAYS,
     SESSION_STEPS_CONSUMER, SESSION_STEPS_READS, SESSION_STEPS_VERSION, SESSIONS_PARAM_SQL,
     SLOW_THRESHOLD_WINDOW_DAYS, SLOW_THRESHOLDS_CONSUMER, SLOW_THRESHOLDS_VERSION,
-    call_lines_insert_sql, has_calls_sql, session_steps_insert_sql, stale_session_steps_sql,
+    call_lines_insert_sql, has_calls_sql, kept_call_lines_insert_sql, session_steps_insert_sql,
+    stale_session_steps_sql,
 };
 use scry_schema::{
     CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE, CoreRow, CoreTable, EventId, ExtId, HarnessKind, Link,
@@ -335,6 +336,15 @@ const LIVE_CALL: TimeDelta = TimeDelta::minutes(5);
 /// them at startup, since their readers fall back to nothing worse than an older batch.
 static CALL_LINES_STORAGE: SessionStorage = SessionStorage {
     sql: LazyLock::new(|| call_lines_insert_sql(SESSIONS_PARAM_SQL)),
+    source: Some(LazyLock::new(|| has_calls_sql(SESSIONS_PARAM_SQL))),
+    superseded: Some(PurgedTable::CallLine),
+    bulk: None,
+};
+
+/// How the call lines of a session about to be deleted are stored when its usage stays: as
+/// [`CALL_LINES_STORAGE`] does, each marked as kept.
+static KEPT_CALL_LINES_STORAGE: SessionStorage = SessionStorage {
+    sql: LazyLock::new(|| kept_call_lines_insert_sql(SESSIONS_PARAM_SQL)),
     source: Some(LazyLock::new(|| has_calls_sql(SESSIONS_PARAM_SQL))),
     superseded: Some(PurgedTable::CallLine),
     bulk: None,
@@ -2586,6 +2596,31 @@ fn newer_linkers(
             })
         })
         .collect()
+}
+
+/// Stores the call lines of `tenant`'s `session` from its rows as they are now, marked as kept, for
+/// a purge that leaves them. The caller keeps the session out of every settle pass.
+pub(crate) async fn store_kept_call_lines(
+    stores: &Stores,
+    tenant: TenantId,
+    session: SessionId,
+) -> Result<(), StoreCallLinesError> {
+    LinkConsumer::call_lines()
+        .store_bulk_statement(stores, &KEPT_CALL_LINES_STORAGE, tenant, &[session])
+        .await
+        .map_err(StoreCallLinesError::Queue)?
+        .map_err(StoreCallLinesError::Store)
+}
+
+/// Storing one session's call lines failed, at the step the variant names.
+#[derive(Debug, Error)]
+pub(crate) enum StoreCallLinesError {
+    /// Drawing the batch's generation or dequeuing the session's older entries failed.
+    #[error("cannot begin the session's batch of call lines")]
+    Queue(#[source] StoreBulkError),
+    /// The batch's statement failed.
+    #[error("cannot store the session's call lines")]
+    Store(#[source] StoreSessionsError),
 }
 
 /// The server's clock for link queue entries' `seen_at` and for settling; no row's content

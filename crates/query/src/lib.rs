@@ -28,9 +28,10 @@ pub use call_sql::{
     HARNESS_SQL, LONG_PROMPT_ABOVE_SQL, PREVIOUS_BRACKETING_SAMPLE_COUNT, PRICE_DICTIONARIES,
     PersonColumns, PersonSql, SAMPLE_REACH_DAYS, SESSIONS_PARAM_SQL, SpendBasis,
     call_lines_insert_sql, calls_sql, calls_without_otel_facet_sql, has_calls_sql, host_names_sql,
-    host_person_join_sql, kinds_sum_sql, person_sql, price_digest_sql, priced_call_lines_sql,
-    priced_rows_sql, priced_session_call_lines_sql, served_by_another_model_sql,
-    sessions_in_range_sql, sessions_param, stored_call_lines_sql, stored_session_call_lines_sql,
+    host_person_join_sql, kept_call_lines_insert_sql, kinds_sum_sql, person_sql, price_digest_sql,
+    priced_call_lines_sql, priced_rows_sql, priced_session_call_lines_sql,
+    served_by_another_model_sql, sessions_in_range_sql, sessions_param, stored_call_lines_sql,
+    stored_session_call_lines_sql,
 };
 pub use claude_code_span::{claude_code_tool_call_spans_sql, claude_code_turn_spans_sql};
 pub use link_health::{

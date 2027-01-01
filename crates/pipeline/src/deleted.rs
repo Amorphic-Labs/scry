@@ -122,13 +122,16 @@ pub struct DeletedSessions {
     writing: Mutex<Journal>,
 }
 
+const RECOVERY: &str = "Restore copies of deleted-sessions.jsonl and deleted-sessions.sha256, or \
+    move both files aside and start scry again. Without them, scry rebuilds the list from completed \
+    purges in its database. A restored database cannot tell which sessions you deleted after the \
+    backup was taken.";
+
 /// The file of deleted sessions couldn't be used.
 #[derive(Debug, Error)]
 pub enum DeletedSessionsError {
     /// A previously synced deletion is missing or changed.
-    #[error(
-        "the list of deleted sessions {path} changed or lost entries: recover the original list before starting scry"
-    )]
+    #[error("the list of deleted sessions {path} changed or lost entries. {RECOVERY}")]
     Damaged {
         /// The list.
         path: PathBuf,
@@ -143,10 +146,7 @@ pub enum DeletedSessionsError {
         source: io::Error,
     },
     /// A line of it is no change the list knows.
-    #[error(
-        "line {line_number} of the list of deleted sessions {path} doesn't parse: correct it, or \
-         deleted sessions could come back"
-    )]
+    #[error("line {line_number} of the list of deleted sessions {path} doesn't parse. {RECOVERY}")]
     Parse {
         /// The file.
         path: PathBuf,

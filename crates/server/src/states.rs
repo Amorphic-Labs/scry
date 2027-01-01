@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use scry_agent::{SessionStates, StateTable};
-use scry_schema::{SessionState, StateIcon, StateTone, TenantId, WaitKind};
+use scry_schema::{SessionId, SessionState, StateIcon, StateTone, TenantId, WaitKind};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
@@ -41,7 +41,7 @@ struct LiveSession {
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct DisplayState {
     #[serde(flatten)]
-    state: SessionState,
+    pub(crate) state: SessionState,
     label: &'static str,
     short: &'static str,
     icon: StateIcon,
@@ -72,11 +72,42 @@ impl DisplayState {
     }
 }
 
+// A deletion can precede the next published snapshot and outlive a feed's replay window.
+pub(crate) fn visible(
+    list: &scry_pipeline::Listed,
+    session: SessionId,
+    root: SessionId,
+    state: &SessionState,
+) -> bool {
+    let child = match state {
+        SessionState::NeedsApproval { in_subagent, .. }
+        | SessionState::AskedQuestion { in_subagent, .. } => *in_subagent,
+        SessionState::HitLimit { .. }
+        | SessionState::WentOn { .. }
+        | SessionState::Failed { .. }
+        | SessionState::Cancelled { .. }
+        | SessionState::Stopped { .. }
+        | SessionState::Working { .. }
+        | SessionState::OwnWork { .. }
+        | SessionState::Finished { .. }
+        | SessionState::Unknown => None,
+    };
+    list.get(session).is_none()
+        && list.get(root).is_none()
+        && child.is_none_or(|id| list.get(id).is_none())
+}
+
 impl SessionStateTable {
-    fn new(table: &StateTable, last_event_id: String, caller: Caller) -> Self {
+    fn new(
+        table: &StateTable,
+        last_event_id: String,
+        caller: Caller,
+        list: &scry_pipeline::Listed,
+    ) -> Self {
         let sessions = table
             .sessions
             .iter()
+            .filter(|(id, session)| visible(list, **id, session.root, &session.state))
             .map(|(id, session)| {
                 let mut state = DisplayState::from(&session.state);
                 if caller.require_content_permission().is_err() {
@@ -123,7 +154,12 @@ pub(crate) async fn session_states(
     } else {
         Arc::default()
     };
-    Ok(Json(SessionStateTable::new(&table, last_event_id, caller)))
+    Ok(Json(SessionStateTable::new(
+        &table,
+        last_event_id,
+        caller,
+        &app.deletions.listed(),
+    )))
 }
 
 pub(crate) fn start(

@@ -218,10 +218,31 @@ impl Recent {
 pub(crate) fn spawn_feed(
     capacity: usize,
     tracker: &TaskTracker,
+    cancel: &tokio_util::sync::CancellationToken,
+    deleted: &scry_pipeline::DeletedSessions,
 ) -> (broadcast::Sender<LiveEvent>, Arc<LiveFeed>) {
     let (sender, events) = broadcast::channel(capacity);
     let (feed, recorder) = record(events, capacity);
-    tracker.spawn(recorder);
+    let stop = cancel.clone();
+    let mut changes = deleted.subscribe();
+    let history = Arc::clone(&feed);
+    tracker.spawn(async move {
+        tokio::pin!(recorder);
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => break,
+                () = &mut recorder => break,
+                changed = changes.changed() => {
+                    if changed.is_err() { break; }
+                    // The retained state changes may include command text. Every client
+                    // can read the current snapshot again, including one reconnecting.
+                    history.lock().events.clear();
+                    history.push(LiveEvent::Resync);
+                }
+            }
+        }
+        history.lock().sender = None;
+    });
     (sender, feed)
 }
 
@@ -428,9 +449,20 @@ pub(crate) async fn live(
     let last = last_event_id(&headers, query.last_event_id)?;
     let feed = Arc::clone(&app.live);
     let open = OpenFeed::count_in(&app.open_feeds);
+    let deletions = Arc::clone(&app.deletions);
     let events = feed
         .subscribe(last)
         .filter(move |stamped| query.shows(tenant, &stamped.event))
+        .filter(move |stamped| {
+            let listed = deletions.listed();
+            match &*stamped.event {
+                LiveEvent::StateChanged { session_id, root_id, state, .. } =>
+                    crate::states::visible(&listed, *session_id, *root_id, &state.state),
+                LiveEvent::SessionChanged(change) => listed.get(change.session_id).is_none()
+                    && !matches!(change.part, SessionPart::Facts { tree_id: Some(root) } if listed.get(root).is_some()),
+                LiveEvent::Alert { .. } | LiveEvent::Resync | LiveEvent::Tick | LiveEvent::NormalizerProgress(_) => true,
+            }
+        })
         .map(move |Stamped { seq, mut event }| {
             // The feed is open for as long as its client reads this stream.
             let _open = &open;

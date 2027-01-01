@@ -17,14 +17,17 @@ use axum::middleware;
 use axum::routing::{MethodRouter, post};
 use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate, Utc};
-use scry_pipeline::{Connector, Harness, Linker, Normalizer, RawRecord, Related, record_session};
+use scry_pipeline::{
+    Connector, DeletedSessionsError, Harness, Linker, Normalizer, RawRecord, Related,
+    record_session, record_text_session,
+};
 use scry_schema::{
     CoreRow, CoreTable, EventId, ExtId, LinkerId, PipelineRangeRow, RawRef, RawTable, SessionId,
     StreamName, TableRows, TenantId, Unit, UnitKind,
 };
 use scry_store::server::purge::{
-    DerivedTable, PartitionRewrite, PurgeMatch, PurgedTable, RawPlace, SecretMatches, SecretPurge,
-    TablePartition, UnrewrittenPurge, secret_purge_steps,
+    DerivedTable, PartitionRewrite, PurgeMatch, PurgeTarget, PurgedTable, RawPlace, SecretMatches,
+    SecretPurge, StoredUsage, TablePartition, UnrewrittenPurge, secret_purge_steps,
 };
 use scry_store::server::replay::{
     BatchScope, BlockRefresh, BlockStep, Bump, ClickHouseDisk, IndexRebuild, IndexedStream,
@@ -49,8 +52,10 @@ use uuid::Uuid;
 
 use crate::api;
 use crate::caller::Caller;
+use crate::deletions::Deletions;
 use crate::expiry::ExpiryError;
 use crate::failures::error_chain;
+use crate::link::{StoreCallLinesError, store_kept_call_lines};
 use crate::live::{LiveEvent, SessionChange, SessionPart};
 use crate::normalize::{
     NormalizerCounts, PurgedEvents, map_records, note_purged_writers, range_count_rows,
@@ -558,9 +563,14 @@ impl OwnerReplay {
         record_session(&**self.harness.as_ref()?, record)
     }
 
-    /// Whether its ids place `record` in `tenant`'s `session`.
-    fn places_in(&self, record: &RawRecord, tenant: TenantId, session: SessionId) -> bool {
-        record.tenant_id == tenant && self.session_of(record) == Some(session)
+    /// Whether a purge of `tenant`'s `session` deletes `record` ([`record_text_session`]).
+    fn is_purged_with(&self, record: &RawRecord, tenant: TenantId, session: SessionId) -> bool {
+        record.tenant_id == tenant
+            && self
+                .harness
+                .as_deref()
+                .and_then(|harness| record_text_session(harness, record))
+                == Some(session)
     }
 
     /// Whether `record` is `scope`'s: of its tenant, and of one of its sessions or, for a block
@@ -571,33 +581,42 @@ impl OwnerReplay {
 
     /// The scope of a block step of `tenant_id`'s records in `blocks` of `raw_table`, the rows
     /// its `streams` there wrote: a harness's rows of no session, or every row of a connector's
-    /// but those `tenant_id`'s session purges removed.
+    /// but those `tenant_id`'s session purges removed or of a session on `deletions`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the step's blocks and where they sit are each part of its scope"
+    )]
     async fn read_block_scope(
         &self,
         postgres: &Postgres,
+        deletions: Option<&Deletions>,
         tenant_id: TenantId,
         streams: Box<[StreamName]>,
         raw_table: RawTable,
         blocks: Box<[u64]>,
         source_table_uuid: Uuid,
     ) -> Result<ReplayScope, ReplayError> {
-        Ok(match self.harness {
-            Some(_) => ReplayScope::Sessionless {
+        if self.harness.is_some() {
+            return Ok(ReplayScope::Sessionless {
                 tenant_id,
                 streams,
                 raw_table,
                 blocks,
-            },
-            None => ReplayScope::ConnectorBlocks {
-                tenant_id,
-                streams,
-                raw_table,
-                blocks,
-                purge_reach: postgres
-                    .read_purge_reach(tenant_id, raw_table, source_table_uuid)
-                    .await
-                    .map_err(ReplayError::ReadPurgeReach)?,
-            },
+            });
+        }
+        let mut purge_reach = postgres
+            .read_purge_reach(tenant_id, raw_table, source_table_uuid)
+            .await
+            .map_err(ReplayError::ReadPurgeReach)?;
+        if let Some(deletions) = deletions {
+            deletions.withhold(&mut purge_reach, [tenant_id]);
+        }
+        Ok(ReplayScope::ConnectorBlocks {
+            tenant_id,
+            streams,
+            raw_table,
+            blocks,
+            purge_reach,
         })
     }
 
@@ -653,6 +672,9 @@ pub(crate) struct Runner {
     /// Where it tells open pages a session's replay started; none tells no page. The settle
     /// after the replay tells them it ended.
     live: Option<broadcast::Sender<LiveEvent>>,
+    /// The deleted sessions, which a session purge adds its session to; none lists no session, so
+    /// one that goes on after its purge is stored again.
+    deletions: Option<Arc<Deletions>>,
 }
 
 impl Runner {
@@ -683,6 +705,15 @@ impl Runner {
             last_pass: Mutex::default(),
             links_swept_on: Mutex::default(),
             live: None,
+            deletions: None,
+        }
+    }
+
+    /// The runner, following `deletions` and adding to it each session it purges.
+    pub(crate) fn with_deletions(self, deletions: &Arc<Deletions>) -> Self {
+        Self {
+            deletions: Some(Arc::clone(deletions)),
+            ..self
         }
     }
 
@@ -1728,6 +1759,7 @@ impl Runner {
             let scope = owner
                 .read_block_scope(
                     postgres,
+                    self.deletions.as_deref(),
                     tenant,
                     streams.clone(),
                     table,
@@ -1850,7 +1882,9 @@ impl Runner {
     /// and finds its raw records; then, holding the harness's and every connector's scan cursors,
     /// waits for a live pass's saved plan to finish, finds the records that arrived meanwhile,
     /// stores what it is about to delete and the partitions that holds, and deletes the records,
-    /// the session's rows, links and index, and empties staging. Its step's end also marks done
+    /// the session's rows, links and index, and empties staging. Before those deletes it lists the
+    /// session as deleted and, when the list keeps its usage, stores its call lines anew, which
+    /// stay. Its step's end also marks done
     /// every other run's step of the session not done yet, but another session purge's, so nothing
     /// queued then replays or relinks the purged session. The runner rewrites the partitions
     /// without the deleted bytes once the step is done. A session expiry queued that has gone on
@@ -1912,6 +1946,7 @@ impl Runner {
             cursors.release().await.map_err(ReplayError::Release)?;
             return Ok(Progress::Advanced);
         }
+        let kept = self.list_deleted(stores, step).await?;
         let turns = clickhouse
             .read_session_turns(tenant, &[session], CoreTable::ALL)
             .await
@@ -1926,28 +1961,7 @@ impl Runner {
         // Before any delete, while the session's rows still name the calls other sessions share.
         record_monitor_match_sessions(stores, queued, tenant, &[session]).await?;
 
-        // Counted, with the partitions it sits in, and stored before any delete: a retry keeps
-        // the first try's counts and adds its partitions to every earlier try's, so a record
-        // that arrived between tries is rewritten too.
-        let mut purged = clickhouse
-            .read_purged_rows(tenant, session, &units)
-            .await
-            .map_err(ReplayError::CountRows)?;
-        for (&table, places) in &records.found {
-            let partitions = clickhouse
-                .read_raw_partitions(table, tenant, places)
-                .await
-                .map_err(ReplayError::ReadPartitions)?;
-            purged.add(PurgedTable::Raw(table), places.len() as u64, partitions);
-        }
-        postgres
-            .record_deleted_counts(queued.replay, &purged.counts)
-            .await
-            .map_err(ReplayError::RecordCounts)?;
-        postgres
-            .add_purge_partitions(queued.replay, &purged.partitions)
-            .await
-            .map_err(ReplayError::RecordPartitions)?;
+        record_purged_rows(stores, step, &units, &records, kept).await?;
 
         // The deletes, then the end of the step and of other runs' steps of the session, still
         // under the locks.
@@ -1962,7 +1976,7 @@ impl Runner {
             .await
             .map_err(ReplayError::Dequeue)?;
         clickhouse
-            .delete_session_rows(tenant, session, &units)
+            .delete_session_rows(tenant, session, &units, kept.usage)
             .await
             .map_err(ReplayError::DeleteRows)?;
         postgres
@@ -1973,6 +1987,35 @@ impl Runner {
         drop(permit);
         debug!(replay = %queued.key, %session, "session purged");
         Ok(Progress::Advanced)
+    }
+
+    /// Lists `step`'s session as deleted, on disk before any delete, so nothing of it arrives
+    /// after. One a person asked to delete was listed when they asked, which said what happens to
+    /// its usage.
+    async fn list_deleted(
+        &self,
+        stores: &Stores,
+        step: &SessionPurgeStep,
+    ) -> Result<KeptUsage, ReplayError> {
+        let purge = stores
+            .postgres
+            .read_purge(step.tenant_id(), step.queued().key)
+            .await
+            .map_err(ReplayError::ReadPurge)?
+            .ok_or(ReplayError::MissingPurge)?;
+        let usage = match &self.deletions {
+            Some(deletions) => deletions
+                .list_purged(step.session_id(), step.harness(), &purge.requested_by)
+                .await
+                .map_err(ReplayError::ListDeleted)?,
+            None => StoredUsage::Deleted,
+        };
+        let is_first_try =
+            matches!(&purge.target, PurgeTarget::Session { deleted, .. } if deleted.is_empty());
+        Ok(KeptUsage {
+            usage,
+            is_first_try,
+        })
     }
 
     /// Adds to `records` the raw records of `session` its harness's streams hold: in the blocks
@@ -2000,7 +2043,7 @@ impl Runner {
             .read_session_blocks(tenant, &[session], SESSION_INDEX_VERSION)
             .await
             .map_err(ReplayError::ReadBlocks)?;
-        let keep = |record: &RawRecord| harness.places_in(record, tenant, session);
+        let keep = |record: &RawRecord| harness.is_purged_with(record, tenant, session);
         for (&table, streams) in &harness.streams {
             // The index holds every block the scan has finished.
             let scan_last = scanned.get(&harness.scan_key(table)).copied().unwrap_or(0);
@@ -2065,7 +2108,7 @@ impl Runner {
                 self.blocks_max,
                 RAW_READ_BUDGET_BYTES,
             );
-            let keep = |record: &RawRecord| harness.places_in(record, tenant, session);
+            let keep = |record: &RawRecord| harness.is_purged_with(record, tenant, session);
             while let Some(read) = reads.next(self, stores, &keep, permit).await? {
                 records.add(table, &read.records);
             }
@@ -2147,6 +2190,64 @@ impl Runner {
         }
         Ok(())
     }
+}
+
+/// What a session purge does with the session's usage, and whether no try before has recorded what
+/// it deletes, after which its rows may be gone in part.
+#[derive(Clone, Copy, Debug)]
+struct KeptUsage {
+    usage: StoredUsage,
+    is_first_try: bool,
+}
+
+/// Stores what the purge of `step`'s session is about to delete, its `records` and the rows of it
+/// and its `units`, per table, and the partitions all that sits in, before any delete: a retry
+/// keeps the first try's counts and adds its partitions to every earlier try's, so a record that
+/// arrived between tries is rewritten too. The first try stores the call lines `kept` keeps anew,
+/// from the session's rows while they are whole.
+async fn record_purged_rows(
+    stores: &Stores,
+    step: &SessionPurgeStep,
+    units: &[EventId],
+    records: &SessionRecords,
+    kept: KeptUsage,
+) -> Result<(), ReplayError> {
+    let Stores {
+        clickhouse,
+        postgres,
+    } = stores;
+    let (tenant, session, replay) = (step.tenant_id(), step.session_id(), step.queued().replay);
+    let KeptUsage {
+        usage,
+        is_first_try,
+    } = kept;
+    let mut purged = clickhouse
+        .read_purged_rows(tenant, session, units, usage)
+        .await
+        .map_err(ReplayError::CountRows)?;
+    let has_calls = [CoreTable::LlmCall, CoreTable::LlmCallOtel]
+        .iter()
+        .any(|&table| purged.counts.contains_key(&PurgedTable::Core(table)));
+    if usage == StoredUsage::Kept && is_first_try && has_calls {
+        store_kept_call_lines(stores, tenant, session)
+            .await
+            .map_err(ReplayError::StoreUsage)?;
+    }
+    for (&table, places) in &records.found {
+        let partitions = clickhouse
+            .read_raw_partitions(table, tenant, places)
+            .await
+            .map_err(ReplayError::ReadPartitions)?;
+        purged.add(PurgedTable::Raw(table), places.len() as u64, partitions);
+    }
+    postgres
+        .record_deleted_counts(replay, &purged.counts)
+        .await
+        .map_err(ReplayError::RecordCounts)?;
+    postgres
+        .add_purge_partitions(replay, &purged.partitions)
+        .await
+        .map_err(ReplayError::RecordPartitions)
 }
 
 /// A session purge's raw records found so far: their places per raw table, the last block read in
@@ -3181,6 +3282,18 @@ pub(crate) enum ReplayError {
     /// Checking whether an expired session has gone on, or keeping one that has, failed.
     #[error("cannot check whether the expired session has gone on")]
     CheckExpiry(#[source] ExpiryError),
+    /// Reading the purge of the step failed.
+    #[error("cannot read the step's purge")]
+    ReadPurge(#[source] PostgresError),
+    /// The step's run has no purge.
+    #[error("the step's run has no purge")]
+    MissingPurge,
+    /// Listing the session as deleted failed.
+    #[error("cannot list the session as deleted")]
+    ListDeleted(#[source] DeletedSessionsError),
+    /// Storing the call lines that keep a deleted session's usage failed.
+    #[error("cannot store the usage the session's deletion keeps")]
+    StoreUsage(#[source] StoreCallLinesError),
     /// Reading the raw tables' heads failed.
     #[error("cannot read the raw tables' heads")]
     ReadHeads(#[source] ClickHouseError),

@@ -2997,7 +2997,7 @@
     "/api/v0/purges/sessions": {
       "post": {
         "tags": ["purge"],
-        "summary": "Starts a purge of one session: its raw records, every row derived from them, its links and\nits index, in the background, with an audit row of what it deletes.",
+        "summary": "Starts a purge of one session: its raw records, every row derived from them, its links and\nits index, in the background, with an audit row of what it deletes. From now on the session is\non the list of deleted ones, so nothing its harness still writes of it, and no replay or\nrestored backup, brings it back.",
         "operationId": "purge_session",
         "requestBody": {
           "content": {
@@ -3031,7 +3031,7 @@
             }
           },
           "404": {
-            "description": "The session index holds no record of the session",
+            "description": "The session index holds no record of the session, and no deletion of it kept its usage",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10387,6 +10387,10 @@
         "description": "The session to purge.",
         "required": ["session_id"],
         "properties": {
+          "keep_usage": {
+            "type": "boolean",
+            "description": "Whether its tokens and cost stay in the totals, without any of its text. A session deleted\nbefore can be purged again without it, to drop what its deletion kept."
+          },
           "session_id": {
             "type": "string",
             "description": "The session, by the id the API and the web app show.",
