@@ -35,7 +35,7 @@ const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 const TESTED_VERSION: &str = "2.1.358";
 
 /// The config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`. Transcripts live under it.
-fn config_dir() -> RootSpec {
+pub(crate) fn config_dir() -> RootSpec {
     RootSpec {
         env: CONFIG_DIR_ENV.into(),
         default: PathBuf::from(".claude"),
@@ -152,6 +152,10 @@ struct LineContext {
 }
 
 pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileContext) {
+    update_context(line, ctx);
+}
+
+pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     let Ok(line) = serde_json::from_slice::<LineContext>(line) else {
         return;
     };
@@ -285,7 +289,7 @@ pub(crate) fn is_fork_copy(raw: &RawRecord, forked_from: Option<&ForkedFrom>) ->
 
 /// A hook payload's ids. Inside a subagent, `agent_id` names the subagent's session and
 /// `session_id` its parent's, as on transcript lines.
-fn hook_ids(body: &str) -> NativeIds {
+pub(crate) fn hook_ids(body: &str) -> NativeIds {
     let payload = serde_json::from_str::<Map<String, Value>>(body).unwrap_or_default();
     let (session, parent_session) = match id_in(&payload, "agent_id") {
         Some(agent) => (Some(agent), id_in(&payload, "session_id")),

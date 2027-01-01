@@ -74,6 +74,39 @@ impl Payload<'_> {
     }
 }
 
+pub(crate) fn hook_fact(
+    bytes: &[u8],
+    id: &scry_schema::HookId,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Option<(scry_schema::NativeId, scry_pipeline::HookFact)> {
+    let body = std::str::from_utf8(bytes).ok()?;
+    let ids = crate::capture::hook_ids(body);
+    let session = ids.session?;
+    let payload: Payload = serde_json::from_str(body).ok()?;
+    let key = id.as_str().parse().ok()?;
+    let wait = EventId::derive_in(CoreTable::Wait, OWNER, &[&key]);
+    let wakes = if payload.hook_event_name.as_str() == "Stop" {
+        #[derive(Deserialize)]
+        struct Stop {
+            session_crons: Vec<serde::de::IgnoredAny>,
+        }
+        serde_json::from_str::<Stop>(body).map_or(0, |s| {
+            u32::try_from(s.session_crons.len()).unwrap_or(u32::MAX)
+        })
+    } else {
+        0
+    };
+    let fact = scry_pipeline::HookFact::from_event(
+        payload.hook_event_name.as_str(),
+        at,
+        wait,
+        ids.tool_call,
+        payload.tool_digest(),
+        wakes,
+    );
+    Some((session, fact))
+}
+
 impl Normalizer for HookNormalizer {
     fn id(&self) -> &NormalizerId {
         &self.0.id

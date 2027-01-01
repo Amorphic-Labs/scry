@@ -159,7 +159,7 @@ struct HookIds {
     agent_id: Option<String>,
 }
 
-fn hook_ids(body: &str) -> NativeIds {
+pub(crate) fn hook_ids(body: &str) -> NativeIds {
     let Ok(hook) = serde_json::from_str::<HookIds>(body) else {
         return NativeIds::default();
     };
@@ -210,7 +210,7 @@ const NAME_TIME_LEN: usize = 19;
 
 /// The thread a rollout's path names: `rollout-<local time>-<thread>.jsonl`, or
 /// `…-<thread>_<rollout id>.jsonl` for a reverted thread, in either folder.
-fn thread_of(path: &str) -> Option<NativeId> {
+pub(crate) fn thread_of(path: &str) -> Option<NativeId> {
     let name = Path::new(path).file_name()?.to_str()?;
     let stem = name.strip_prefix("rollout-")?.split('.').next()?;
     let thread = stem.get(NAME_TIME_LEN..)?.strip_prefix('-')?;

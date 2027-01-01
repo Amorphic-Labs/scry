@@ -9,6 +9,7 @@ mod metric;
 mod otel;
 mod quota;
 mod transcript;
+pub(crate) use transcript::live::follow;
 
 use chrono::{DateTime, Utc};
 use scry_pipeline::Normalizer;

@@ -7,6 +7,7 @@ mod hook;
 mod otel;
 mod quota;
 mod rollout;
+pub(crate) use rollout::live::follow;
 #[cfg(test)]
 pub(crate) mod tests;
 

@@ -28,6 +28,8 @@
 //! - cache writes split into their 5-minute and 1-hour buckets from `usage.cache_creation`
 //!   (agentsview #1520), an iteration without its own from its call's ([`Usage::iterations`]).
 
+pub(crate) mod live;
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::str::FromStr;
@@ -447,7 +449,9 @@ impl Parent {
 /// line it shares with them.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Entry {
+struct Entry<R = serde::de::IgnoredAny> {
+    #[serde(default, rename = "type", deserialize_with = "lenient")]
+    kind: Option<String>,
     uuid: NativeId,
     session_id: NativeId,
     #[serde(default, deserialize_with = "lenient")]
@@ -460,7 +464,10 @@ struct Entry {
     request_session_id: Option<NativeId>,
     #[serde(default)]
     parent_uuid: Parent,
-    tool_use_result: Option<serde::de::IgnoredAny>,
+    tool_use_result: Option<R>,
+    #[serde(default, deserialize_with = "lenient")]
+    api_error: Option<String>,
+    quota_limits: Option<R>,
     timestamp: DateTime<Utc>,
     #[serde(default, deserialize_with = "lenient")]
     cwd: Option<HostPath>,
@@ -522,7 +529,7 @@ struct Entry {
     message: Option<Message>,
     /// An attachment line's attachment.
     #[serde(default)]
-    attachment: Option<Attachment>,
+    attachment: Option<Attachment<R>>,
 }
 
 /// An `assistant` line's `requestHookChanged`, read for `record`: the `id` of the `api-request`
@@ -571,9 +578,12 @@ impl FromStr for OriginKind {
 
 /// An attachment line's attachment, read for its type.
 #[derive(Deserialize)]
-struct Attachment {
+struct Attachment<R> {
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default, rename = "hookEvent", deserialize_with = "lenient")]
+    hook_event: Option<HookEvent>,
+    prompt: Option<R>,
 }
 
 /// An attachment line's rendering: the text Claude Code sent the model for it, and the role it
@@ -630,6 +640,8 @@ struct LineIds<'l> {
 
 #[derive(Deserialize)]
 struct Message {
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<NativeId>,
     #[serde(default, deserialize_with = "lenient")]
     model: Option<ModelId>,
     #[serde(default)]
@@ -1000,7 +1012,7 @@ impl EntryShape {
     }
 }
 
-impl Entry {
+impl<R> Entry<R> {
     fn is_fork_copy(&self, raw: &RawRecord) -> bool {
         is_fork_copy(raw, self.forked_from.as_ref())
     }
@@ -1518,6 +1530,7 @@ impl Line<'_> {
         // The line names no `promptId`, so it starts no turn.
         let entry = Entry {
             message: Some(Message {
+                id: None,
                 model: None,
                 content: Some(queued.prompt),
                 stop_reason: None,
@@ -1582,6 +1595,7 @@ impl Line<'_> {
             .collect();
         let entry = Entry {
             message: Some(Message {
+                id: None,
                 model: None,
                 content: Some(Value::Array(blocks)),
                 stop_reason: None,

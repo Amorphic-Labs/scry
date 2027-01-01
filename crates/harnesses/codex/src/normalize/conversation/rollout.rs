@@ -3,6 +3,7 @@
 
 mod contextual;
 mod git_remote;
+pub(crate) mod live;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

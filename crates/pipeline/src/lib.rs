@@ -15,6 +15,7 @@ pub mod fixture;
 mod harness;
 mod inventory;
 mod link;
+mod live;
 mod normalize;
 mod raw;
 mod shell;
@@ -37,6 +38,10 @@ pub use inventory::{
     WriterOutcome, metric_kind,
 };
 pub use link::{FileLine, LinkInput, Linker, RawLines, Related, SessionLines};
+pub use live::{
+    Answer, FileAsk, HookFact, HookFold, LiveReader, LiveReading, LiveStatus, Liveness,
+    StartedWork, StateFacts, TurnEnding, TurnFold, session_state,
+};
 pub use normalize::{
     MapOutcome, MappedRows, Normalizer, RowContext, RuleName, SkipRule, SkippedRecord,
 };

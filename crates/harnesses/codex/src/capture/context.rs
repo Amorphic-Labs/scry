@@ -214,6 +214,10 @@ struct ThreadSettings {
 /// turn; and before [`NAMED_TURNS`] to the first pause. Copied lines change nothing else but
 /// [`INHERITED_TOKENS`] and, before [`NAMED_TURNS`], [`MODEL`] and [`EFFORT`].
 pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileContext) {
+    update_context(line, ctx);
+}
+
+pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     // The estimate's `token_count` was the line before; no later line carries its compaction.
     ctx.remove(&COMPACTION_RESPONSE_ID);
     let first_line_thread = ctx.get(&FIRST_LINE_THREAD).map(str::to_owned);
