@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      issues: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +35,8 @@ jobs:
       # `just crate-audits` compares its list with main's.
       - run: git fetch --depth 1 origin +main:refs/remotes/origin/main
       - run: just hooks
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: just test-release
       - run: just rust-check
         env:
