@@ -18,7 +18,8 @@
 //! restart over more files than the cap keeps the newest open. Held files count toward the cap
 //! and give up their handles last, so moved out of its pattern a held file drains through its
 //! handle once released; one without a handle takes the slot of a file that isn't held. A file
-//! that shrinks below its offset was truncated and is read again from 0.
+//! that shrinks below its offset, or whose ends no longer hold what was read there, is read again
+//! from 0.
 //!
 //! A compressed file (`.zst`, as Codex compresses a rollout untouched for a week) is written
 //! whole and never changes, so each read decodes it from its start, its offsets count
@@ -191,6 +192,9 @@ struct Tracked {
     newlines: Option<u64>,
     /// End of any unfinished line seen at EOF. Only checks between listings use it.
     partial_end: u64,
+    /// The file at the end of this run's last read of it, to tell a rewrite from an append. The
+    /// first change after a restart counts as an append.
+    seen: Option<Seen>,
     context: FileContext,
     /// Its modification time at the last listing, which ranks it for a handle.
     modified: Option<SystemTime>,
@@ -208,11 +212,11 @@ impl Tracked {
         self.offset = 0;
         self.newlines = Some(0);
         self.partial_end = 0;
+        self.seen = None;
         self.context = FileContext::default();
     }
 
     fn observe_len(&mut self, len: u64) {
-        // A refill past the old offset before the next check would hide this truncation.
         if len < self.offset {
             self.rewind();
         }
@@ -222,11 +226,69 @@ impl Tracked {
     }
 
     /// Whether the file, whose metadata now is `metadata`, may hold a line not read yet.
-    fn has_grown(&mut self, metadata: &FileMetadata) -> bool {
+    fn needs_read(&mut self, metadata: &FileMetadata) -> bool {
         self.modified = metadata.modified;
         self.observe_len(metadata.len);
-        metadata.len != self.offset && metadata.len != self.partial_end
+        metadata.len != self.partial_end && !self.is_current(metadata.len, metadata.modified)
     }
+
+    /// Whether nothing was written to the file since its last read, as far as its metadata tells.
+    fn is_current(&self, len: u64, modified: Option<SystemTime>) -> bool {
+        len == self.offset && self.seen.is_none_or(|seen| seen.modified == modified)
+    }
+
+    /// [`Self::is_current`] of a listed file. A compressed one's offset counts decompressed bytes, so
+    /// only its read finds its end.
+    fn is_idle(&self, len: u64, modified: Option<SystemTime>) -> bool {
+        !is_compressed(&self.path) && self.is_current(len, modified)
+    }
+}
+
+/// How many bytes at each end of what was read are compared when a file changed. An edit between
+/// them still looks like an append.
+const SAMPLE: usize = 128;
+
+#[derive(Clone, Copy)]
+struct Seen {
+    /// The hash of up to [`SAMPLE`] bytes at each end of what was read.
+    sample: u64,
+    modified: Option<SystemTime>,
+}
+
+/// The first and the last [`SAMPLE`] bytes before `offset`, or all of them when there are fewer
+/// than both.
+async fn sample_before(file: &mut File, offset: u64) -> io::Result<Vec<u8>> {
+    let end = offset.min(SAMPLE as u64);
+    let start = offset.saturating_sub(SAMPLE as u64).max(end);
+    let mut sample = Vec::with_capacity(2 * SAMPLE);
+    for (start, end) in [(0, end), (start, offset)] {
+        file.seek(SeekFrom::Start(start)).await?;
+        let wanted = end - start;
+        if (&mut *file).take(wanted).read_to_end(&mut sample).await? as u64 != wanted {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    Ok(sample)
+}
+
+/// Keeps in `sample` the ends of everything read so far with `text`, the next line, at its end.
+fn extend_sample(sample: &mut Vec<u8>, text: &[u8]) {
+    let (first, rest) = text.split_at(SAMPLE.saturating_sub(sample.len()).min(text.len()));
+    sample.extend_from_slice(first);
+    let last = &rest[rest.len().saturating_sub(SAMPLE)..];
+    let passed = (sample.len() + last.len()).saturating_sub(2 * SAMPLE);
+    if passed > 0 {
+        sample.drain(SAMPLE..SAMPLE + passed);
+    }
+    sample.extend_from_slice(last);
+}
+
+fn hash_of(sample: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher as _};
+
+    let mut hasher = DefaultHasher::new();
+    hasher.write(sample);
+    hasher.finish()
 }
 
 impl Tailer {
@@ -376,7 +438,7 @@ impl Tailer {
                 }
                 if self.is_held(**fingerprint) {
                     tracked.partial_end = 0;
-                } else if tracked.has_grown(&metadata) {
+                } else if tracked.needs_read(&metadata) {
                     self.read_open(**fingerprint, tracked).await?;
                 }
             }
@@ -472,6 +534,7 @@ impl Tailer {
                         offset,
                         newlines: (offset == 0).then_some(0),
                         partial_end: 0,
+                        seen: None,
                         context,
                         modified: listed.modified,
                         file: None,
@@ -483,8 +546,7 @@ impl Tailer {
             if tracked.is_finished {
                 continue;
             }
-            // A compressed file's offset counts decompressed bytes, so only its read finds its end.
-            let idle = !is_compressed(&tracked.path) && listed.len == tracked.offset;
+            let idle = tracked.is_idle(listed.len, listed.modified);
             self.observe(fingerprint, tracked, listed.len);
             if (idle || held) && !can_take_slot {
                 continue;
@@ -642,22 +704,37 @@ impl Tailer {
         let metadata = file.metadata().await?;
         let len = metadata.len();
         tracked.modified = metadata.modified().ok();
-        // shortcut: a file truncated and refilled past its old offset between two polls reads
-        // on from that offset; fingerprint the first bytes, as filelog does, if a harness ever
-        // truncates its files.
         tracked.observe_len(len);
-        self.observe(fingerprint, tracked, len);
-        if len == tracked.offset {
+        if tracked.is_current(len, tracked.modified) {
+            self.observe(fingerprint, tracked, len);
             return Ok(ReadStop::End);
         }
+        let mut sample = sample_before(file, tracked.offset).await?;
+        if tracked
+            .seen
+            .is_some_and(|seen| seen.sample != hash_of(&sample))
+        {
+            tracked.rewind();
+            sample.clear();
+        }
+        self.observe(fingerprint, tracked, len);
         if tracked.newlines.is_none() {
             file.seek(SeekFrom::Start(0)).await?;
             let read = Skipped::read(&mut BufReader::new(&mut *file), tracked.offset).await?;
             tracked.newlines = Some(read.newlines);
         }
         file.seek(SeekFrom::Start(tracked.offset)).await?;
-        self.send_lines(BufReader::new(file), fingerprint, tracked)
-            .await
+        // A file written again while it is read is known by the sample at the next poll, so the read
+        // ends where the file did.
+        let unread = BufReader::new(file.take(len - tracked.offset));
+        let stop = self
+            .send_lines(unread, fingerprint, tracked, &mut sample)
+            .await;
+        tracked.seen = Some(Seen {
+            sample: hash_of(&sample),
+            modified: tracked.modified,
+        });
+        stop
     }
 
     /// Decodes the compressed `file` from its start, skips to its offset and sends each
@@ -700,18 +777,22 @@ impl Tailer {
             return Ok(ReadStop::End);
         }
         tracked.newlines = Some(skipped.newlines);
-        let stop = self.send_lines(decoded, fingerprint, tracked).await?;
+        let stop = self
+            .send_lines(decoded, fingerprint, tracked, &mut Vec::new())
+            .await?;
         tracked.is_finished = matches!(stop, ReadStop::End);
         Ok(stop)
     }
 
     /// Sends each complete line `reader` holds from the file's offset on; a partial last line
-    /// waits for the next read, and a file the delivery holds stops at once.
+    /// waits for the next read, and a file the delivery holds stops at once. `sample` then holds the
+    /// ends of what was sent ([`extend_sample`]).
     async fn send_lines(
         &self,
         mut reader: impl AsyncBufRead + Unpin,
         fingerprint: FileFingerprint,
         tracked: &mut Tracked,
+        sample: &mut Vec<u8>,
     ) -> Result<ReadStop, ReadError> {
         let read_at_unix_nanos = unix_nanos_now();
         let mut next = Vec::new();
@@ -742,6 +823,7 @@ impl Tailer {
                 }
                 let start = tracked.offset;
                 let end = start + text.len() as u64;
+                extend_sample(sample, text);
                 tracked.offset = end;
                 let newlines = tracked.newlines.unwrap_or_default();
                 tracked.newlines = Some(newlines + u64::from(text.ends_with(b"\n")));
@@ -1318,7 +1400,7 @@ mod tests {
     async fn poll_lines(
         tailer: &mut Tailer,
         lines: &mut mpsc::Receiver<Line>,
-        on_line: impl Fn(&Line),
+        mut on_line: impl FnMut(&Line),
     ) -> Vec<Line> {
         let mut read = Vec::new();
         let polled = tailer.poll();
