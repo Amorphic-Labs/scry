@@ -248,7 +248,7 @@ pub(crate) const MODEL_SPELLING: &str = concat!(
 );
 
 /// The name of the model `model_id` spells, without its provider's marks and its day
-/// ([`MODEL_SPELLING`]).
+/// (`MODEL_SPELLING`).
 fn model_name(model_id: &str) -> Cow<'_, str> {
     static SPELLING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(MODEL_SPELLING).expect("a valid pattern, which a test reads"));
@@ -260,7 +260,7 @@ fn model_name(model_id: &str) -> Cow<'_, str> {
 /// genai-prices lets a `starts_with` or `contains` rule take any id around its pattern, which
 /// prices a model nobody has listed yet as an older one. So scry reads every kind the same way: the
 /// pattern is a name, and an id matches it when it is that name, as written or once its
-/// [`MODEL_SPELLING`] is taken off.
+/// `MODEL_SPELLING` is taken off.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MatchRule {
     /// A rule written as `equals`.
