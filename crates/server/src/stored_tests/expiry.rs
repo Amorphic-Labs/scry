@@ -29,7 +29,7 @@ fn write_file(path: &Path, modified: DateTime<Utc>) {
 impl Replaying {
     /// Inserts a log with `body`, of the tenant on [`EventsHarness`]'s stream, that came at `at` from
     /// the file at `path`.
-    async fn insert_from(&self, path: &Path, body: &str, at: DateTime<Utc>) {
+    pub(super) async fn insert_from(&self, path: &Path, body: &str, at: DateTime<Utc>) {
         client_on(&self.database)
             .query(
                 "INSERT INTO raw_otel_logs (Timestamp, ResourceAttributes, Body, LogAttributes) \

@@ -273,7 +273,11 @@ impl Replaying {
 
     /// [`Self::session_rows`] but the staging tables, whose copies of a session's rows move
     /// with each step.
-    async fn stored_session_rows(&self, native: &str, units: &[EventId]) -> BTreeMap<String, u64> {
+    pub(super) async fn stored_session_rows(
+        &self,
+        native: &str,
+        units: &[EventId],
+    ) -> BTreeMap<String, u64> {
         let mut rows = self.session_rows(native, units, false).await;
         rows.retain(|table, _| !table.starts_with("staging_"));
         rows
@@ -282,7 +286,7 @@ impl Replaying {
     /// Every table of the database any of whose rows, read past patches and deleted masks as
     /// the bytes on disk are, holds `needle`. The query names `needle` by its hex alone, so the
     /// query log never holds it.
-    async fn tables_holding(&self, needle: &str) -> Vec<String> {
+    pub(super) async fn tables_holding(&self, needle: &str) -> Vec<String> {
         let client = client_on(&self.database);
         let tables: Vec<String> = client
             .query(
