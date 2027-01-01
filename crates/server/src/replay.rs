@@ -563,9 +563,8 @@ impl OwnerReplay {
         record_session(&**self.harness.as_ref()?, record)
     }
 
-    /// Whether a purge of `tenant`'s `session` deletes `record`: a harness's of the session
-    /// ([`record_text_session`]), and a connector's whose rows name the session and, beside it,
-    /// only sessions on `deletions`, since the record holds the text of each session it names.
+    /// A harness record belongs to its [`record_text_session`] and its copy holder.
+    /// Delete a connector record only when every session whose text it holds is on `deletions`.
     fn is_purged_with(
         &self,
         record: &RawRecord,
@@ -577,7 +576,8 @@ impl OwnerReplay {
             return false;
         }
         if let Some(harness) = &self.harness {
-            return record_text_session(&**harness, record) == Some(session);
+            return record_text_session(&**harness, record) == Some(session)
+                || harness.call_holder(record) == Some(session);
         }
         let rows = record_rows(self.normalizers.iter().map(Arc::as_ref), record);
         let named: BTreeSet<SessionId> = rows.iter().filter_map(CoreRow::session_id).collect();
