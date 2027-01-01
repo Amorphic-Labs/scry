@@ -11310,7 +11310,8 @@ fn assert_spans_read_by_their_session(plan: &str, database: &DatabaseName) {
 }
 
 /// Asserts that the call lines' plan `plan`, read into `conditions`, reads exactly the tables
-/// whose rows queue a session's call lines, but the end fact, and the links.
+/// whose rows queue a session's call lines, but the end fact, and the links and the lines a
+/// deletion kept, which no later row changes.
 fn assert_reads_what_queues(plan: &str, conditions: &[(&str, &str)]) {
     let read: BTreeSet<&str> = conditions
         .iter()
@@ -11320,7 +11321,7 @@ fn assert_reads_what_queues(plan: &str, conditions: &[(&str, &str)]) {
         .iter()
         .filter(|&&table| table != CoreTable::SessionEnd)
         .map(|table| table.as_str())
-        .chain([LinkRow::TABLE])
+        .chain([LinkRow::TABLE, scry_schema::CALL_LINE_TABLE])
         .collect();
     assert_eq!(read, queued, "{plan}");
 }
@@ -11388,7 +11389,8 @@ async fn a_sessions_call_lines_read_by_its_own_key() {
     assert_reads_what_queues(&plan, &conditions);
     // Each table with the key every read of it carries, and how many of its reads carry another
     // bound instead: the facets' key doesn't hold their session, so the read of the sessions'
-    // facets shows only the tenant, and the account samples are read by instant, checked below.
+    // facets shows only the tenant, and the account samples are read by instant, checked below. The
+    // kept lines of other sessions' calls are read by those calls' ids.
     for (table, key, other_bound) in [
         ("core_llm_call", "session_id in", 0),
         ("core_llm_call_otel", "event_id in", 1),
@@ -11400,6 +11402,7 @@ async fn a_sessions_call_lines_read_by_its_own_key() {
         ("core_link", "unit in", 0),
         ("core_quota_sample", "harness in", 2),
         ("core_codex_llm_call_span", "tenant_id in", 0),
+        ("core_llm_call_line", "session_id in", 1),
     ] {
         let reads: Vec<&str> = conditions
             .iter()

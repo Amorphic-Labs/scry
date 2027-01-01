@@ -28,6 +28,10 @@ pub(crate) enum PurgeRequest {
         /// The session, by the id the web app and the API show.
         #[arg(value_name = "ID")]
         session: SessionId,
+        /// Also drop its tokens and cost from every total, which otherwise stay as a deleted
+        /// session's, without any of its text. Works on a session deleted before too.
+        #[arg(long)]
+        drop_usage: bool,
     },
     /// One secret the sanitizer tagged, read from standard input, masked in the body and attributes
     /// of every log and span; the content around it stays.
@@ -52,8 +56,12 @@ pub(crate) async fn purge(
     input: stdin::Input<impl Read>,
 ) -> anyhow::Result<()> {
     let sent = match request {
-        PurgeRequest::Session { session } => SessionPurgeRequest {
+        PurgeRequest::Session {
+            session,
+            drop_usage,
+        } => SessionPurgeRequest {
             session_id: *session,
+            keep_usage: !drop_usage,
         }
         .to_http(key),
         PurgeRequest::Secret { rule } => SecretPurgeRequest {
@@ -153,6 +161,7 @@ mod tests {
         let refused = "HTTP/1.1 404 Not Found\r\n\r\n{\"title\":\"Not found\",\
                        \"detail\":\"the session index holds no record of session ab\"}";
         let request = PurgeRequest::Session {
+            drop_usage: false,
             session: SessionId::from_bytes([0xab; 16]),
         };
         let (sent, purged) = purge_answered_with(&request, "", refused, Duration::ZERO).await;

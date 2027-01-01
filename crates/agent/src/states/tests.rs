@@ -166,6 +166,42 @@ fn an_acknowledgement_restored_before_its_file_clears_the_old_timeout() {
 }
 
 #[test]
+fn a_deletion_removes_live_evidence_even_if_the_file_keeps_growing() {
+    let states = SessionStates::default();
+    let at = Time::UNIX_EPOCH;
+    file(&states, "root", None, at, |_| {});
+    file(&states, "child", Some("root"), at, |_| {});
+    states.publish(&POLICY, at);
+    let snapshot = states.subscribe();
+    assert_eq!(snapshot.borrow().sessions.len(), 2);
+    states
+        .deleted
+        .add(scry_pipeline::DeletedSession {
+            session_id: key("root"),
+            harness: HarnessKind::Codex,
+            cause: scry_pipeline::DeletionCause::Asked,
+            deleted_at: at,
+            keeps_usage: true,
+        })
+        .unwrap();
+    for _ in 0..2 {
+        states.publish(&POLICY, at);
+        assert!(!snapshot.borrow().sessions.contains_key(&key("root")));
+        assert_eq!(snapshot.borrow().sessions[&key("child")].root, key("child"));
+        file(&states, "root", None, at, |_| {});
+        states.readings(&HarnessKind::Codex, Some(&[reading("root", at)]), at);
+        assert!(
+            !states
+                .inner
+                .lock()
+                .unwrap()
+                .sessions
+                .contains_key(&key("root"))
+        );
+    }
+}
+
+#[test]
 fn a_live_root_keeps_its_waiting_descendant_past_a_day() {
     let states = SessionStates::default();
     let at = Time::UNIX_EPOCH;

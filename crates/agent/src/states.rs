@@ -25,7 +25,7 @@ type Time = DateTime<Utc>;
 mod tests;
 
 /// The latest completed pass. Number zero means the first pass hasn't run yet.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct StateTable {
     /// Increases only when the contents change, starting at one.
     pub number: u64,
@@ -53,6 +53,7 @@ pub struct LiveSession {
 /// Shared by the agent's receivers and the server in the same process.
 #[derive(Debug, Default)]
 pub struct SessionStates {
+    pub(crate) deleted: Arc<scry_pipeline::DeletedSessions>,
     pub(crate) restoring: tokio_util::task::TaskTracker,
     inner: Mutex<Inner>,
     changed: Notify,
@@ -124,6 +125,9 @@ impl SessionStates {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.awaiting_seed = false;
         for (session, wait, at) in asks {
+            if self.deleted.listed().get(session).is_some() {
+                continue;
+            }
             if let Some(known) = inner.sessions.get_mut(&session)
                 && known.file.is_some()
             {
@@ -182,7 +186,11 @@ impl SessionStates {
         modified: SystemTime,
     ) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let seeds = inner.seeds.remove(&id(harness, native));
+        let key = id(harness, native);
+        if self.deleted.listed().get(key).is_some() {
+            return;
+        }
+        let seeds = inner.seeds.remove(&key);
         let session = inner.entry(harness, native, modified.into());
         for (wait, at) in seeds.into_iter().flatten() {
             session
@@ -226,6 +234,14 @@ impl SessionStates {
             return;
         };
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if self
+            .deleted
+            .listed()
+            .get(id(&harness.def().kind, &native))
+            .is_some()
+        {
+            return;
+        }
         let session = inner.entry(&harness.def().kind, &native, at);
         if session.file.is_none() {
             self.relist.send_replace(());
@@ -256,6 +272,14 @@ impl SessionStates {
             }
         }
         for reading in snapshot.unwrap_or_default() {
+            if self
+                .deleted
+                .listed()
+                .get(id(harness, &reading.session))
+                .is_some()
+            {
+                continue;
+            }
             let session = inner.entry(harness, &reading.session, now);
             if session.file.is_none() && session.presence == Presence::Unseen {
                 self.relist.send_replace(());
@@ -306,6 +330,7 @@ impl SessionStates {
         }
         let states = Arc::clone(self);
         let stop = cancel.clone();
+        let mut deletions = self.deleted.subscribe();
         tasks.spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_millis(250));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -319,6 +344,7 @@ impl SessionStates {
                         continue;
                     }
                     _ = timer.tick() => {},
+                    _ = deletions.changed() => {},
                     // Coalesce the burst of file completions during restoration.
                     () = states.changed.notified() => tokio::time::sleep(Duration::from_millis(10)).await,
                 }
@@ -338,6 +364,22 @@ impl SessionStates {
 
     fn publish(&self, policy: &Policy, now: Time) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        // Forget the evidence before folding a child's state into its root.
+        let listed = self.deleted.listed();
+        if !listed.is_empty() {
+            inner.sessions.retain(|id, _| listed.get(*id).is_none());
+            inner.seeds.retain(|id, _| listed.get(*id).is_none());
+            for session in inner.sessions.values_mut() {
+                if let Some(file) = &mut session.file
+                    && file
+                        .parent
+                        .is_some_and(|parent| listed.get(parent).is_some())
+                {
+                    file.parent = None;
+                }
+            }
+        }
+        drop(listed);
         if inner.awaiting_seed {
             return;
         }

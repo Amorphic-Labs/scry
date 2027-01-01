@@ -317,6 +317,17 @@ struct Answer<T> {
     next: Option<String>,
 }
 
+// Pending purges still have facts. Count neither their time nor their steps.
+fn omit_deleted(
+    app: &App,
+    rows: &mut Vec<ActivitySessionRow>,
+    timelines: &mut Vec<ActivityStepsRow>,
+) {
+    let listed = app.deletions.listed();
+    rows.retain(|row| listed.get(row.id).is_none());
+    timelines.retain(|group| listed.get(group.id).is_none());
+}
+
 async fn read<T: Send + 'static>(
     app: &App,
     tenant: TenantId,
@@ -337,13 +348,23 @@ async fn read<T: Send + 'static>(
     loop {
         let query = activity_sessions(tenant, &request.filter, now, after, limit + 1);
         let steps = activity_steps(&query, limit);
-        let (mut rows, timelines) = tokio::try_join!(store.fetch(&query), store.fetch(&steps))
+        let (mut rows, mut timelines) = tokio::try_join!(store.fetch(&query), store.fetch(&steps))
             .map_err(Problem::internal)?;
         if rows.is_empty() {
             return Ok(answer);
         }
         let more = rows.len() > limit as usize;
         rows.truncate(limit as usize);
+        let scanned = rows.last().map(|row| row.id);
+        omit_deleted(app, &mut rows, &mut timelines);
+        // Only a scan that returns no rows can advance past a deleted id.
+        if rows.is_empty() {
+            if !more {
+                return Ok(answer);
+            }
+            after = scanned;
+            continue;
+        }
         if timelines
             .iter()
             .map(|group| group.spans.len())

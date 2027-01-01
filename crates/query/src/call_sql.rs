@@ -370,10 +370,14 @@ fn call_rows_sql(sessions: &str) -> String {
     )
 }
 
-/// A query with one row when the bound tenant's `sessions` have a model call, and none otherwise,
-/// when [`call_lines_insert_sql`] would store nothing.
+/// A query with one row when the bound tenant's `sessions` have a model call or a line their
+/// deletion kept, and none otherwise, when [`call_lines_insert_sql`] would store nothing.
 pub fn has_calls_sql(sessions: &str) -> String {
-    format!("SELECT 1 FROM {} LIMIT 1", call_rows_sql(sessions))
+    format!(
+        "SELECT 1 FROM ({} UNION ALL SELECT ts FROM {CALL_LINE_TABLE} WHERE {} AND session_id IN {sessions} AND is_kept) LIMIT 1",
+        call_rows_sql(sessions),
+        TenantCondition::Bound
+    )
 }
 
 /// The core tables whose rows change a session's call lines, as [`call_lines_insert_sql`] reads
@@ -412,11 +416,35 @@ pub const CALL_LINES_READS: [CoreTable; 11] = [
 /// starts; `ttft_ms`, its facet's, else its Codex `response.completed` facet's through `tier_of`;
 /// and `attempts`, 1 plus its `attempt_of` children for a call whose row names its own attempt,
 /// else null. A line's output, and the call's, is its row's, else its Claude Code end fact's.
+///
+/// A session someone deleted or that expired can keep its lines without a call row
+/// ([`kept_call_lines_insert_sql`]). Each batch carries them on, but those whose call's row is back.
+/// Until it is, a kept line also stands for the call wherever an OTel facet of it counts as one, as
+/// a Claude Code subagent's does in the session that ran it.
 pub fn call_lines_insert_sql(sessions: &str) -> String {
+    lines_insert_sql(sessions, false)
+}
+
+/// [`call_lines_insert_sql`] for a session about to be deleted whose usage stays: it marks every
+/// line as kept.
+pub fn kept_call_lines_insert_sql(sessions: &str) -> String {
+    lines_insert_sql(sessions, true)
+}
+
+fn lines_insert_sql(sessions: &str, is_kept: bool) -> String {
     let tenant_condition = TenantCondition::Bound;
     let columns = CALL_LINE_COLUMNS
         .iter()
         .map(|column| column.name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let carried_columns = CALL_LINE_COLUMNS
+        .iter()
+        .map(|column| match column.name {
+            "linker_version" => "{linker_version:UInt32} AS linker_version",
+            "generation" => "{generation:UInt64} AS generation",
+            name => name,
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let calls_where = format!("{tenant_condition} AND session_id IN {sessions}");
@@ -458,11 +486,30 @@ pub fn call_lines_insert_sql(sessions: &str) -> String {
             )
         )
     );
-    // The `INSERT` maps columns by position, so the outer `SELECT` lists them as the table's
-    // columns, by name from the inner one.
+    // The calls a kept line stands for, a facet's among these sessions whose call has no row in
+    // them. A facet lies within a request's length of its call, which bounds the read to the calls'
+    // own months.
+    let kept_calls = format!(
+        "kept AS (SELECT llm_call_id AS call_id FROM {CALL_LINE_TABLE} \
+          WHERE {tenant_condition} AND is_kept \
+            AND ts >= {calls_start} - INTERVAL 1 DAY AND ts < {calls_end} + INTERVAL 1 DAY \
+            AND llm_call_id IN (SELECT event_id FROM core_llm_call_otel WHERE {calls_where}) \
+            AND llm_call_id NOT IN (SELECT event_id FROM core_llm_call WHERE {calls_where}))"
+    );
+    let kept_lines = current_lines_sql(
+        tenant_condition,
+        &format!("session_id IN {sessions} AND is_kept"),
+        &format!(
+            "(SELECT session_id FROM {CALL_LINE_TABLE} \
+                WHERE {tenant_condition} AND session_id IN {sessions} AND is_kept)"
+        ),
+    );
+    // The `INSERT` maps columns by position, so each `SELECT` lists them as the table's columns,
+    // by name from the inner one.
     format!(
         "INSERT INTO {CALL_LINE_TABLE} ({columns}) \
-         WITH attributed AS {attributed}, {call_facts}, {samples} \
+         WITH attributed AS {attributed}, {kept_calls}, {call_facts}, {samples} \
+         SELECT {columns} FROM ( \
          SELECT {columns} FROM ( \
          SELECT tenant_id, session_id, llm_call_id, toUInt32(line_number) AS line, \
             {{linker_version:UInt32}} AS linker_version, {{generation:UInt64}} AS generation, ts, \
@@ -475,9 +522,14 @@ pub fn call_lines_insert_sql(sessions: &str) -> String {
             entry.input_uncached AS input_uncached, entry.cache_read AS cache_read, \
             entry.cache_write_5m AS cache_write_5m, entry.cache_write_1h AS cache_write_1h, \
             cache_write_unspecified, entry.output AS output, call_input_uncached, call_cache_read, call_cache_write_5m, \
-            call_cache_write_1h, call_output, call_prompt_tokens, duration_ms, ttft_ms, attempts \
+            call_cache_write_1h, call_output, call_prompt_tokens, duration_ms, ttft_ms, attempts, \
+            {is_kept} AS is_kept \
          FROM ({billed}) \
          ARRAY JOIN lines AS entry, arrayEnumerate(lines) AS line_number) \
+         UNION ALL \
+         SELECT {carried_columns} FROM {kept_lines} \
+         WHERE (session_id, llm_call_id) NOT IN ( \
+            SELECT session_id, event_id FROM core_llm_call WHERE {calls_where})) \
          ORDER BY session_id, llm_call_id, line",
         attributed = attributed_calls(tenant_condition, sessions, &session_links),
         call_facts = call_facts_sql(tenant_condition, sessions, &session_links, &turn_links),
@@ -956,8 +1008,9 @@ fn samples_sql(
     )
 }
 
-/// Each call of `attributed` with its lines, its own buckets as `call_*`, whether its lines are
-/// iterations (`has_iterations`), its latency facts and its billing kind.
+/// Each call of `attributed` that no kept line stands for (`kept`) with its lines, its own buckets
+/// as `call_*`, whether its lines are iterations (`has_iterations`), its latency facts and its
+/// billing kind.
 fn billed_calls_sql() -> String {
     let call_buckets = "attributed.input_uncached, attributed.cache_read, \
         attributed.cache_write_5m, attributed.cache_write_1h";
@@ -992,7 +1045,8 @@ fn billed_calls_sql() -> String {
                LEFT JOIN iterations ON iterations.call_id = attributed.event_id \
                LEFT JOIN sampling ON sampling.call_id = attributed.event_id \
                LEFT JOIN failed_attempts ON failed_attempts.call_id = attributed.event_id \
-               LEFT JOIN billing ON billing.billing_session_id = attributed.session_id) AS call \
+               LEFT JOIN billing ON billing.billing_session_id = attributed.session_id \
+               LEFT ANTI JOIN kept ON kept.call_id = attributed.event_id) AS call \
          ASOF LEFT JOIN by_account AS before \
             ON before.sample_harness = call.harness AND before.account_key = call.account \
             AND call.ts >= before.fetched_at \

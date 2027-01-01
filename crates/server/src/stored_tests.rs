@@ -9,6 +9,7 @@
 )]
 
 mod compaction;
+mod deletions;
 mod expiry;
 mod purge;
 mod request;
@@ -1743,6 +1744,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         host: host(),
         build: None,
         expiry: None,
+        deletions: Arc::default(),
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
         activity: crate::api::sessions::activity::Reads::default(),
@@ -7053,6 +7055,7 @@ async fn a_started_server_serves_its_build_and_the_api_until_cancelled() {
             delivery_notice: Arc::default(),
             states: Arc::default(),
             open_feeds: watch::Sender::default(),
+            deleted_sessions: Arc::default(),
         },
         cancel.clone(),
     ));
@@ -7116,6 +7119,7 @@ async fn a_server_refuses_to_start_with_a_metric_time_zone_clickhouse_doesnt_kno
             delivery_notice: Arc::default(),
             states: Arc::default(),
             open_feeds: watch::Sender::default(),
+            deleted_sessions: Arc::default(),
         },
         CancellationToken::new(),
     )

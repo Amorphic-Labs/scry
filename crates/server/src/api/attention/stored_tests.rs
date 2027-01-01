@@ -58,6 +58,36 @@ use crate::{App, Stores};
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_deleted_sessions_wait_leaves_the_inbox_and_the_alerts_at_once() {
+    let (_database, mut app) = installed_app("attention-deleted").await;
+    let since = super::clock();
+    let asked = || SessionState::AskedQuestion {
+        since,
+        in_subagent: None,
+    };
+    crate::stored_tests::set_states(&mut app, &[(SESSION, asked()), (OTHER_SESSION, asked())]);
+    app.deletions
+        .add(
+            SESSION.parse().unwrap(),
+            scry_schema::HarnessKind::Codex,
+            scry_pipeline::DeletionCause::Asked,
+            scry_store::server::purge::StoredUsage::Kept,
+        )
+        .await
+        .unwrap();
+    let (_, _, alerts) = send(&app, "GET", "/api/v0/alerts", None).await;
+    let (_, _, inbox) = send(&app, "GET", &inbox_uri(since), None).await;
+    for (list, session) in [
+        (&alerts["waits"], &alerts["waits"][0]["session_id"]),
+        (&inbox["items"], &inbox["items"][0]["session"]["id"]),
+    ] {
+        assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(session, OTHER_SESSION, "{list}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_tool_mute_cannot_republish_a_withheld_permission_prompt() {
     let (_database, app) = installed_app("attention-tool").await;
     for subject in [

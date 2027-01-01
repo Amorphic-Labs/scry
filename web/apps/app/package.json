@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "vp dev",
     "build": "vp build",
-    "preview": "vp preview"
+    "preview": "vp preview",
+    "pictures": "playwright test --config pictures.config.ts"
   },
   "dependencies": {
     "@base-ui/react": "catalog:",

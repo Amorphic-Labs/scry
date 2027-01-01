@@ -1856,6 +1856,10 @@
         {
           "name": "attempts",
           "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "is_kept",
+          "type": "Bool"
         }
       ],
       "engine": "ReplacingMergeTree",

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use scry_agent::{SessionStates, StateTable};
-use scry_schema::{SessionState, StateIcon, StateTone, TenantId, WaitKind};
+use scry_schema::{SessionId, SessionState, StateIcon, StateTone, TenantId, WaitKind};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
@@ -41,7 +41,7 @@ struct LiveSession {
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct DisplayState {
     #[serde(flatten)]
-    state: SessionState,
+    pub(crate) state: SessionState,
     label: &'static str,
     short: &'static str,
     icon: StateIcon,
@@ -70,6 +70,31 @@ impl DisplayState {
             work.name = None;
         }
     }
+}
+
+// A deletion can precede the next published snapshot and outlive a feed's replay window.
+pub(crate) fn visible(
+    list: &scry_pipeline::Listed,
+    session: SessionId,
+    root: SessionId,
+    state: &SessionState,
+) -> bool {
+    let child = match state {
+        SessionState::NeedsApproval { in_subagent, .. }
+        | SessionState::AskedQuestion { in_subagent, .. } => *in_subagent,
+        SessionState::HitLimit { .. }
+        | SessionState::WentOn { .. }
+        | SessionState::Failed { .. }
+        | SessionState::Cancelled { .. }
+        | SessionState::Stopped { .. }
+        | SessionState::Working { .. }
+        | SessionState::OwnWork { .. }
+        | SessionState::Finished { .. }
+        | SessionState::Unknown => None,
+    };
+    list.get(session).is_none()
+        && list.get(root).is_none()
+        && child.is_none_or(|id| list.get(id).is_none())
 }
 
 impl SessionStateTable {
@@ -108,12 +133,27 @@ pub(crate) struct LocalStates {
 }
 
 impl App {
+    /// The current states of `tenant`'s sessions, without the deleted ones.
     pub(crate) fn state_table(&self, tenant: TenantId) -> Arc<StateTable> {
-        if tenant == self.states.tenant {
-            Arc::clone(&self.states.tables.borrow())
-        } else {
-            Arc::default()
+        if tenant != self.states.tenant {
+            return Arc::default();
         }
+        let mut table = Arc::clone(&self.states.tables.borrow());
+        let listed = self.deletions.listed();
+        let is_visible = |id: SessionId, session: &scry_agent::LiveSession| {
+            visible(&listed, id, session.root, &session.state)
+        };
+        if !table
+            .sessions
+            .iter()
+            .all(|(id, session)| is_visible(*id, session))
+        {
+            let table = Arc::make_mut(&mut table);
+            table
+                .sessions
+                .retain(|id, session| is_visible(*id, session));
+        }
+        table
     }
 }
 

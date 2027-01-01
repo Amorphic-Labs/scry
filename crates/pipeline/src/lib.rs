@@ -8,6 +8,7 @@ pub mod envelope;
 pub use async_trait::async_trait;
 
 mod cursor;
+mod deleted;
 mod expiry;
 mod failure;
 mod fields;
@@ -24,14 +25,15 @@ mod source;
 pub mod test_util;
 
 pub use cursor::{AgentCursor, DatabaseCursor, FileContext, FileCursor, FileFingerprint};
+pub use deleted::{DeletedSession, DeletedSessions, DeletedSessionsError, DeletionCause, Listed};
 pub use expiry::{InvalidSessionExpiryError, SessionExpiry};
 pub use failure::message_template;
 pub use fields::{ExtraField, Field, FieldFate};
 pub use harness::{
     Connector, Detection, DuplicateRangeStartError, Harness, HarnessDef, HookSurface, HostContext,
     Install, JsonlTail, NativeIds, OtlpSurface, RootSpec, Roots, SettingCheck, SurfaceSpec,
-    TelemetryPlan, VersionRange, VersionRanges, is_compressed, milliseconds, seconds,
-    version_output,
+    TelemetryPlan, VersionRange, VersionRanges, is_compressed, milliseconds, record_session,
+    record_text_session, seconds, version_output,
 };
 pub use inventory::{
     Counted, FlagCheck, KindDeclaration, Normalized, RecordOutcome, SetupFlag, StreamInventory,

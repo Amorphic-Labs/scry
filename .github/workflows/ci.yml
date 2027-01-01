@@ -91,8 +91,19 @@ jobs:
 
   # Every route in Chromium on the synthetic data sets, a job of its own so the page checks report
   # apart from web-check's.
-  browser:
+  browser-tests:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Each runner sets only its own output, and only after Playwright succeeds.
+    outputs:
+      shard1: ${{ steps.passed.outputs.shard1 }}
+      shard2: ${{ steps.passed.outputs.shard2 }}
+      shard3: ${{ steps.passed.outputs.shard3 }}
+      shard4: ${{ steps.passed.outputs.shard4 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Split by test count. The dark project also carries the interaction tests.
+        shard: [1/4, 2/4, 3/4, 4/4]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     permissions:
@@ -105,4 +116,23 @@ jobs:
         with:
           tools: just
           web: true
-      - run: just web-browser
+          cache: false
+      - run: just web-browser "$SHARD"
+        env:
+          SHARD: ${{ matrix.shard }}
+      - id: passed
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: printf 'shard%s=passed\n' "${SHARD%/*}" >> "$GITHUB_OUTPUT"
+
+  # Keep the required check's name stable while the shards run in parallel.
+  browser:
+    needs: browser-tests
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 1
+    steps:
+      - run: test "$RESULT" = success && test "$SHARDS" = "passed passed passed passed"
+        env:
+          RESULT: ${{ needs.browser-tests.result }}
+          SHARDS: ${{ needs.browser-tests.outputs.shard1 }} ${{ needs.browser-tests.outputs.shard2 }} ${{ needs.browser-tests.outputs.shard3 }} ${{ needs.browser-tests.outputs.shard4 }}

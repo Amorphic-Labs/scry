@@ -23,7 +23,7 @@ use scry_harness_claude_code::ClaudeCode;
 use scry_harness_codex::Codex;
 use scry_harness_grok_build::GrokBuild;
 use scry_harness_synthetic::Synthetic;
-use scry_pipeline::{Connector, Harness, HostContext, Roots};
+use scry_pipeline::{Connector, DeletedSessions, Harness, HostContext, Roots};
 use scry_platform::SingleTenant;
 use scry_schema::{HostName, Person, TenantId};
 use scry_server::{ContainerId, ContainerIds, HostPerson, Listeners, Roles, ServerConfig, Stores};
@@ -91,7 +91,8 @@ pub(crate) async fn up(site: &Site, mut kept: Vec<KeptListener>) -> anyhow::Resu
         // the spool while Docker and the stores start.
         check_ports(site, own_ports(site.config(), &kept)).await?;
         let cancel = CancellationToken::new();
-        let agent = start_agent(site, kept, &cancel).await?;
+        let deleted_sessions = Arc::new(DeletedSessions::load(site.deleted_sessions_path())?);
+        let agent = start_agent(site, kept, &deleted_sessions, &cancel).await?;
 
         // Everything the compose commands need, before any container starts.
         docker::wait_for_docker().await?;
@@ -116,7 +117,17 @@ pub(crate) async fn up(site: &Site, mut kept: Vec<KeptListener>) -> anyhow::Resu
             return Ok(());
         };
         // Boxed: the stores' clients make `run`'s future too large to hold inline.
-        Box::pin(run(site, &secrets, stores, tenant, roles, agent, cancel)).await
+        let services = serve(
+            site,
+            stores,
+            tenant,
+            &secrets,
+            roles,
+            agent,
+            deleted_sessions,
+            &cancel,
+        );
+        Box::pin(run(site, &secrets, services, &cancel)).await
     }
     .await;
     yield_to_down(site, ran).await
@@ -604,6 +615,7 @@ fn store_listener(port: u16, listener: &TcpListener) {
 async fn start_agent(
     site: &Site,
     mut kept: Vec<KeptListener>,
+    deleted_sessions: &Arc<DeletedSessions>,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Receiving> {
     let config = site.config();
@@ -622,6 +634,7 @@ async fn start_agent(
         roots: roots(site)?,
         receive_limit_bytes: config.agent.receive_limit_bytes,
         expiry: config.server.delete_sessions_after_days,
+        deleted_sessions: Arc::clone(deleted_sessions),
         state_disk: Some(scry_agent::free_bytes_on(site.state_dir().to_owned())),
         build: crate::BUILD,
         host_name: host_name(),
@@ -642,19 +655,15 @@ pub(crate) fn roots(site: &Site) -> anyhow::Result<Roots> {
     Ok(site.roots(home_dir()?, &checkout, |key| std::env::var_os(key)))
 }
 
-/// Runs the rest of the `agent` and the server beside the containers' supervision until a signal
-/// or `scry down` ends it, which fires `cancel`; either one stopping on its own stops the other
-/// and fails `up`.
+/// Runs `services`, the rest of the agent and the server, beside the containers' supervision until
+/// a signal or `scry down` ends it, which fires `cancel`; the services stopping on their own fails
+/// `up`.
 async fn run(
     site: &Site,
     secrets: &Secrets,
-    stores: Stores,
-    tenant: TenantId,
-    roles: Roles,
-    agent: Receiving,
-    cancel: CancellationToken,
+    services: impl Future<Output = anyhow::Result<()>>,
+    cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
-    let services = serve(site, stores, tenant, secrets, roles, agent, &cancel);
     tokio::pin!(services);
     tokio::select! {
         supervised = supervise(site, secrets) => {
@@ -671,6 +680,10 @@ async fn run(
 
 /// The agent, whose receivers already serve, and the server in this process, until `cancel` fires
 /// or one of them stops, which stops the other.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`up` hands over each part it started, once"
+)]
 async fn serve(
     site: &Site,
     stores: Stores,
@@ -678,6 +691,7 @@ async fn serve(
     secrets: &Secrets,
     roles: Roles,
     agent: Receiving,
+    deleted_sessions: Arc<DeletedSessions>,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
     let config = site.config();
@@ -689,6 +703,7 @@ async fn serve(
         delivery_notice: Arc::clone(agent.delivery_notice()),
         states: Arc::clone(agent.states()),
         open_feeds: agent.open_feeds().clone(),
+        deleted_sessions,
     };
     let host = host_context(
         site,
