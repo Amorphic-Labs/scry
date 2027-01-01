@@ -1,6 +1,7 @@
 //! Invented histories, read by the tailers and mapped by the harnesses' normalizers: whatever order
 //! and pieces their files come in and whatever damage they take, each session keeps its calls and
-//! tokens, and each call its model and day, which its cost shows.
+//! tokens, and each call its model and day, which its cost shows. `crates/cli/tests/e2e/histories.rs`
+//! reads them into the stores, where scry's own prices apply.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};

@@ -27,6 +27,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+#[path = "e2e/histories.rs"]
+mod histories;
+
 /// One `scry up` running as a worktree of its own, with its config and synthetic folder in a
 /// temporary directory. Dropping it runs `scry down --delete-data`, so a failed test leaves
 /// nothing behind.

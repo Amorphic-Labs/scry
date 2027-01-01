@@ -2184,6 +2184,7 @@ dependencies = [
  "scry-harness-codex",
  "scry-harness-grok-build",
  "scry-harness-synthetic",
+ "scry-known-totals",
  "scry-pipeline",
  "scry-platform",
  "scry-query",
