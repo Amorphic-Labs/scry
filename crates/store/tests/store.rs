@@ -992,8 +992,8 @@ async fn every_core_statement_runs_twice_without_changing_the_schema() {
     assert_eq!(schema(&client).await, first);
     assert_eq!(
         first.tables.len(),
-        76,
-        "7 raw tables, 49 core tables, core_link, core_pipeline_range, core_session_block, \
+        77,
+        "7 raw tables, 50 core tables, core_link, core_pipeline_range, core_session_block, \
          core_monitor_run, core_llm_call_line, core_session_fact, core_session_step, \
          core_slow_threshold, 4 dictionaries, the monitor_runs view and 7 records views"
     );
