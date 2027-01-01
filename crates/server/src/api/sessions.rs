@@ -2,6 +2,7 @@
 //! each running queries the feature crate builds. A lookup by id takes no time range, since the
 //! tenant and the id find the session.
 
+pub(crate) mod markdown;
 pub(crate) mod request;
 pub(crate) mod tool_content;
 pub(crate) mod turn_cost;
@@ -47,6 +48,10 @@ pub(crate) fn routes() -> Router<Arc<App>> {
             get(turn_cost::turn_costs),
         )
         .route("/api/v0/sessions/{session_id}/messages", get(messages))
+        .route(
+            "/api/v0/sessions/{session_id}/markdown",
+            get(markdown::session_markdown),
+        )
         .route(
             "/api/v0/sessions/{session_id}/tools/{call_id}/content",
             get(tool_content::tool_content),
@@ -510,6 +515,22 @@ pub(crate) struct TokenCounts {
     pub(crate) output: u64,
 }
 
+impl TokenCounts {
+    /// The count of the bucket named `name`, as a token metric's `kind` names it; `None` for no
+    /// bucket's name.
+    pub(crate) fn bucket_mut(&mut self, name: &str) -> Option<&mut u64> {
+        Some(match name {
+            "input_uncached" => &mut self.input_uncached,
+            "cache_read" => &mut self.cache_read,
+            "cache_write_5m" => &mut self.cache_write_5m,
+            "cache_write_1h" => &mut self.cache_write_1h,
+            "cache_write_unspecified" => &mut self.cache_write_unspecified,
+            "output" => &mut self.output,
+            _ => return None,
+        })
+    }
+}
+
 /// Whether a session opened a pull request or only referenced it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -762,6 +783,14 @@ impl SessionSummary {
     fn named(&self) -> (&str, Option<&str>) {
         (&self.id, self.title.as_deref())
     }
+
+    /// Where it stands in one word: `running`, else how it ended.
+    pub(crate) fn status_word(&self) -> &'static str {
+        if self.is_running {
+            return "running";
+        }
+        scry_schema::StepStatus::from(self.status).as_str()
+    }
 }
 
 /// What a session and every session below it add up to.
@@ -779,7 +808,9 @@ pub(crate) struct TreeRollup {
     pub(crate) llm_call_count: u64,
     /// Tool calls.
     pub(crate) tool_call_count: u64,
-    /// Errors.
+    /// Tool calls that ended in an error.
+    pub(crate) failed_tool_call_count: u64,
+    /// Errors: failed model requests and their attempts.
     pub(crate) error_count: u64,
     /// Tokens, by bucket.
     pub(crate) tokens: TokenCounts,
@@ -812,6 +843,7 @@ impl From<sessions::TreeRollup> for TreeRollup {
             duration_ms,
             llm_call_count,
             tool_call_count,
+            failed_tool_call_count,
             error_count,
             input_uncached,
             cache_read,
@@ -833,6 +865,7 @@ impl From<sessions::TreeRollup> for TreeRollup {
             duration_ms,
             llm_call_count,
             tool_call_count,
+            failed_tool_call_count,
             error_count,
             tokens: TokenCounts {
                 input_uncached,
@@ -2618,8 +2651,6 @@ pub(crate) async fn messages(
         })
         .transpose()?;
     let size = PageSize::new(limit);
-    let clickhouse = &app.stores.clickhouse;
-    let found_query = sessions::session_exists(tenant, session_id);
     let page = sessions::TranscriptPage {
         tenant,
         session: session_id,
@@ -2627,9 +2658,32 @@ pub(crate) async fn messages(
         skip: 0,
         limit: size.fetch(),
     };
+    let PageRows {
+        rows: items,
+        next_page_token,
+    } = size.rows(read_messages(&app, &page).await?, |last| {
+        Some(last.position.clone())
+    });
+    Ok(Json(MessagePage {
+        items,
+        next_page_token,
+    }))
+}
+
+/// The messages of `page`, whose tenant's content the caller may read; not found when no session
+/// has its id.
+pub(crate) async fn read_messages(
+    app: &App,
+    page: &sessions::TranscriptPage,
+) -> Result<Vec<Message>, Problem> {
+    let &sessions::TranscriptPage {
+        tenant, session, ..
+    } = page;
+    let clickhouse = &app.stores.clickhouse;
+    let found_query = sessions::session_exists(tenant, session);
     let messages_query = page.messages();
     let results_query = page.results();
-    let tool_calls_query = sessions::tool_call_ids(tenant, session_id);
+    let tool_calls_query = sessions::tool_call_ids(tenant, session);
     // A block names the result row that holds its content; the messages' raw records pick the
     // same rows, so the results read with the page, not after its blocks name them.
     let (sessions_found, rows, results, tool_calls) = tokio::try_join!(
@@ -2642,16 +2696,48 @@ pub(crate) async fn messages(
     if sessions_found.is_empty() {
         return Err(Problem::new(ProblemKind::NotFound));
     }
-    let PageRows {
-        rows,
-        next_page_token,
-    } = size.rows(rows, |last| Some(last.cursor().to_string()));
     let tools = sessions::PageTools::new(tool_calls, results);
-    let items = rows.into_iter().map(|row| message(row, &tools)).collect();
-    Ok(Json(MessagePage {
-        items,
-        next_page_token,
-    }))
+    Ok(rows.into_iter().map(|row| message(row, &tools)).collect())
+}
+
+/// The one session `text` names: by its id or the start of it, as scry or its harness writes the
+/// id. Refused, listing the candidates, when several match.
+pub(crate) async fn find_session(
+    app: &App,
+    caller: Caller,
+    text: &str,
+) -> Result<SessionId, Problem> {
+    /// How many sessions a refusal lists.
+    const LISTED_MAX: u32 = 5;
+    let text = text.trim();
+    // A whole id needs no search, and names a session whose facts aren't stored yet too.
+    if let Ok(session) = text.parse() {
+        return Ok(session);
+    }
+    let tenant = app.reader_tenant(caller).await?;
+    let found = app
+        .stores
+        .clickhouse
+        .fetch_in(
+            ReaderPool::Session,
+            &sessions::named_sessions(tenant, text, LISTED_MAX),
+        )
+        .await
+        .map_err(Problem::internal)?;
+    match found.as_slice() {
+        [] => Err(Problem::detailed(
+            ProblemKind::NotFound,
+            format!("no session's id starts with `{text}`"),
+        )),
+        [session] => Ok(session.id),
+        several => {
+            let ids: Vec<String> = several.iter().map(|row| row.id.to_string()).collect();
+            Err(invalid(format!(
+                "`{text}` is the start of more than one session's id, such as {}; give more of it",
+                ids.join(", ")
+            )))
+        }
+    }
 }
 
 /// The secrets masked out of a content row.

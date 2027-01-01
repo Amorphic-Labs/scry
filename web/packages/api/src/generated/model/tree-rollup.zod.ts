@@ -29,6 +29,8 @@ export const treeRollupErrorCountMin = 0;
 
 export const treeRollupFailedChildSessionCountMin = 0;
 
+export const treeRollupFailedToolCallCountMin = 0;
+
 export const treeRollupLlmCallCountMin = 0;
 
 export const treeRollupTokensCacheReadMin = 0;
@@ -62,8 +64,9 @@ export const TreeRollup = zod.object({
   "session_count": zod.int().min(treeRollupCostReportedOneSessionCountMin).describe('How many sessions reported one, so a part of a tree can tell none from $0.')
 }).describe('The cost its sessions\' harnesses reported; null when none of its sessions reported one.'),zod.null()]),
   "duration_ms": zod.int().min(treeRollupDurationMsMin).describe('The wall-clock time from the first start to the last end or activity, in milliseconds.'),
-  "error_count": zod.int().min(treeRollupErrorCountMin).describe('Errors.'),
+  "error_count": zod.int().min(treeRollupErrorCountMin).describe('Errors: failed model requests and their attempts.'),
   "failed_child_session_count": zod.int().min(treeRollupFailedChildSessionCountMin).describe('The sessions below it that ended in an error.'),
+  "failed_tool_call_count": zod.int().min(treeRollupFailedToolCallCountMin).describe('Tool calls that ended in an error.'),
   "llm_call_count": zod.int().min(treeRollupLlmCallCountMin).describe('Model calls.'),
   "tokens": zod.object({
   "cache_read": zod.int().min(treeRollupTokensCacheReadMin).describe('Read from the prompt cache.'),

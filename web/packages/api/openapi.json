@@ -3278,6 +3278,225 @@
         }
       }
     },
+    "/api/v0/sessions.csv": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "Exports the root sessions that started in a range, each with what its whole tree used, as the\nSessions page lists them: the same filters and order, on one page.",
+        "operationId": "sessions_csv",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The start: an age such as `30d`, `12h` or `15m`, a day such as `2026-12-31` in the\ninstall's first time zone, or an RFC 3339 time with an offset; 30 days ago when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The end, in the same forms: a day counts in full, a time is excluded; now when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "description": "Only sessions of these harnesses.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "A harness the list can filter on.",
+                "enum": ["claude-code", "codex", "antigravity", "grok-build"]
+              }
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only sessions that ended so.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "How a step or a session ended. Only a turn takes `superseded`; a session never does.",
+                "enum": ["ok", "error", "cancelled", "denied", "superseded", "unknown"]
+              }
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "description": "Only sessions whose own calls ran this model most.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "cwd",
+            "in": "query",
+            "description": "Only sessions started in this working folder.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Only sessions with these canonical repository identities; empty text selects unknown.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Literal case-insensitive title, session id or canonical project text. Whitespace is trimmed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "description": "Only trees whose root or a descendant ran this tool-page identity: `builtin:Bash`,\n`shell:git status`, `mcp:example` (a server), `skill:review`, `subagent:explorer`, or\n`hook:PreToolUse: check`. Matches the tree's whole life in its newest visible stored\nsteps; `from` and `to` still bound the root's start, not the tool's time. A shell\nprogram or hook event with no subcommand or command keeps all of its parts.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "origin",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["person", "background", "all"]
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "status",
+                "title",
+                "harness",
+                "model",
+                "project",
+                "started",
+                "duration",
+                "turns",
+                "tools",
+                "tokens",
+                "cost",
+                "errors"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["asc", "desc"]
+            }
+          },
+          {
+            "name": "running_first",
+            "in": "query",
+            "description": "Put currently running roots first; false by default for chronological consumers.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "basis",
+            "in": "query",
+            "description": "The billing kinds `sort=cost` adds; `total` when absent. A tree with no priced line, only\nunpriced ones, sorts as no cost under every basis.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which money a cost counts: `total` (the default), every call at API prices, every billing kind\nadded; `spent`, money spent, the `metered` and `overflow` estimates; or `plan_value`, the\n`included` estimate at API prices.",
+              "enum": ["total", "spent", "plan_value"]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One line per session under a line of column names",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "An attachment, with the document's file name"
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter doesn't parse, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The query failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ClickHouse is busy: send the request again after its `retry_after` seconds",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/sessions/{session_id}": {
       "get": {
         "tags": ["sessions"],
@@ -3428,6 +3647,84 @@
           },
           "404": {
             "description": "No session has this id, or it has no model call of this id",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The query failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ClickHouse is busy: send the request again after its `retry_after` seconds",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/sessions/{session_id}/markdown": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "Exports a session as one Markdown document: what it was and cost, and every message with its\ntool calls and their results. Secrets stay masked, and its head says how many.",
+        "operationId": "session_markdown",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "The session's id or the start of it, as scry or its harness writes the id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "An attachment, with the document's file name"
+              }
+            },
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is the start of more than one session's, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No session has this id",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4069,6 +4366,92 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorGroupList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter doesn't parse, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The query failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ClickHouse is busy: send the request again after its `retry_after` seconds",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/usage.csv": {
+      "get": {
+        "tags": ["usage-cost"],
+        "summary": "Exports a range's tokens and estimated cost by day, harness and model: the figures the Usage\npage shows, which they add up to.",
+        "operationId": "usage_csv",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The start: an age such as `30d`, `12h` or `15m`, a day such as `2026-12-31`, or an RFC 3339\ntime with an offset; 30 days ago when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The end, in the same forms: a day counts in full, a time is excluded; now when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "time_zone",
+            "in": "query",
+            "description": "The IANA time zone of the days: one of the install's, which `GET /api/v0/metrics` lists,\nand the list's first when absent.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One line per day, harness and model under a line of column names",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "An attachment, with the document's file name"
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -11098,6 +11481,7 @@
           "duration_ms",
           "llm_call_count",
           "tool_call_count",
+          "failed_tool_call_count",
           "error_count",
           "tokens",
           "cost_estimated_nano_usd",
@@ -11141,13 +11525,19 @@
           "error_count": {
             "type": "integer",
             "format": "int64",
-            "description": "Errors.",
+            "description": "Errors: failed model requests and their attempts.",
             "minimum": 0
           },
           "failed_child_session_count": {
             "type": "integer",
             "format": "int64",
             "description": "The sessions below it that ended in an error.",
+            "minimum": 0
+          },
+          "failed_tool_call_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tool calls that ended in an error.",
             "minimum": 0
           },
           "llm_call_count": {

@@ -46,7 +46,16 @@ export interface Answer {
   readonly status: number;
   /** The JSON body; null sends none. */
   readonly body: unknown;
+  /** The file an export answers in place of a body. */
+  readonly file?: ExportedFile | undefined;
   readonly delayMs: number;
+}
+
+/** An export's text, and the end of its file's name. */
+interface ExportedFile {
+  readonly contentType: string;
+  readonly extension: "csv" | "md";
+  readonly text: string;
 }
 
 /** What writes change in a data set, kept for the dev server's lifetime apart from its world. */
@@ -155,7 +164,7 @@ export function answer(
   const [, pattern, handle] = route;
   const params = pattern.exec(url.pathname)?.slice(1).map(decodeURIComponent) ?? [];
   const result = handle({ world, edits, url, params, body });
-  return { status: result.status ?? 200, body: result.body, delayMs };
+  return { status: result.status ?? 200, body: result.body, file: result.file, delayMs };
 }
 
 /** In a data set with slow reads, a stable share of read paths answers after 2 to 6 s. */
@@ -191,10 +200,11 @@ interface RouteInput {
   readonly body: unknown;
 }
 
-/** What a route answers: a status, 200 when absent, and the JSON body. */
+/** What a route answers: a status, 200 when absent, and the JSON body or an export's file. */
 interface HandlerResult {
   readonly status?: number;
   readonly body: unknown;
+  readonly file?: ExportedFile;
 }
 
 type Handler = (input: RouteInput) => HandlerResult;
@@ -221,6 +231,9 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   ["POST", /^\/api\/v0\/query$/, queryResult],
   ["POST", /^\/api\/v0\/monitors\/backtest$/, backtestResult],
   ["GET", /^\/api\/v0\/sessions$/, sessionPage],
+  ["GET", /^\/api\/v0\/sessions\.csv$/, sessionsCsv],
+  ["GET", /^\/api\/v0\/usage\.csv$/, usageCsv],
+  ["GET", new RegExp(`^/api/v0/sessions/${ID}/markdown$`), sessionMarkdown],
   ["GET", new RegExp(`^/api/v0/sessions/${ID}$`), sessionDetail],
   [
     "GET",
@@ -986,7 +999,11 @@ const SORT_KEYS: Readonly<Record<string, (record: SessionRecord) => number | str
   errors: (record) => record.tree.error_count,
 };
 
-function sessionPage({ world, url }: RouteInput): { body: unknown } {
+/** The roots active in the request's range, and those its filters keep, in its order. */
+function listedSessions({ world, url }: RouteInput): {
+  inRange: SessionRecord[];
+  sorted: SessionRecord[];
+} {
   const { fromMs, toMs } = rangeOf(url, world);
   const search = url.searchParams;
   const origin = search.get("origin") ?? "all";
@@ -1034,10 +1051,15 @@ function sessionPage({ world, url }: RouteInput): { body: unknown } {
     const order = compareKeys(keyA, keyB);
     return order * direction || a.summary.id.localeCompare(b.summary.id);
   });
-  const { items, next_page_token } = page(url, sorted.map(listItem), 100);
+  return { inRange, sorted };
+}
+
+function sessionPage(input: RouteInput): { body: unknown } {
+  const { inRange, sorted } = listedSessions(input);
+  const { items, next_page_token } = page(input.url, sorted.map(listItem), 100);
   return {
     body: {
-      as_of: iso(world.nowMs),
+      as_of: iso(input.world.nowMs),
       items,
       next_page_token,
       session_count: sorted.length,
@@ -1049,6 +1071,57 @@ function sessionPage({ world, url }: RouteInput): { body: unknown } {
         status: facet(inRange, (record) => record.summary.status),
       },
     },
+  };
+}
+
+/** `rows` as CSV, each cell quoted. */
+function csv(rows: ReadonlyArray<ReadonlyArray<string | number>>): HandlerResult {
+  const line = (row: ReadonlyArray<string | number>) =>
+    row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(",");
+  const text = `${rows.map(line).join("\r\n")}\r\n`;
+  return { body: null, file: { contentType: "text/csv; charset=utf-8", extension: "csv", text } };
+}
+
+// The exports hold a few of the server's columns: enough to open what the buttons save.
+function sessionsCsv(input: RouteInput): HandlerResult {
+  const rows = listedSessions(input).sorted.map(({ summary, tree }) => [
+    summary.id,
+    summary.title ?? summary.first_prompt ?? "",
+    summary.harness,
+    summary.project ?? "",
+    summary.start,
+    summary.status,
+    sumMoney(tree.cost_estimated_nano_usd) / 1e9,
+  ]);
+  return csv([["id", "title", "harness", "project", "started", "status", "cost_usd"], ...rows]);
+}
+
+function usageCsv(input: RouteInput): HandlerResult {
+  const costs = new Map<string, number>();
+  for (const { summary } of listedSessions(input).sorted) {
+    const key = [summary.start.slice(0, 10), summary.harness, summary.models[0] ?? ""].join("\n");
+    costs.set(key, (costs.get(key) ?? 0) + sumMoney(summary.cost_estimated_nano_usd) / 1e9);
+  }
+  const rows = [...costs]
+    .toSorted(([a], [b]) => compareKeys(a, b))
+    .map(([key, cost]) => [...key.split("\n"), cost]);
+  return csv([["day", "harness", "model", "cost_usd"], ...rows]);
+}
+
+function sessionMarkdown({ world, params }: RouteInput): HandlerResult {
+  const record = world.sessions.get(params[0] ?? "");
+  if (record === undefined) return NOT_FOUND;
+  const { summary } = record;
+  const sections = transcript(world, record).map(({ role, ts, content }) => {
+    const blocks = content.kind === "blocks" ? content.blocks : [];
+    const text = blocks.flatMap((block) => (block.type === "text" ? [block.text] : []));
+    return [`## ${role}, ${ts}`, ...text].join("\n\n");
+  });
+  const head = [`# ${summary.title ?? summary.id}`, `- Session: \`${summary.id}\``];
+  const text = [...head, ...sections].join("\n\n");
+  return {
+    body: null,
+    file: { contentType: "text/markdown; charset=utf-8", extension: "md", text },
   };
 }
 

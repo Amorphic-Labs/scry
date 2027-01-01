@@ -44,6 +44,7 @@ import type {
   NewPerson,
   NewPrice,
   Problem,
+  UsageCsvParams,
   UsageFiguresParams,
   WorkCostsParams
 } from '../../model';
@@ -1392,7 +1393,143 @@ export const usePutSharedAccounts = <TError = ErrorType<Problem>,
       > => {
       return useMutation(getPutSharedAccountsMutationOptions(options), queryClient);
     }
-    export type usageFiguresResponse200 = {
+    export type usageCsvResponse200 = {
+  data: string
+  status: 200
+}
+
+export type usageCsvResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type usageCsvResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type usageCsvResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type usageCsvResponseSuccess = (usageCsvResponse200) & {
+  headers: Headers;
+};
+export type usageCsvResponseError = (usageCsvResponse400 | usageCsvResponse500 | usageCsvResponse503) & {
+  headers: Headers;
+};
+
+export const getUsageCsvUrl = (params?: UsageCsvParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/usage.csv?${stringifiedParams}` : `/api/v0/usage.csv`
+}
+
+/**
+ * @summary Exports a range's tokens and estimated cost by day, harness and model: the figures the Usage
+page shows, which they add up to.
+ */
+export const usageCsv = async (params?: UsageCsvParams, options?: Parameters<typeof apiFetch>[1]): Promise<usageCsvResponseSuccess> => {
+
+  return apiFetch<usageCsvResponseSuccess>(getUsageCsvUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getUsageCsvQueryKey = (params?: UsageCsvParams,) => {
+    return [
+    `/api/v0/usage.csv`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getUsageCsvQueryOptions = <TData = Awaited<ReturnType<typeof usageCsv>>, TError = ErrorType<Problem>>(params?: UsageCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageCsv>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getUsageCsvQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof usageCsv>>> = ({ signal }) => usageCsv(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof usageCsv>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type UsageCsvQueryResult = NonNullable<Awaited<ReturnType<typeof usageCsv>>>
+export type UsageCsvQueryError = ErrorType<Problem>
+
+
+export function useUsageCsv<TData = Awaited<ReturnType<typeof usageCsv>>, TError = ErrorType<Problem>>(
+ params: undefined |  UsageCsvParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageCsv>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof usageCsv>>,
+          TError,
+          Awaited<ReturnType<typeof usageCsv>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useUsageCsv<TData = Awaited<ReturnType<typeof usageCsv>>, TError = ErrorType<Problem>>(
+ params?: UsageCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageCsv>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof usageCsv>>,
+          TError,
+          Awaited<ReturnType<typeof usageCsv>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useUsageCsv<TData = Awaited<ReturnType<typeof usageCsv>>, TError = ErrorType<Problem>>(
+ params?: UsageCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageCsv>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Exports a range's tokens and estimated cost by day, harness and model: the figures the Usage
+page shows, which they add up to.
+ */
+
+export function useUsageCsv<TData = Awaited<ReturnType<typeof usageCsv>>, TError = ErrorType<Problem>>(
+ params?: UsageCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageCsv>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getUsageCsvQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type usageFiguresResponse200 = {
   data: UsageFigures
   status: 200
 }

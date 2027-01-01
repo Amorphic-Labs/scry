@@ -40,6 +40,7 @@ import type {
   RevealSecretsParams,
   SearchParams,
   SecretSource,
+  SessionsCsvParams,
   TimelineParams
 } from '../../model';
 
@@ -360,6 +361,150 @@ export function useListSessions<TData = Awaited<ReturnType<typeof listSessions>>
 
 
 
+export type sessionsCsvResponse200 = {
+  data: string
+  status: 200
+}
+
+export type sessionsCsvResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type sessionsCsvResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type sessionsCsvResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type sessionsCsvResponseSuccess = (sessionsCsvResponse200) & {
+  headers: Headers;
+};
+export type sessionsCsvResponseError = (sessionsCsvResponse400 | sessionsCsvResponse500 | sessionsCsvResponse503) & {
+  headers: Headers;
+};
+
+export const getSessionsCsvUrl = (params?: SessionsCsvParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["harness","status","model","cwd","project"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/sessions.csv?${stringifiedParams}` : `/api/v0/sessions.csv`
+}
+
+/**
+ * @summary Exports the root sessions that started in a range, each with what its whole tree used, as the
+Sessions page lists them: the same filters and order, on one page.
+ */
+export const sessionsCsv = async (params?: SessionsCsvParams, options?: Parameters<typeof apiFetch>[1]): Promise<sessionsCsvResponseSuccess> => {
+
+  return apiFetch<sessionsCsvResponseSuccess>(getSessionsCsvUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSessionsCsvQueryKey = (params?: SessionsCsvParams,) => {
+    return [
+    `/api/v0/sessions.csv`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getSessionsCsvQueryOptions = <TData = Awaited<ReturnType<typeof sessionsCsv>>, TError = ErrorType<Problem>>(params?: SessionsCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionsCsv>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSessionsCsvQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sessionsCsv>>> = ({ signal }) => sessionsCsv(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sessionsCsv>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SessionsCsvQueryResult = NonNullable<Awaited<ReturnType<typeof sessionsCsv>>>
+export type SessionsCsvQueryError = ErrorType<Problem>
+
+
+export function useSessionsCsv<TData = Awaited<ReturnType<typeof sessionsCsv>>, TError = ErrorType<Problem>>(
+ params: undefined |  SessionsCsvParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionsCsv>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessionsCsv>>,
+          TError,
+          Awaited<ReturnType<typeof sessionsCsv>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessionsCsv<TData = Awaited<ReturnType<typeof sessionsCsv>>, TError = ErrorType<Problem>>(
+ params?: SessionsCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionsCsv>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessionsCsv>>,
+          TError,
+          Awaited<ReturnType<typeof sessionsCsv>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessionsCsv<TData = Awaited<ReturnType<typeof sessionsCsv>>, TError = ErrorType<Problem>>(
+ params?: SessionsCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionsCsv>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Exports the root sessions that started in a range, each with what its whole tree used, as the
+Sessions page lists them: the same filters and order, on one page.
+ */
+
+export function useSessionsCsv<TData = Awaited<ReturnType<typeof sessionsCsv>>, TError = ErrorType<Problem>>(
+ params?: SessionsCsvParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionsCsv>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSessionsCsvQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 export type getSessionResponse200 = {
   data: SessionDetail
   status: 200
@@ -663,6 +808,140 @@ export function useCallRequest<TData = Awaited<ReturnType<typeof callRequest>>, 
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getCallRequestQueryOptions(sessionId,callId,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sessionMarkdownResponse200 = {
+  data: string
+  status: 200
+}
+
+export type sessionMarkdownResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type sessionMarkdownResponse404 = {
+  data: Problem
+  status: 404
+}
+
+export type sessionMarkdownResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type sessionMarkdownResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type sessionMarkdownResponseSuccess = (sessionMarkdownResponse200) & {
+  headers: Headers;
+};
+export type sessionMarkdownResponseError = (sessionMarkdownResponse400 | sessionMarkdownResponse404 | sessionMarkdownResponse500 | sessionMarkdownResponse503) & {
+  headers: Headers;
+};
+
+export const getSessionMarkdownUrl = (sessionId: string,) => {
+
+
+
+
+  return `/api/v0/sessions/${sessionId}/markdown`
+}
+
+/**
+ * @summary Exports a session as one Markdown document: what it was and cost, and every message with its
+tool calls and their results. Secrets stay masked, and its head says how many.
+ */
+export const sessionMarkdown = async (sessionId: string, options?: Parameters<typeof apiFetch>[1]): Promise<sessionMarkdownResponseSuccess> => {
+
+  return apiFetch<sessionMarkdownResponseSuccess>(getSessionMarkdownUrl(sessionId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getSessionMarkdownQueryKey = (sessionId: string,) => {
+    return [
+    `/api/v0/sessions/${sessionId}/markdown`
+    ] as const;
+    }
+
+
+export const getSessionMarkdownQueryOptions = <TData = Awaited<ReturnType<typeof sessionMarkdown>>, TError = ErrorType<Problem>>(sessionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionMarkdown>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSessionMarkdownQueryKey(sessionId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sessionMarkdown>>> = ({ signal }) => sessionMarkdown(sessionId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: sessionId !== null && sessionId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sessionMarkdown>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SessionMarkdownQueryResult = NonNullable<Awaited<ReturnType<typeof sessionMarkdown>>>
+export type SessionMarkdownQueryError = ErrorType<Problem>
+
+
+export function useSessionMarkdown<TData = Awaited<ReturnType<typeof sessionMarkdown>>, TError = ErrorType<Problem>>(
+ sessionId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionMarkdown>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessionMarkdown>>,
+          TError,
+          Awaited<ReturnType<typeof sessionMarkdown>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessionMarkdown<TData = Awaited<ReturnType<typeof sessionMarkdown>>, TError = ErrorType<Problem>>(
+ sessionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionMarkdown>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessionMarkdown>>,
+          TError,
+          Awaited<ReturnType<typeof sessionMarkdown>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessionMarkdown<TData = Awaited<ReturnType<typeof sessionMarkdown>>, TError = ErrorType<Problem>>(
+ sessionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionMarkdown>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Exports a session as one Markdown document: what it was and cost, and every message with its
+tool calls and their results. Secrets stay masked, and its head says how many.
+ */
+
+export function useSessionMarkdown<TData = Awaited<ReturnType<typeof sessionMarkdown>>, TError = ErrorType<Problem>>(
+ sessionId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionMarkdown>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSessionMarkdownQueryOptions(sessionId,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

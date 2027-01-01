@@ -43,11 +43,12 @@ import {
   getListPricesResponseMock,
   getPutPersonResponseMock,
   getPutSharedAccountsResponseMock,
+  getUsageCsvResponseMock,
   getUsageFiguresResponseMock,
   getWorkCostsResponseMock
 } from './usage-cost.faker.ts';
 
-export { getListModelAliasesResponseMock, getCreateModelAliasResponseMock, getListPeopleResponseMock, getCreatePersonResponseMock, getGetPersonResponseMock, getPutPersonResponseMock, getListPricesResponseMock, getCreatePriceResponseMock, getGetSharedAccountsResponseMock, getPutSharedAccountsResponseMock, getUsageFiguresResponseMock, getCostliestSessionsResponseMock, getWorkCostsResponseMock } from './usage-cost.faker.ts';
+export { getListModelAliasesResponseMock, getCreateModelAliasResponseMock, getListPeopleResponseMock, getCreatePersonResponseMock, getGetPersonResponseMock, getPutPersonResponseMock, getListPricesResponseMock, getCreatePriceResponseMock, getGetSharedAccountsResponseMock, getPutSharedAccountsResponseMock, getUsageCsvResponseMock, getUsageFiguresResponseMock, getCostliestSessionsResponseMock, getWorkCostsResponseMock } from './usage-cost.faker.ts';
 
 
 export const getListModelAliasesMockHandler = (overrideResponse?: ModelAliasPage | ((info: Parameters<HttpResponseResolver>[0]) => Promise<ModelAliasPage> | ModelAliasPage), options?: RequestHandlerOptions) => {
@@ -180,6 +181,19 @@ export const getPutSharedAccountsMockHandler = (overrideResponse?: SharedAccount
   }, options)
 }
 
+export const getUsageCsvMockHandler = (overrideResponse?: string | ((info: Parameters<HttpResponseResolver>[0]) => Promise<string> | string), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/usage.csv', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+  const resolvedBody = overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getUsageCsvResponseMock();
+    const textBody = typeof resolvedBody === 'string' ? resolvedBody : JSON.stringify(resolvedBody ?? null);
+    return HttpResponse.text(textBody,
+      { status: 200, headers: { 'Content-Type': 'text/csv' }
+      })
+  }, options)
+}
+
 export const getUsageFiguresMockHandler = (overrideResponse?: UsageFigures | ((info: Parameters<HttpResponseResolver>[0]) => Promise<UsageFigures> | UsageFigures), options?: RequestHandlerOptions) => {
   return http.get('*/api/v0/usage/figures', async (info: Parameters<HttpResponseResolver>[0]) => {
 
@@ -227,6 +241,7 @@ export const getUsageCostMock = () => [
   getCreatePriceMockHandler(),
   getGetSharedAccountsMockHandler(),
   getPutSharedAccountsMockHandler(),
+  getUsageCsvMockHandler(),
   getUsageFiguresMockHandler(),
   getCostliestSessionsMockHandler(),
   getWorkCostsMockHandler()

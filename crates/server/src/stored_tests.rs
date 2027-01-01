@@ -4999,6 +4999,26 @@ async fn responses_are_compressed_as_the_request_accepts_and_the_live_feed_strea
     );
 }
 
+/// What `GET uri` answers on `app`: its status, its headers and its body as text.
+pub(crate) async fn get_text(
+    app: &Arc<App>,
+    uri: &str,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let request = Request::get(uri)
+        .body(Body::empty())
+        .expect("a valid request");
+    let response = router(Arc::clone(app))
+        .oneshot(request)
+        .await
+        .expect("the router is infallible");
+    let (status, headers) = (response.status(), response.headers().clone());
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("reads the body");
+    let text = String::from_utf8(bytes.to_vec()).expect("UTF-8");
+    (status, headers, text)
+}
+
 /// Sends `method` `uri` with the JSON `body` to the app's router, and returns the status, the
 /// `Location` header and the body as JSON (null when empty); a refusal's body is a problem.
 pub(crate) async fn send(
@@ -5756,6 +5776,78 @@ async fn write_linked_pull_request(client: &clickhouse::Client, tenant: TenantId
             .await
             .expect("writes the fixture's rows");
     }
+}
+
+/// Words of every prompt [`write_prompts`] writes, and of nothing else.
+pub(crate) const PROMPT_WORDS: &str = "before the launch";
+
+/// Gives [`write_ranked_sessions`]' sessions of `tenant` a prompt each, its secret masked,
+/// after a message their harness wrote: 21, root of its subagent 22, and 24 have no title, and
+/// 23 has one.
+pub(crate) async fn write_prompts(app: &App, client: &clickhouse::Client, tenant: TenantId) {
+    let id = |n| id_literal_for(tenant, n);
+    let at = "'2026-11-01 10:00:00'";
+    let mut statements = vec![
+        format!(
+            "INSERT INTO core_session (tenant_id, event_id, ts, stream, harness, \
+             parent_session_id, root_session_id, relation) VALUES \
+             ('{tenant}', {root}, {at}, {claude}, NULL, NULL, NULL), \
+             ('{tenant}', {}, {at}, {claude}, {root}, {root}, 'subagent'), \
+             ('{tenant}', {}, {at}, {claude}, NULL, NULL, NULL), \
+             ('{tenant}', {}, {at}, 'codex.rollout', 'codex', NULL, NULL, NULL)",
+            id(22),
+            id(23),
+            id(24),
+            root = id(21),
+            claude = "'claude-code.transcript', 'claude-code'",
+        ),
+        format!(
+            "INSERT INTO core_session_event (tenant_id, event_id, ts, stream, session_id, \
+             kind, title) VALUES \
+             ('{tenant}', {}, {at}, 'claude-code.transcript', {}, 'ai-title', 'Ship the parser')",
+            id(50),
+            id(23)
+        ),
+    ];
+    for session in 21..=24 {
+        for (offset, is_injected, text) in [
+            (0, true, "<environment_context>".to_owned()),
+            (
+                1,
+                false,
+                format!("Rotate [secret:test-rule:0] {PROMPT_WORDS} of {session}\\nThen push"),
+            ),
+        ] {
+            let event = id(session * 10 + offset);
+            let row = format!(
+                "'{tenant}', {event}, '2026-11-01 10:00:0{offset}', 'claude-code.transcript', {}",
+                id(session)
+            );
+            statements.push(format!(
+                "INSERT INTO core_message (tenant_id, event_id, ts, stream, session_id, role, \
+                 is_injected) VALUES ({row}, 'user', {is_injected})"
+            ));
+            statements.push(format!(
+                "INSERT INTO core_content_messages (tenant_id, event_id, ts, stream, \
+                 session_id, blocks, text, secrets) VALUES \
+                 ({row}, '[]', '{text}', ['tok-synthetic'])"
+            ));
+        }
+    }
+    for statement in statements {
+        client
+            .query(&statement)
+            .execute()
+            .await
+            .expect("writes the prompts' rows");
+    }
+    let sessions = [21, 22, 23, 24].map(|n| hex_id_for(tenant, n));
+    store_session_facts_on(
+        &app.stores,
+        tenant,
+        &sessions.each_ref().map(String::as_str),
+    )
+    .await;
 }
 
 /// Writes `tenant`'s calls on 2026-11-01 at a fresh model's prices, output $20 and five-minute

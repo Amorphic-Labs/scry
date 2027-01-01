@@ -673,6 +673,17 @@ pub(crate) fn parse_time_zone(time_zones: &TimeZones, name: &str) -> Result<Time
     })
 }
 
+/// The zone `name` names, as [`parse_time_zone`] reads it; the install's first without one.
+pub(crate) fn time_zone_or_first(
+    time_zones: &TimeZones,
+    name: Option<&str>,
+) -> Result<TimeZone, Problem> {
+    match name {
+        Some(name) => parse_time_zone(time_zones, name),
+        None => Ok(time_zones.first().clone()),
+    }
+}
+
 /// The zones a metric query may name, as the metric route's extractor reads them from the
 /// router's state.
 #[derive(Clone, Debug)]

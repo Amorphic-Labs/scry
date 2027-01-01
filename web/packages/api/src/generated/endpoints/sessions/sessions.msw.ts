@@ -33,12 +33,14 @@ import {
   getMessagesResponseMock,
   getRevealSecretsResponseMock,
   getSearchResponseMock,
+  getSessionMarkdownResponseMock,
+  getSessionsCsvResponseMock,
   getTimelineResponseMock,
   getToolContentResponseMock,
   getTurnCostsResponseMock
 } from './sessions.faker.ts';
 
-export { getSearchResponseMock, getListSessionsResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock } from './sessions.faker.ts';
+export { getSearchResponseMock, getListSessionsResponseMock, getSessionsCsvResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getSessionMarkdownResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock } from './sessions.faker.ts';
 
 
 export const getSearchMockHandler = (overrideResponse?: SearchPage | ((info: Parameters<HttpResponseResolver>[0]) => Promise<SearchPage> | SearchPage), options?: RequestHandlerOptions) => {
@@ -65,6 +67,19 @@ export const getListSessionsMockHandler = (overrideResponse?: SessionPage | ((in
   }, options)
 }
 
+export const getSessionsCsvMockHandler = (overrideResponse?: string | ((info: Parameters<HttpResponseResolver>[0]) => Promise<string> | string), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/sessions.csv', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+  const resolvedBody = overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getSessionsCsvResponseMock();
+    const textBody = typeof resolvedBody === 'string' ? resolvedBody : JSON.stringify(resolvedBody ?? null);
+    return HttpResponse.text(textBody,
+      { status: 200, headers: { 'Content-Type': 'text/csv' }
+      })
+  }, options)
+}
+
 export const getGetSessionMockHandler = (overrideResponse?: SessionDetail | ((info: Parameters<HttpResponseResolver<{ sessionId: string }>>[0]) => Promise<SessionDetail> | SessionDetail), options?: RequestHandlerOptions) => {
   return http.get<{ sessionId: string }>('*/api/v0/sessions/:sessionId', async (info: Parameters<HttpResponseResolver<{ sessionId: string }>>[0]) => {
 
@@ -85,6 +100,19 @@ export const getCallRequestMockHandler = (overrideResponse?: CallRequestPage | (
     ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
     : getCallRequestResponseMock(),
       { status: 200
+      })
+  }, options)
+}
+
+export const getSessionMarkdownMockHandler = (overrideResponse?: string | ((info: Parameters<HttpResponseResolver<{ sessionId: string }>>[0]) => Promise<string> | string), options?: RequestHandlerOptions) => {
+  return http.get<{ sessionId: string }>('*/api/v0/sessions/:sessionId/markdown', async (info: Parameters<HttpResponseResolver<{ sessionId: string }>>[0]) => {
+
+  const resolvedBody = overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getSessionMarkdownResponseMock();
+    const textBody = typeof resolvedBody === 'string' ? resolvedBody : JSON.stringify(resolvedBody ?? null);
+    return HttpResponse.text(textBody,
+      { status: 200, headers: { 'Content-Type': 'text/markdown' }
       })
   }, options)
 }
@@ -151,8 +179,10 @@ export const getTurnCostsMockHandler = (overrideResponse?: SessionTurnCosts | ((
 export const getSessionsMock = () => [
   getSearchMockHandler(),
   getListSessionsMockHandler(),
+  getSessionsCsvMockHandler(),
   getGetSessionMockHandler(),
   getCallRequestMockHandler(),
+  getSessionMarkdownMockHandler(),
   getMessagesMockHandler(),
   getRevealSecretsMockHandler(),
   getTimelineMockHandler(),

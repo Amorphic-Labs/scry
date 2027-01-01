@@ -1083,6 +1083,9 @@ function sessionBuilder(context: BuildContext) {
         llm_call_count: own.llm_call_count + sumOf(trees, (childTree) => childTree.llm_call_count),
         tool_call_count:
           own.tool_call_count + sumOf(trees, (childTree) => childTree.tool_call_count),
+        failed_tool_call_count:
+          own.failed_tool_call_count +
+          sumOf(trees, (childTree) => childTree.failed_tool_call_count),
         error_count: own.error_count + sumOf(trees, (childTree) => childTree.error_count),
         unpriced_line_count:
           own.unpriced_line_count + sumOf(trees, (childTree) => childTree.unpriced_line_count),
