@@ -30,8 +30,8 @@ function renderCount(): QueryClient {
   return queryClient;
 }
 
-test("the Monitors tab counts the firing alerts no one acknowledged", async () => {
-  // A wait and an acknowledged alert don't count.
+test("the Monitors tab counts waits and firing alerts no one acknowledged", async () => {
+  // The acknowledged alert does not count.
   server.use(
     getInboxMockHandler({
       items: [
@@ -43,15 +43,19 @@ test("the Monitors tab counts the firing alerts no one acknowledged", async () =
     }),
   );
   renderCount();
-  expect((await screen.findByText(/firing/u)).parentElement?.textContent).toBe("2 firing");
+  expect((await screen.findByText(/need action/u)).parentElement?.textContent).toBe(
+    "3 need action",
+  );
 });
 
 test("the Monitors tab shows no count when nothing fires", async () => {
-  server.use(getInboxMockHandler({ items: [waitItem()] }));
+  server.use(
+    getInboxMockHandler({ items: [{ ...waitItem(), acknowledged_at: "2026-01-01T00:25:00Z" }] }),
+  );
   const queryClient = renderCount();
   // Nothing showing proves nothing until the read has landed.
   await waitFor(() => {
     expect(queryClient.getQueryCache().getAll()[0]?.state.status).toBe("success");
   });
-  expect(screen.queryByText(/firing/u)).toBeNull();
+  expect(screen.queryByText(/firing|needs? action/u)).toBeNull();
 });

@@ -21,6 +21,7 @@ import BellRingIcon from "lucide-react/icons/bell-ring";
 import CheckIcon from "lucide-react/icons/check";
 import HourglassIcon from "lucide-react/icons/hourglass";
 import PencilIcon from "lucide-react/icons/pencil";
+import type { RefObject } from "react";
 import SquareArrowOutUpRightIcon from "lucide-react/icons/square-arrow-out-up-right";
 import {
   formatAxisMoment,
@@ -66,6 +67,7 @@ import { SEVERITY_LABELS } from "#/lib/monitor-rows";
 
 interface InboxItemSheetProps {
   item: InboxItemOutput;
+  finalFocus?: RefObject<HTMLDivElement | null>;
   /** Keep the list's disambiguated labels when opened from Firing. */
   accountNames?: AccountDisplayNames;
   /** When the inbox was fetched, which the item's age is measured at. */
@@ -84,6 +86,7 @@ interface InboxItemSheetProps {
  */
 export function InboxItemSheet({
   item,
+  finalFocus,
   accountNames: listNames,
   nowMs,
   modal,
@@ -132,6 +135,7 @@ export function InboxItemSheet({
       {/* Beside the list, as a 520px panel under the top bar (460px under 1360px); under 1100px it
           covers the page below the top bar. */}
       <SheetContent
+        finalFocus={finalFocus}
         frame="panel"
         className="data-[side=right]:top-11 data-[side=right]:h-auto data-[side=right]:max-h-none min-[1101px]:data-[side=right]:top-15 min-[1101px]:data-[side=right]:right-6 min-[1101px]:data-[side=right]:bottom-auto min-[1101px]:data-[side=right]:w-115 min-[1361px]:data-[side=right]:w-130"
       >
@@ -304,7 +308,7 @@ export function InboxItemSheet({
 function sourceName(item: InboxItemOutput): string {
   const { detail } = item;
   if (detail.kind === "alert") return `Monitor: ${detail.alert.name}`;
-  return detail.wait_kind === "permission" ? "Permission wait" : "Question";
+  return item.title;
 }
 
 /** Whether the session has a page to open: one with no harness is an id scry holds no row for. */
@@ -415,8 +419,8 @@ function itemFacts(
     case "wait":
       return [
         {
-          label: "Waits for",
-          value: detail.wait_kind === "permission" ? "Permission" : "An answer",
+          label: detail.question != null ? "Question" : "Reason",
+          value: detail.question ?? item.title,
         },
         { label: "Harness", value: harnessName(detail.harness) },
         { label: "Tool", value: detail.tool ?? NO_VALUE, isData: true },

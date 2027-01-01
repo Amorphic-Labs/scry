@@ -10,7 +10,7 @@ import { accountDisplayNames } from "./group-label";
 import {
   coarseAge,
   hasAccountAlert,
-  isActionableAlert,
+  isActionableItem,
   itemDetail,
   itemStatus,
   rawItemDetail,
@@ -25,16 +25,18 @@ const SESSION_MUTE: InboxMuteOutput = {
   muted_until: null,
 };
 
-test("only a firing alert that is open, unacknowledged and unmuted is actionable", () => {
-  expect(isActionableAlert(alertItem(1, "critical"))).toBe(true);
-  expect(isActionableAlert(alertItem(2, "warning"))).toBe(true);
+test("only open waits and firing alerts that are unacknowledged and unmuted are actionable", () => {
+  expect(isActionableItem(alertItem(1, "critical"))).toBe(true);
+  expect(isActionableItem(alertItem(2, "warning"))).toBe(true);
+  expect(isActionableItem(waitItem())).toBe(true);
   const settled = [
-    waitItem(),
+    { ...waitItem(), mute: SESSION_MUTE },
+    { ...waitItem(), acknowledged_at: "2026-01-01T00:25:00Z" },
     { ...alertItem(1, "critical"), resolved_at: "2026-01-01T00:30:00Z" },
     { ...alertItem(2, "critical"), acknowledged_at: "2026-01-01T00:25:00Z" },
     { ...alertItem(3, "warning"), mute: SESSION_MUTE },
   ];
-  for (const item of settled) expect(isActionableAlert(item)).toBe(false);
+  for (const item of settled) expect(isActionableItem(item)).toBe(false);
 });
 
 test("a row names where its item stands, most settled state first", () => {

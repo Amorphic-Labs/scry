@@ -189,6 +189,37 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
   ];
 }
 
+it("the inbox and alerts share four live waits until the reader opens one", () => {
+  const world = worldOf("typical");
+  const edits = initialEdits(world);
+  const request = (path: string, method = "GET") =>
+    answer(world, edits, method, new URL(path, "http://dev.invalid"), null);
+  const waits = () => AlertList.parse(request("/api/v0/alerts").body).waits ?? [];
+  const items = () =>
+    Inbox.parse(request("/api/v0/attention/inbox").body).items.filter(
+      (item) => item.detail.kind === "wait",
+    );
+  expect(waits().map((wait) => wait.wait_kind)).toEqual([
+    "permission",
+    "user_input",
+    "hit_limit",
+    "went_on",
+  ]);
+  expect(items().map((item) => item.session?.id)).toEqual(waits().map((wait) => wait.session_id));
+  const first = waits()[0];
+  if (!first) throw new Error("missing approval");
+  expect(request(`/api/v0/sessions/${first.session_id}/looked`, "POST").status).toBe(204);
+  expect(waits()).toHaveLength(3);
+  expect(items()).toHaveLength(3);
+  const wentOn = waits().find((wait) => wait.wait_kind === "went_on");
+  if (!wentOn) throw new Error("missing closed question");
+  const states = () => SessionStateTable.parse(request("/api/v0/sessions/states").body).sessions;
+  expect(states()[wentOn.session_id]?.state.kind).toBe("went_on");
+  expect(request(`/api/v0/sessions/${wentOn.session_id}/looked`, "POST").status).toBe(204);
+  expect(states()[wentOn.session_id]?.state.kind).not.toBe("went_on");
+  expect(items()).toHaveLength(2);
+});
+
 describe.each(MOCK_DATASETS)("the %s data set", (dataset) => {
   const world = worldOf(dataset);
 

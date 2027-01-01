@@ -19,18 +19,18 @@ import { givenName } from "./session-name";
 import { MINUTE_MS } from "./time-range";
 
 /**
- * The firing severity of `item` when it is a firing alert that still asks for a person: open, and
+ * The row tint of an open wait or firing alert that still asks for a person,
  * neither acknowledged nor muted, as counted in Monitors and listed under the notification bell. Otherwise null.
  */
 export function actionableSeverity(item: InboxItemOutput): "warning" | "critical" | null {
   const { detail } = item;
-  if (detail.kind !== "alert" || detail.alert.state.kind !== "firing") return null;
   if (item.resolved_at !== null || item.acknowledged_at !== null || item.mute !== null) return null;
-  return detail.alert.state.severity;
+  if (detail.kind === "wait") return "warning";
+  return detail.alert.state.kind === "firing" ? detail.alert.state.severity : null;
 }
 
-/** Whether `item` is a firing alert that still asks for a person (`actionableSeverity`). */
-export function isActionableAlert(item: InboxItemOutput): boolean {
+/** Whether a wait or firing alert still asks for a person (`actionableSeverity`). */
+export function isActionableItem(item: InboxItemOutput): boolean {
   return actionableSeverity(item) !== null;
 }
 
@@ -95,7 +95,9 @@ export function itemDetail(
   const { detail } = item;
   switch (detail.kind) {
     case "wait": {
-      const what = detail.wait_kind === "permission" ? "Permission prompt" : "Question";
+      if (detail.wait_kind === "hit_limit") return "";
+      if (detail.wait_kind !== "permission") return detail.question ?? "";
+      const what = "Permission prompt";
       return detail.mcp_server === null ? what : `${what} · MCP ${detail.mcp_server}`;
     }
     case "alert": {
