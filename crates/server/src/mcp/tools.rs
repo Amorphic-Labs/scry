@@ -896,6 +896,8 @@ pub(super) mod tests {
         tokio::process::Command::new("npx")
             .arg("--yes")
             .args(arguments)
+            // A shifted clock would find the npm registry's certificate expired.
+            .env_remove("LD_PRELOAD")
             .output()
             .await
             .expect("runs npx, which comes with Node")

@@ -200,6 +200,7 @@ async fn a_backtest_fires_and_resolves_where_the_live_runner_does() {
     no_data["trigger_from_runs"] = json!(2);
     let crossing_id = create(&setup.app, crossing.clone()).await;
     let no_data_id = create(&setup.app, no_data.clone()).await;
+    setup.date_changes().await;
     setup.calls(CODEX, 3, minutes_and(0, 30)).await;
     setup.calls(CLAUDE, 3, minutes_and(0, 30)).await;
     setup.calls(CODEX, 4, minutes_and(2, 30)).await;
