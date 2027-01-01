@@ -7,6 +7,50 @@ use super::*;
 
 static POLICY: LazyLock<Policy> = LazyLock::new(Policy::local);
 
+impl SessionStates {
+    /// Wait until the live reader has published the evidence for this particular write.
+    pub(crate) async fn wait_for_file(&self, session: SessionId, modified: SystemTime) {
+        let observed = || {
+            let inner = self.inner.lock().expect("session state");
+            inner
+                .sessions
+                .get(&session)
+                .and_then(|session| session.file.as_ref())
+                .is_some_and(|file| file.modified == Time::from(modified))
+        };
+        while !observed() {
+            self.changed.notified().await;
+        }
+    }
+
+    pub(crate) fn turns(&self) -> BTreeMap<SessionId, Arc<TurnFold>> {
+        self.inner
+            .lock()
+            .expect("session state")
+            .sessions
+            .iter()
+            .filter_map(|(&key, session)| Some((key, Arc::clone(&session.file.as_ref()?.fold))))
+            .collect()
+    }
+
+    pub(crate) fn hooks(&self) -> BTreeMap<SessionId, HookFold> {
+        self.inner
+            .lock()
+            .expect("session state")
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.hooks != HookFold::default())
+            .map(|(&key, session)| (key, session.hooks.clone()))
+            .collect()
+    }
+
+    /// Publish once at the test's observation time without starting the periodic task.
+    pub(crate) fn snapshot(&self, now: Time) -> BTreeMap<SessionId, LiveSession> {
+        self.publish(&POLICY, now);
+        self.subscribe().borrow().sessions.clone()
+    }
+}
+
 fn native(name: &str) -> NativeId {
     name.parse().unwrap()
 }
