@@ -7,29 +7,24 @@ For maintainers: how to publish a release, finish one that failed halfway, take 
 1. Open a pull request that raises `version` in `Cargo.toml` and points the agent's prompt in `README.md` at the new tag, `/scry/v<version>/llms-install.md`. Merge it and wait until CI passes on `main`. If CI says that the version takes away something the last release promised, keep it or raise the minor version.
 2. Open **Actions > Release > Run workflow** on `main` and start it with nothing ticked. This dry run builds everything and publishes nothing. Its summary lists the files it would publish, and the `ready` job warns about anything that would stop a release.
 3. Start it again with **publish** ticked. The workflow builds each archive twice, on GitHub's runners and on Blacksmith's, and stops if they differ by a byte.
-4. Approve the run under **Review deployments**. You can do so at once: the signing starts 24 hours after the builds end, whenever you approved. Until the release is out, merge nothing that changes `.github/workflows/`, such as Dependabot's weekly pull request, because GitHub then refuses to let the workflow publish. To call the release off, cancel the run.
+4. Approve the run under **Review deployments**. The signing and the publishing start at once. Until the release is out, merge nothing that changes `.github/workflows/`, such as Dependabot's weekly pull request, because GitHub then refuses to let the workflow publish. To call the release off, cancel the run.
 5. Read the notes GitHub wrote for the published release, and edit them so that they open with what people will notice.
 
 Each Tuesday the workflow starts a dry run by itself, so a broken release build shows up before you need it.
 
-## Publish a fix that can't wait
-
-Only a wrong total, or leaked or lost records, may skip the day. Follow the steps above, and write why into **expedited** when you tick **publish**. Every check still runs, but the signing waits one hour. The notes give your reason, and the workflow opens an issue that asks for a review afterwards. Cancel a release that is still waiting first, because only one can run at a time.
-
 ## Finish a release that failed halfway
 
-Open the failed run and choose **Re-run failed jobs**. If signing had succeeded, only `publish` runs again, without another wait. It uploads the files that are missing and replaces none.
+Open the failed run and choose **Re-run failed jobs**. If signing had succeeded, only `publish` runs again, without another approval. It uploads the files that are missing and replaces none.
 
 If it says that a draft is in the way or holds other files, delete that draft and re-run the job. A draft has no tag, so the version stays free.
 
-If it says that `main`'s workflow files have changed, publish the signed files yourself, from a checkout of this repository. The script checks every signature first, as it does in the workflow, and needs no new wait:
+If it says that `main`'s workflow files have changed, publish the signed files yourself, from a checkout of this repository. The script checks every signature first, as it does in the workflow:
 
 ```bash
 run=12345678901 version=0.0.0   # the failed run's number, and the version without the v
-expedited=""                    # the reason, if the release was expedited
 gh auth refresh --scopes workflow
 gh run download "$run" --name release --dir "target/v$version"
-VERSION="$version" EXPEDITED="$expedited" GITHUB_SHA="$(gh run view "$run" --json headSha --jq .headSha)" \
+VERSION="$version" GITHUB_SHA="$(gh run view "$run" --json headSha --jq .headSha)" \
   deploy/release/publish.sh "target/v$version"
 ```
 
@@ -72,9 +67,8 @@ An advisory without a fix can be ignored for up to 90 days. Add it to `deny.toml
 
 In **Settings > Advanced Security**, turn on **Dependabot security updates**. Without them, a fix for a known vulnerability waits for the weekly pull request.
 
-A release refuses to start until two environments exist. In **Settings > Environments**, create `release` and `release-expedited`, each with:
+A release refuses to start until the environment `release` exists. Create it in **Settings > Environments** with:
 
 1. **Required reviewers**: you. Leave **Prevent self-review** off, because scry has one maintainer.
-2. **Wait timer**: 1440 minutes for `release`, 60 for `release-expedited`.
-3. **Allow administrators to bypass configured protection rules**: off.
-4. **Deployment branches and tags**: **Selected branches and tags**, with `main` as the only one.
+2. **Allow administrators to bypass configured protection rules**: off.
+3. **Deployment branches and tags**: **Selected branches and tags**, with `main` as the only one.

@@ -18,7 +18,7 @@ refuses() { # refuses <what> <text it says> <command>...
     echo "ok: $1"
 }
 
-# GitHub: one release, kept in $STATE as a draft or published, its files, and the issues. `broken`
+# GitHub: one release, kept in $STATE as a draft or published, and its files. `broken`
 # names a file whose upload fails, and `signed` the folder whose files carry a signature.
 cat >"$work/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -31,13 +31,11 @@ case "$1 $2" in
     "release list") release | jq -s . | json "$@" ;;
     "release view") jq -n --arg commit "$(cat "$STATE/commit")" --arg files "$(cd "$STATE/files" && sha256sum -- * 2>/dev/null)" \
         '{targetCommitish: $commit, assets: [$files | splits("\n") | select(. != "") | split("  ") | {digest: "sha256:\(.[0])", name: .[1]}]}' | json "$@" ;;
-    "release create") echo "{\"tagName\":\"$3\",\"isDraft\":true}" >"$STATE/release"; echo "$GITHUB_SHA" >"$STATE/commit"; echo "$*" >"$STATE/notes" ;;
+    "release create") echo "{\"tagName\":\"$3\",\"isDraft\":true}" >"$STATE/release"; echo "$GITHUB_SHA" >"$STATE/commit" ;;
     "release upload")
         if [ -e "$STATE/files/$(basename "$4")" ] || grep -qxF "$(basename "$4")" "$STATE/broken"; then echo "upload failed"; exit 1; fi
         cp "$4" "$STATE/files/" ;;
     "release edit") sed -i 's/true/false/' "$STATE/release" ;;
-    "issue list") jq -Rn '[inputs | {title: .}]' "$STATE/issues" | json "$@" ;;
-    "issue create") echo "$4" >>"$STATE/issues" ;;
     "api "*/deployment-branch-policies) cat "$STATE/branches.json" ;;
     "api "*/environments/*) cat "$STATE/${2##*/}.json" ;;
     "api "*/contents/.github\?ref=*) jq -n --arg sha "$(cat "$STATE/workflows-${2##*=}")" '[{name: "workflows", $sha}]' | json "$@" ;;
@@ -49,16 +47,14 @@ chmod +x "$work/bin/gh"
 branches() { jq -n '{branch_policies: [$ARGS.positional[] | {name: ., type: "branch"}]}' --args "$@" >"$STATE/branches.json"; }
 fresh() {
     rm -rf "$STATE"; mkdir -p "$STATE/files" "$STATE/signed"
-    touch "$STATE/broken" "$STATE/issues"; echo success >"$STATE/ci"
+    touch "$STATE/broken"; echo success >"$STATE/ci"
     echo same | tee "$STATE/workflows-main" >"$STATE/workflows-$GITHUB_SHA"
     branches main
-    for name in release:1440 release-expedited:60; do
-        echo "{\"protection_rules\":[{\"type\":\"wait_timer\",\"wait_timer\":${name#*:}},{\"type\":\"required_reviewers\"}],\"can_admins_bypass\":false}" >"$STATE/${name%:*}.json"
-    done
+    echo '{"protection_rules":[{"type":"required_reviewers"}],"can_admins_bypass":false}' >"$STATE/release.json"
 }
 # The tests go alike on a runner and here, in any locale.
 unset GITHUB_ACTIONS
-export LC_ALL=C GITHUB_SHA=0123456789abcdef GITHUB_REPOSITORY=someone/scry GITHUB_REF=refs/heads/main GITHUB_OUTPUT="$work/output" EXPEDITED="" PUBLISH=true
+export LC_ALL=C GITHUB_SHA=0123456789abcdef GITHUB_REPOSITORY=someone/scry GITHUB_REF=refs/heads/main GITHUB_OUTPUT="$work/output" PUBLISH=true
 
 # A checkout whose README names the version.
 mkdir -p "$work/checkout/deploy/release"
@@ -69,9 +65,7 @@ ready="$work/checkout/deploy/release/ready.sh"
 
 fresh
 passes "a commit that passed CI behind a guarded environment is ready" "$ready"
-grep -qx "environment=release" "$work/output"
-passes "an expedited release uses the environment with the short wait" env EXPEDITED="it counts twice" "$ready"
-[ "$(tail -2 "$work/output")" = $'environment=release-expedited\nwait=60' ]
+grep -qx "version=1.2.3" "$work/output"
 echo failure >"$STATE/ci"
 refuses "a commit that failed CI" "::error::CI hasn't passed" "$ready"
 passes "a dry run reports the same and goes on" env PUBLISH=false "$ready"
@@ -82,9 +76,6 @@ echo '{"tagName":"v1.2.3","isDraft":false}' >"$STATE/release"
 refuses "a version that is out already" "already has a release" "$ready"
 echo '{"tagName":"v1.2.3","isDraft":true}' >"$STATE/release"
 refuses "a version whose draft is still there" "delete the draft" "$ready"
-fresh
-sed -i 's/1440/60/' "$STATE/release.json"
-refuses "an environment with too short a wait" "has to wait 1440 minutes" "$ready"
 fresh
 sed -i 's/"can_admins_bypass":false/"can_admins_bypass":true/' "$STATE/release.json"
 refuses "an environment an administrator can skip" "let no administrator past" "$ready"
@@ -97,9 +88,9 @@ echo '{"branch_policies":[{"name":"main","type":"tag"}]}' >"$STATE/branches.json
 refuses "an environment that lets in a tag named main" "accept main alone" "$ready"
 fresh
 echo '{"protection_rules":[],"can_admins_bypass":true}' >"$STATE/release.json"
-refuses "an environment nobody guards" "has to wait 1440 minutes" "$ready"
+refuses "an environment nobody guards" "need a maintainer's approval" "$ready"
 rm "$STATE/release.json"
-refuses "an environment that doesn't exist" "has to wait 1440 minutes" "$ready"
+refuses "an environment that doesn't exist" "need a maintainer's approval" "$ready"
 
 # Two kinds of builds, and the hashes each build's job reports of its own.
 pack() { # pack <folder> <text of the binary> [component list]
@@ -145,16 +136,11 @@ grep -q '"isDraft":true' "$STATE/release"
 passes "the maintainer's own run uploads the rest and publishes" "$here/publish.sh" "$work/dist"
 grep -q '"isDraft":false' "$STATE/release" && diff -r "$work/dist" "$STATE/files"
 passes "one run more changes nothing" env GITHUB_ACTIONS=true "$here/publish.sh" "$work/dist"
-[ ! -s "$STATE/issues" ]
 sed -i 's/false/true/' "$STATE/release"; echo changed >"$STATE/files/SHA256SUMS"
 refuses "a draft that holds another file" "upload failed" "$here/publish.sh" "$work/dist"
 grep -q '"isDraft":true' "$STATE/release"
 echo fedcba >"$STATE/commit"
 refuses "a draft of another commit" "in the way" "$here/publish.sh" "$work/dist"
-fresh
-cp "$work/dist"/* "$STATE/signed/"
-for run in first second; do passes "the $run run of an expedited release" env EXPEDITED="it counts twice" "$here/publish.sh" "$work/dist"; done
-grep -q "Expedited:.*it counts twice" "$STATE/notes" && [ "$(cat "$STATE/issues")" = "Review the expedited release v1.2.3" ]
 
 # The justfile's dependency checks, in a folder of their own.
 recipe() { just --justfile "$repo/justfile" --working-directory "$work/tree" "$@"; }
