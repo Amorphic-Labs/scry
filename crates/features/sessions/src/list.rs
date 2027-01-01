@@ -138,6 +138,15 @@ impl SortDirection {
 /// The list's SQL and the summaries' Rust both evaluate it at the list's `as_of`, strictly.
 pub const RUNNING_WINDOW_MINUTES: u32 = 6;
 
+/// The list and activity reads bind the same clock for the whole request.
+pub(crate) fn running_sql() -> String {
+    format!(
+        "toBool(status = 'unknown' AND ifNull(last_activity_at > \
+            fromUnixTimestamp64Nano({{as_of:Int64}}, 'UTC') - INTERVAL {RUNNING_WINDOW_MINUTES} MINUTE, \
+            false))"
+    )
+}
+
 /// A root list's ordering. Defaults preserve chronological consumers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RootOrder {
@@ -579,11 +588,7 @@ pub fn root_page(page: RootPage) -> CompiledQuery<RootRow> {
     } else {
         roots
     };
-    let running = format!(
-        "toBool(status = 'unknown' AND ifNull(last_activity_at > \
-            fromUnixTimestamp64Nano({{as_of:Int64}}, 'UTC') - INTERVAL {RUNNING_WINDOW_MINUTES} MINUTE, \
-            false))"
-    );
+    let running = running_sql();
     let evaluated =
         format!("(SELECT *, {running} AS is_running, {fact} AS sort_value FROM {population})");
     let is_descending = order.direction == SortDirection::Desc;

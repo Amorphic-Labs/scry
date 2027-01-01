@@ -1,6 +1,7 @@
 //! The sessions feature: sessions, transcripts, timelines, trees and search. Its logic and SQL
 //! live here; the server serves its endpoints.
 
+mod activity;
 mod cursor;
 mod facts;
 mod first_prompt;
@@ -15,6 +16,10 @@ mod transcript;
 mod tree;
 mod turn_cost;
 
+pub use activity::{
+    ActivityFilter, ActivitySessionRow, ActivityStepKind, ActivityStepsRow, RetryRow,
+    STEP_BATCH_MAX, activity_retries, activity_sessions, activity_steps,
+};
 pub use cursor::{Cursor, RootCursor};
 pub use facts::{
     BillingRow, NormalizerVersionRow, SESSION_FACTS_READS, StoredArtifact, StoredSessionRow,
