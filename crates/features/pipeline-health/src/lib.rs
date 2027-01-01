@@ -2,6 +2,8 @@
 //! couldn't attach, and the collector queue. Its metric definitions, logic and SQL live here; the
 //! server's `features.rs` collects them and serves its endpoints.
 
+mod uncounted;
+
 use scry_pipeline::SetupFlag;
 use scry_query::{
     Dimension, EmptyBucket, HARNESS_SQL, MetricDef, MetricUnit, MetricValue, RANGE_END_SQL,
@@ -10,6 +12,7 @@ use scry_query::{
     unresolved_tail_hashes_sql,
 };
 use scry_schema::DataClass;
+pub use uncounted::{UncountedRecord, uncounted_records};
 
 /// The feature's metric definitions.
 pub fn metrics() -> impl Iterator<Item = MetricDef> {

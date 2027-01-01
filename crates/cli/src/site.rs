@@ -102,6 +102,11 @@ impl Site {
         self.run_dir().join("agent")
     }
 
+    /// The list of deleted sessions, which stays when the stores are deleted or restored.
+    pub(crate) fn deleted_sessions_path(&self) -> PathBuf {
+        self.run_dir().join("deleted-sessions.jsonl")
+    }
+
     /// The agent's spool, keyed by its hook port so `scry hook`, which reads no config, finds it.
     pub(crate) fn spool_dir(&self) -> PathBuf {
         scry_agent::spool_dir(&self.state_dir, self.config.agent.hook_port)

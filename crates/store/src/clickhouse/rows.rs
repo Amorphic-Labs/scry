@@ -33,7 +33,8 @@ use scry_schema::{
     SkillName, SpanId, Speed, StepHeader, StepStatus, StreamName, Temporality, TenantId,
     TokenBuckets, TokenCheck, ToolCallDecisionRow, ToolCallEndRow, ToolCallOtelRow, ToolCallRow,
     ToolCallShellRow, ToolCategory, ToolKind, ToolName, TraceId, TraceParentSource, TurnEndRow,
-    TurnId, TurnRow, TurnStarter, UnitDigest, WaitEndRow, WaitKind, WaitRow, Withheld,
+    TurnId, TurnRow, TurnStarter, UncountedReason, UncountedRecordRow, UnitDigest, WaitEndRow,
+    WaitKind, WaitRow, Withheld,
 };
 use serde::{Deserialize, Serialize};
 
@@ -791,6 +792,21 @@ header_struct! {
         value: Box<str>,
         value_length: u64,
         secrets: Box<[Box<str>]>,
+    }
+}
+
+header_struct! {
+    /// A `core_uncounted_record` row.
+    UncountedRecord {
+        #[serde(with = "id::option")]
+        session_id: Option<SessionId>,
+        record_kind: Option<RecordKind>,
+        #[serde(with = "id::option")]
+        llm_call_id: Option<LlmCallId>,
+        reason: UncountedReason,
+        file: Option<HostPath>,
+        line: Option<u64>,
+        source_offset: Option<u64>,
     }
 }
 
@@ -2250,6 +2266,35 @@ impl From<ContentExtraField> for ContentExtraFieldRow {
             value: row.value,
             value_length: row.value_length,
             secrets: row.secrets,
+        }
+    }
+}
+
+impl From<&UncountedRecordRow> for UncountedRecord {
+    fn from(row: &UncountedRecordRow) -> Self {
+        with_header!(UncountedRecord, &row.header, {
+            session_id: row.session_id,
+            record_kind: row.record_kind.clone(),
+            llm_call_id: row.llm_call_id,
+            reason: row.reason,
+            file: row.file.clone(),
+            line: row.line,
+            source_offset: row.source_offset,
+        })
+    }
+}
+
+impl From<UncountedRecord> for UncountedRecordRow {
+    fn from(mut row: UncountedRecord) -> Self {
+        Self {
+            header: row.take_header(),
+            session_id: row.session_id,
+            record_kind: row.record_kind,
+            llm_call_id: row.llm_call_id,
+            reason: row.reason,
+            file: row.file,
+            line: row.line,
+            source_offset: row.source_offset,
         }
     }
 }

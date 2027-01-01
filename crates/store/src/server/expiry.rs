@@ -74,7 +74,7 @@ impl ClickHouse {
                          none AS root, ts AS arrived, never AS active \
                        FROM core_session_block \
                        WHERE tenant_id = {tenant:UUID} AND session_id IS NOT NULL \
-                         AND index_version = {version:UInt32} \
+                         AND index_version = {version:UInt32} AND record_count > 0 \
                        UNION ALL \
                        SELECT session_id, '', root_session_id, never, \
                          greatest(start, ifNull(end, start), ifNull(last_activity_at, start)) \

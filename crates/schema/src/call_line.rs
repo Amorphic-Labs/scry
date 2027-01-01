@@ -52,4 +52,6 @@ pub const CALL_LINE_COLUMNS: &[Column] = &[
     Column::meta("duration_ms"),
     Column::meta("ttft_ms"),
     Column::meta("attempts"),
+    Column::meta("is_kept"),
+    Column::meta("source"),
 ];

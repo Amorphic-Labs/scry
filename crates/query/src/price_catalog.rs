@@ -5,12 +5,15 @@
 //! lacks or prices wrongly, each row citing its pricing page and the day it was read, and a
 //! vendored genai-prices snapshot, of which only the Anthropic and OpenAI providers are read.
 //! The supplement supplies Gemini rates and its models are tried
-//! first. A model id no rule matches stays unpriced.
+//! first. A model id is priced as the model a rule names, whatever provider spells it and whatever
+//! day follows it, and one no rule names stays unpriced.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use chrono::NaiveDate;
+use regex::Regex;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
@@ -34,6 +37,17 @@ pub fn price_catalog() -> &'static PriceCatalog {
             .expect("the vendored price sources parse, which a test checks")
     });
     &CATALOG
+}
+
+/// The most tokens one count of a call to `model` can hold.
+///
+/// It is ten times the context window the catalog gives the model, or ten million for a model
+/// without one. A count past it is damage, such as a number with another's digits behind it, and
+/// never usage.
+pub fn call_tokens_max(model: Option<&str>) -> u64 {
+    model
+        .and_then(|model| price_catalog().resolve(model)?.context_window_tokens)
+        .map_or(10_000_000, |window| window.saturating_mul(10))
 }
 
 /// The first day, for a price or model with no date of its own: it applies to all past usage.
@@ -154,6 +168,8 @@ impl PromptTier {
 #[derive(Debug, PartialEq, Eq)]
 pub struct PriceCatalog {
     models: Box<[CatalogModel]>,
+    /// The place in `models` of the first model each name is given to.
+    by_name: HashMap<Box<str>, usize>,
 }
 
 /// One model the catalog prices.
@@ -221,14 +237,48 @@ impl CatalogPrice {
     }
 }
 
-/// How a model id matches a catalog model, as genai-prices writes its rules.
+/// A model id as its provider spells it, around the model's own name, which is the one group that
+/// takes part in a match. Amazon Bedrock puts a region and `anthropic.` before the name and a
+/// version after it, in an ARN or not (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`), Google's
+/// Vertex AI puts the day after an `@` (`claude-sonnet-4-5@20250929`, `claude-opus-4-6@default`),
+/// and Claude Code marks the variant with a 1M-token context (`claude-opus-4-6[1m]`). Of what else
+/// can follow a name only a day is taken off, so a variant or a newer version keeps its own.
+/// The catalog prices a few fine-tuned families separately. Keep their fine-tuning marker and
+/// strip the snapshot and custom suffix only for those families.
+///
+/// ClickHouse and the `regex` crate both read it, each taking the first branch that matches.
+pub(crate) const MODEL_SPELLING: &str = concat!(
+    r"^(?:(?:arn:aws[a-z-]*:bedrock:[^/]*/)?(?:[a-z]+(?:-[a-z]+)*\.)?anthropic\.(claude-.+?)",
+    r"(?:-20[0-9]{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12][0-9]|3[01]))?(?:-v[0-9]+(?::[0-9]+)?)?",
+    r"|(claude-[^@]+?)(?:-v[0-9]+)?@(?:20[0-9]{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12][0-9]|3[01])|default|latest)",
+    r"|(ft:gpt-4o(?:-mini)?)-2024-[0-9]{2}-[0-9]{2}(?::[^:]+:[^:]*:[^:]+)?",
+    r"|(ft:gpt-3\.5-turbo-)[0-9]{4}(?::[^:]+:[^:]*:[^:]+)?",
+    r"|(gpt-4o-mini-2024-07-18\.ft-)[a-zA-Z0-9_-]+",
+    r"|(.+?)(?:-20[0-9]{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12][0-9]|3[01]))?",
+    r")(?:\[1m\])?$",
+);
+
+/// The name of the model `model_id` spells, without its provider's marks and its day
+/// (`MODEL_SPELLING`).
+fn model_name(model_id: &str) -> Cow<'_, str> {
+    static SPELLING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(MODEL_SPELLING).expect("a valid pattern, which a test reads"));
+    SPELLING.replace(model_id, "$1$2$3$4$5$6")
+}
+
+/// A name of a catalog model, as its source writes the rule that holds it.
+///
+/// genai-prices lets a `starts_with` or `contains` rule take any id around its pattern, which
+/// prices a model nobody has listed yet as an older one. So scry reads every kind the same way: the
+/// pattern is a name, and an id matches it when it is that name, as written or once its
+/// `MODEL_SPELLING` is taken off.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MatchRule {
-    /// The id is the pattern.
+    /// A rule written as `equals`.
     Equals(Box<str>),
-    /// The id starts with the pattern.
+    /// A rule written as `starts_with`.
     StartsWith(Box<str>),
-    /// The id holds the pattern.
+    /// A rule written as `contains`.
     Contains(Box<str>),
 }
 
@@ -325,8 +375,20 @@ impl PriceCatalog {
         for model in &mut models {
             model.add_region_prices()?;
         }
+        // A model's own price wins over a rule, as it does in the price dictionary.
+        let mut by_name: HashMap<_, _> = models
+            .iter()
+            .enumerate()
+            .map(|(place, model)| (model.id.clone(), place))
+            .collect();
+        for (place, model) in models.iter().enumerate() {
+            for rule in &model.rules {
+                by_name.entry(rule.name().into()).or_insert(place);
+            }
+        }
         Ok(Self {
             models: models.into(),
+            by_name,
         })
     }
 
@@ -335,13 +397,15 @@ impl PriceCatalog {
         &self.models
     }
 
-    /// The catalog model `model_id` is priced as: the first whose rules match, as
-    /// `llm_usage_lines` resolves it from the seeded rules.
-    #[cfg(any(test, feature = "test-util"))]
+    /// The catalog model `model_id` is priced as, as `llm_usage_lines` resolves it from the seeded
+    /// rules: the first a rule names by the whole id, which a dated model with prices of its own
+    /// is, else the first by the name the id spells.
     pub fn resolve(&self, model_id: &str) -> Option<&CatalogModel> {
-        self.models
-            .iter()
-            .find(|model| model.rules.iter().any(|rule| rule.matches(model_id)))
+        let place = self
+            .by_name
+            .get(model_id)
+            .or_else(|| self.by_name.get(&*model_name(model_id)))?;
+        self.models.get(*place)
     }
 }
 
@@ -351,7 +415,7 @@ impl CatalogModel {
         &self.id
     }
 
-    /// The rules a model id matches it by, in the order they are tried.
+    /// The rules that hold its names, in the order they are tried.
     pub fn rules(&self) -> &[MatchRule] {
         &self.rules
     }
@@ -409,13 +473,9 @@ impl CatalogModel {
 }
 
 impl MatchRule {
-    #[cfg(any(test, feature = "test-util"))]
-    fn matches(&self, model_id: &str) -> bool {
-        match self {
-            Self::Equals(pattern) => model_id == &**pattern,
-            Self::StartsWith(pattern) => model_id.starts_with(&**pattern),
-            Self::Contains(pattern) => model_id.contains(&**pattern),
-        }
+    /// The name it gives its model: its pattern without the separator some end with.
+    fn name(&self) -> &str {
+        self.pattern().trim_end_matches(['-', '@'])
     }
 
     /// Its kind as `model_rules` stores it: `equals`, `starts_with` or `contains`.
@@ -427,7 +487,7 @@ impl MatchRule {
         }
     }
 
-    /// The text a model id is compared with.
+    /// The rule's text, as its source writes it.
     pub fn pattern(&self) -> &str {
         match self {
             Self::Equals(pattern) | Self::StartsWith(pattern) | Self::Contains(pattern) => pattern,
@@ -942,12 +1002,9 @@ output = "1"
             .resolve("claude-opus-5-5")
             .expect("the supplement prices Opus 5.5");
         assert_eq!(&*model.id, "claude-opus-5-5");
-        // genai-prices' rule alone takes it for Opus 5, which this test exists to prevent.
+        // genai-prices' `starts_with` rule for Opus 5 holds it too, and doesn't name it.
         let genai_only = PriceCatalog::parse("", GENAI_PRICES).expect("parses");
-        assert_eq!(
-            genai_only.resolve("claude-opus-5-5").map(|m| &*m.id),
-            Some("claude-opus-5")
-        );
+        assert_eq!(genai_only.resolve("claude-opus-5-5").map(|m| &*m.id), None);
     }
 
     fn assert_launch_prices(
@@ -1245,6 +1302,142 @@ output = "1"
             .collect();
         // genai-prices raises it to $15 from 2026-09-01; the pricing page keeps $10.
         assert_eq!(output, [(epoch_day(), 10_000_000_000)]);
+    }
+
+    #[test]
+    fn the_catalog_knows_every_models_own_id() {
+        for model in price_catalog().models() {
+            assert_eq!(
+                price_catalog().resolve(model.id()),
+                Some(model),
+                "{}",
+                model.id()
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_listed_fine_tune_gets_its_fine_tuning_rate() {
+        for (id, expected) in [
+            ("ft:gpt-4o-2024-08-06:org:task:id", Some("ft:gpt-4o")),
+            ("ft:gpt-4o-mini-2024-07-18:org::id", Some("ft:gpt-4o-mini")),
+            (
+                "ft:gpt-3.5-turbo-0125:org:task:id",
+                Some("ft:gpt-3.5-turbo-"),
+            ),
+            (
+                "gpt-4o-mini-2024-07-18.ft-example",
+                Some("gpt-4o-mini-2024-07-18.ft-"),
+            ),
+            ("ft:gpt-4o-other-2024-08-06:org:task:id", None),
+            ("anthropic.gpt-4o", None),
+            ("gpt-4o@latest", None),
+        ] {
+            assert_eq!(
+                price_catalog().resolve(id).map(CatalogModel::id),
+                expected,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_day_after_a_known_name_keeps_its_price() {
+        for (model_id, model) in [
+            ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
+            ("claude-opus-5-6-20270104", "claude-opus-5-6"),
+            ("gpt-6.2-astra-2026-12-11", "gpt-6.2-astra"),
+            // Another name genai-prices gives the model, with a day after it.
+            ("claude-4.5-haiku-20251001", "claude-haiku-4-5"),
+        ] {
+            assert_eq!(
+                price_catalog().resolve(model_id).map(CatalogModel::id),
+                Some(model),
+                "{model_id}"
+            );
+        }
+        for unknown in [
+            "claude-opus-5-7",
+            "claude-opus-5-6-mini",
+            "claude-opus-5-6-20271301",
+            "claude-opus-5-6-20270104-mini",
+            "claude-sonnet-5-60",
+            "claude-opus-50",
+            "gpt-6.2-astra-mini",
+            "gpt-6.2-astra-2026-12-41",
+            "gpt-5-nano-2",
+            "my-moderation-model",
+            "@20250929",
+            "",
+        ] {
+            assert_eq!(price_catalog().resolve(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_dated_model_with_prices_of_its_own_keeps_them() {
+        let genai = r#"[{"id": "openai", "models": [
+            {"id": "m", "match": {"equals": "m"}, "prices": {"input_mtok": 2}},
+            {"id": "m-first", "match": {"equals": "m-2024-05-13"}, "prices": {"input_mtok": 5}}]}]"#;
+        let catalog = PriceCatalog::parse("", genai).expect("parses");
+        let resolved = |model_id| catalog.resolve(model_id).map(CatalogModel::id);
+        assert_eq!(resolved("m-2024-05-13"), Some("m-first"));
+        assert_eq!(resolved("m-2024-08-06"), Some("m"));
+    }
+
+    #[test]
+    fn a_providers_spelling_of_a_model_is_priced_as_the_model() {
+        for (model_id, model) in [
+            (
+                "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "claude-sonnet-4-5",
+            ),
+            (
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "claude-sonnet-4-5",
+            ),
+            (
+                "global.anthropic.claude-sonnet-4-5-20250929-v1:0[1m]",
+                "claude-sonnet-4-5",
+            ),
+            ("us-gov.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"),
+            (
+                "arn:aws:bedrock:us-east-2:000000000000:inference-profile/eu.anthropic.claude-opus-5-5",
+                "claude-opus-5-5",
+            ),
+            ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5"),
+            ("claude-opus-4-6@default", "claude-opus-4-6"),
+            ("claude-3-5-sonnet-v2@20241022", "claude-3-5-sonnet"),
+            ("claude-opus-4-6[1m]", "claude-opus-4-6"),
+            ("claude-sonnet-4-5-20250929[1m]", "claude-sonnet-4-5"),
+        ] {
+            assert_eq!(
+                price_catalog().resolve(model_id).map(CatalogModel::id),
+                Some(model),
+                "{model_id}"
+            );
+        }
+        for unknown in [
+            // A version only follows the name in Bedrock's and Vertex AI's spellings.
+            "claude-opus-5-6-v2",
+            "us.anthropic.claude-opus-7-v1:0",
+            "claude-opus-7@default",
+            "claude-opus-5-6[2m]",
+            "arn:aws:bedrock:us-east-2:000000000000:application-inference-profile/a1b2c3",
+        ] {
+            assert_eq!(price_catalog().resolve(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_call_takes_at_most_ten_times_its_models_window() {
+        assert_eq!(call_tokens_max(Some("claude-opus-5-5")), 10_000_000);
+        assert_eq!(
+            call_tokens_max(Some("us.anthropic.claude-sonnet-4-5-20250929-v1:0")),
+            2_000_000
+        );
+        assert_eq!(call_tokens_max(Some("not-a-model")), 10_000_000);
+        assert_eq!(call_tokens_max(None), 10_000_000);
     }
 
     #[test]

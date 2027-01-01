@@ -288,6 +288,7 @@ struct RunningTotals {
 /// and the copies start at once.
 fn codex(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
     let mut records: BTreeMap<String, CountedCall> = BTreeMap::new();
+    let mut recorded_totals: HashMap<String, HashSet<String>> = HashMap::new();
     let mut threads: BTreeMap<String, RunningTotals> = BTreeMap::new();
     for file in files {
         let mut thread = thread_of(&file.path);
@@ -327,6 +328,12 @@ fn codex(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
                         (text(payload, "thread_id"), text(payload, "response_id"))
                         && let Some(call) = call(session, id.clone(), &payload["usage"])
                     {
+                        // A resumed file can repeat this total before its first usage record.
+                        let total = &payload["thread_token_usage"]["total_tokens"];
+                        if let Some(total) = total.as_f64() {
+                            let totals = recorded_totals.entry(call.session.clone()).or_default();
+                            totals.insert(total.to_string());
+                        }
                         records.entry(id).or_insert(call);
                     }
                 }
@@ -363,25 +370,38 @@ fn codex(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
         }
     }
 
-    // A total seen before, in the thread or in one it was forked from, is no new call.
     let mut calls: Vec<CountedCall> = records.into_values().collect();
-    for thread in threads.values() {
-        let mut seen: HashSet<&str> = HashSet::new();
+    calls.extend(running_calls(&threads, &recorded_totals));
+    CountedFiles {
+        calls,
+        sessions: threads.into_keys().collect(),
+    }
+}
+
+/// The calls of `threads` that only running totals name, and no usage record with its total in
+/// `recorded`: a total seen before, in the thread or in one it was forked from, is no new call.
+fn running_calls(
+    threads: &BTreeMap<String, RunningTotals>,
+    recorded: &HashMap<String, HashSet<String>>,
+) -> Vec<CountedCall> {
+    let recorded = |id: &String| recorded.get(id).into_iter().flatten();
+    let mut calls = Vec::new();
+    for (id, thread) in threads {
+        let mut seen: HashSet<&str> = recorded(id).map(String::as_str).collect();
         let mut originals = HashSet::new();
         let mut original = thread.original.as_ref();
         while let Some(of) = original.filter(|of| originals.insert(*of))
             && let Some(thread) = threads.get(of)
         {
-            seen.extend(thread.totals.iter().map(|total| &**total));
+            // A process that ended at a reply's record never wrote the line of the total after it.
+            let totals = thread.totals.iter().chain(recorded(of));
+            seen.extend(totals.map(String::as_str));
             original = thread.original.as_ref();
         }
         let new = thread.calls.iter().filter(|call| seen.insert(&call.id));
         calls.extend(new.cloned());
     }
-    CountedFiles {
-        calls,
-        sessions: threads.into_keys().collect(),
-    }
+    calls
 }
 
 /// The thread a rollout's name ends with, `rollout-2026-08-20T09-00-00-<thread>.jsonl`.
@@ -683,6 +703,20 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_repeats_no_call_of_a_file_that_ends_at_its_record() {
+        // Half the seeds number the threads' lines, whose fork copies none.
+        for seed in 0..20 {
+            let troubles = [Trouble::Fork, Trouble::MissingFinalNewline];
+            let history = History::invent(Harness::Codex, &troubles, seed);
+            let calls: u64 = counted(Harness::Codex, &history)
+                .values()
+                .map(|totals| totals.calls)
+                .sum();
+            assert_eq!(calls, history.calls.len() as u64, "seed {seed}");
+        }
+    }
+
+    #[test]
     fn each_call_is_found_on_the_line_the_history_wrote_it() {
         for harness in Harness::ALL {
             let troubles = [Trouble::Resume, Trouble::Fork, Trouble::HalfAnEmoji];
@@ -828,6 +862,34 @@ mod tests {
         format!(
             "{session}\t{id}\t{input_uncached}\t{cache_read}\t{cache_write_5m}\t{cache_write_1h}\t{output}\t{reasoning}"
         )
+    }
+
+    #[test]
+    fn a_resumed_rollout_repeats_the_last_recorded_total_in_either_file_order() {
+        let mut history = History::invent(Harness::Codex, &[Trouble::Resume], 0);
+        let mut first = history.files.remove(0);
+        let offset = first
+            .bytes
+            .split_inclusive(|b| *b == b'\n')
+            .take_while(|line| !String::from_utf8_lossy(line).contains("2026-08-21"))
+            .map(<[u8]>::len)
+            .sum();
+        let resumed = HistoryFile {
+            path: Path::new("archived_sessions").join(first.path.file_name().unwrap()),
+            bytes: first.bytes.split_off(offset),
+        };
+        let mut files = [first, resumed];
+        for _ in 0..2 {
+            let counted = CountedFiles::of(Harness::Codex, files.clone());
+            assert_eq!(counted.calls.len(), history.calls.len());
+            assert!(
+                history
+                    .calls
+                    .iter()
+                    .all(|call| counted.calls.iter().any(|c| c.id == call.id))
+            );
+            files.reverse();
+        }
     }
 
     #[test]

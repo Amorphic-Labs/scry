@@ -405,12 +405,18 @@ pub(crate) mod tests {
             .body(Body::from("{}"))
             .expect("a request");
 
-        #[expect(clippy::disallowed_methods, reason = "times the answer")]
+        // One poll rules out an async wait. Time just that poll to catch blocking I/O too.
+        let mut answer = std::pin::pin!(router(receiver).oneshot(request));
+        #[expect(clippy::disallowed_methods, reason = "times the synchronous refusal")]
         let started = std::time::Instant::now();
-        let answer = router(receiver).oneshot(request).await.expect("an answer");
-
-        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let std::task::Poll::Ready(Ok(answer)) = answer
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        else {
+            panic!("the low disk must refuse synchronously");
+        };
         assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(file_count(spool.path()), 0);
         assert_eq!(
             counts.dropped(),

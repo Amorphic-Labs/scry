@@ -42,7 +42,7 @@ const BATCH_REST: Duration = Duration::from_mins(10);
 /// The most sessions one batch deletes. A batch rewrites each partition its sessions sit in once,
 /// so a larger one costs a backlog fewer rewrites, and a smaller one holds up a purge a person asks
 /// for meanwhile for less time.
-const BATCH_SESSIONS: usize = 50;
+pub(crate) const BATCH_SESSIONS: usize = 50;
 
 /// The copies a purge writes of each part holding a row it deletes: one as it applies the patches,
 /// one as it drops the deleted rows.
@@ -268,7 +268,7 @@ async fn written_since(
 /// An expiry pass, or the check of a purge it queued, failed, at the step the variant names; the
 /// next one tries again.
 #[derive(Debug, Error)]
-pub(crate) enum ExpiryError {
+pub enum ExpiryError {
     /// Reading the runs at work, or a purge, failed.
     #[error("cannot read the unfinished replays and purges")]
     ReadRuns(#[source] PostgresError),

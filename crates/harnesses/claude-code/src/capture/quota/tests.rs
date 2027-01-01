@@ -285,6 +285,7 @@ async fn wait_for_usage_requests(dir: &Path, count: usize) {
         if usage_request_count(dir) >= count {
             return;
         }
+        // test-wait: poll the fake command's request count for at most 200 attempts.
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!(

@@ -24,6 +24,8 @@ pub(crate) enum LoopKey {
     Reprice,
     /// The loop that deletes expired sessions.
     Expiry,
+    /// The loop that deletes sessions again that came back after their deletion.
+    Deletions,
 }
 
 impl fmt::Display for LoopKey {
@@ -34,6 +36,7 @@ impl fmt::Display for LoopKey {
             Self::Replay => f.write_str("replay"),
             Self::Reprice => f.write_str("re-price"),
             Self::Expiry => f.write_str("session expiry"),
+            Self::Deletions => f.write_str("deleted sessions"),
         }
     }
 }

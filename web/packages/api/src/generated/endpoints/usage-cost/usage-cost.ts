@@ -1572,7 +1572,7 @@ export const getUsageFiguresUrl = (params: UsageFiguresParams,) => {
 }
 
 /**
- * @summary Answers the Usage page's five headline figures over `[from, to)`, and over
+ * @summary Answers the Usage page's headline figures over `[from, to)`, and over
 `[compared_from, compared_to)` when given, in one read of their priced lines.
  */
 export const usageFigures = async (params: UsageFiguresParams, options?: Parameters<typeof apiFetch>[1]): Promise<usageFiguresResponseSuccess> => {
@@ -1645,7 +1645,7 @@ export function useUsageFigures<TData = Awaited<ReturnType<typeof usageFigures>>
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Answers the Usage page's five headline figures over `[from, to)`, and over
+ * @summary Answers the Usage page's headline figures over `[from, to)`, and over
 `[compared_from, compared_to)` when given, in one read of their priced lines.
  */
 

@@ -8,13 +8,14 @@ mod plan;
 mod quota;
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
-    FileContext, HarnessDef, HookSurface, JsonlTail, NativeIds, OtlpSurface, RawRecord, RawSignal,
-    RootSpec, Roots, Source, SurfaceSpec, VersionRanges, envelope,
+    FileContext, HarnessDef, HookSurface, JsonlTail, NativeIds, OtlpSurface, RawLog, RawRecord,
+    RawSignal, RootSpec, Roots, Source, SurfaceSpec, VersionRanges, envelope,
 };
 use scry_schema::{AttributeKey, ExtId, HarnessKind, HarnessVersion, NativeId, StreamName};
 use serde::{Deserialize, Deserializer};
@@ -115,8 +116,10 @@ static QUEUED_AT: LazyLock<AttributeKey> = LazyLock::new(|| {
 /// with no `forkedFrom` (measured on 2.1.346 and 2.1.358). The run queues its prompt before it
 /// writes them, so a conversation line dated before that is a copy, and so is every line up to the
 /// first one dated after it. An attachment can't open the copies: a session's own `SessionStart`
-/// hooks end before its prompt is queued. The first reply that names no requester also ends the
-/// copies once one of them named its own ([`NAMES_REQUESTER`]).
+/// hooks end before its prompt is queued. A reply of the run's own ends the copies too, since a clock
+/// set back after the prompt was queued dates the run's own lines before it: the first that names no
+/// requester once one of them named its own ([`NAMES_REQUESTER`]), or in a version that names them
+/// ([`LineContext::is_own_answer`]).
 pub(crate) static HEADLESS_FORK_COPY: LazyLock<AttributeKey> = LazyLock::new(|| {
     "claude-code.fork_copy"
         .parse()
@@ -127,6 +130,16 @@ pub(crate) static HEADLESS_FORK_COPY: LazyLock<AttributeKey> = LazyLock::new(|| 
 /// 2.1.332 every copied reply does and a session's own never do, so a later reply that names none
 /// is the fork's own even when a damaged file misstates when its prompt was queued.
 const NAMES_REQUESTER: &str = "names_requester";
+
+/// When the first answer a fork copied from another session was written, stamped from that answer on:
+/// a running total of the file that started before it goes on from the other session's.
+///
+/// Only a copy that names the session it was asked in tells, as every one does since 2.1.332.
+pub(crate) static COPIED_ANSWER_AT: LazyLock<AttributeKey> = LazyLock::new(|| {
+    "claude-code.copied_answer_at"
+        .parse()
+        .expect("a valid attribute key")
+});
 
 /// A text field that is ignored, rather than failing the line, when it doesn't parse as `T`
 /// (empty, or of another type): harness records are read leniently.
@@ -146,7 +159,13 @@ where
 /// line Claude Code writes in a session carries (a resumed session's later lines can name a
 /// newer one), the `promptId` of its prompt, and whether a headless fork copied it.
 #[derive(Deserialize)]
-struct LineContext {
+struct LineContext<'a> {
+    #[serde(default, deserialize_with = "lenient")]
+    uuid: Option<NativeId>,
+    #[serde(default, rename = "apiBlockIndex")]
+    block: Option<u32>,
+    #[serde(borrow)]
+    message: Option<&'a serde_json::value::RawValue>,
     #[serde(default, rename = "type", deserialize_with = "lenient")]
     kind: Option<String>,
     /// As written, which sorts by time: Claude Code writes every one with `toISOString`.
@@ -156,8 +175,96 @@ struct LineContext {
     version: Option<HarnessVersion>,
     #[serde(default, rename = "promptId", deserialize_with = "lenient")]
     prompt_id: Option<NativeId>,
+    #[serde(default, rename = "requestId", deserialize_with = "lenient")]
+    request_id: Option<NativeId>,
     #[serde(default, rename = "requestSessionId", deserialize_with = "lenient")]
     request_session_id: Option<NativeId>,
+    #[serde(default, rename = "sessionId", deserialize_with = "lenient")]
+    session_id: Option<NativeId>,
+}
+
+/// The key chosen for the first block of a reply. Later blocks can omit either id and
+/// still carry the final usage.
+pub(crate) static REPLY_KEY: LazyLock<AttributeKey> =
+    LazyLock::new(|| "claude-code.reply_key".parse().expect("a valid key"));
+static MESSAGE_ID: LazyLock<AttributeKey> =
+    LazyLock::new(|| "claude-code.message_id".parse().expect("a valid key"));
+
+/// A gateway may use the same request id for successive, distinct messages.
+static REUSED_REQUEST: LazyLock<AttributeKey> =
+    LazyLock::new(|| "claude-code.reused_request".parse().expect("a valid key"));
+
+#[derive(Deserialize)]
+struct Reply {
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<NativeId>,
+}
+
+impl LineContext<'_> {
+    fn mark_reply(&self, ctx: &mut FileContext) {
+        if self.kind.as_deref() != Some("assistant") {
+            return;
+        }
+        let message = self
+            .message
+            .and_then(|text| serde_json::from_str::<Reply>(text.get()).ok())
+            .and_then(|reply| reply.id);
+        let previous = ctx.get(&MESSAGE_ID);
+        let key = ctx.get(&REPLY_KEY);
+        let prior_request = ctx
+            .get(&REUSED_REQUEST)
+            .or(key.filter(|id| Some(*id) != previous));
+        let request = self.request_id.as_ref().map(NativeId::as_str);
+        let same = previous
+            .zip(message.as_ref())
+            .map(|(old, new)| old == new.as_str());
+        let continues = match same {
+            Some(true) => request
+                .zip(prior_request)
+                .is_none_or(|(new, old)| new == old),
+            Some(false) => false,
+            None => self.block.is_some_and(|index| index > 0),
+        };
+        if !continues || key.is_none() {
+            let reused = same == Some(false) && request.is_some() && request == prior_request;
+            ctx.remove(&REUSED_REQUEST);
+            if let Some(request) = request.filter(|_| reused) {
+                ctx.set(REUSED_REQUEST.clone(), request.to_owned());
+            }
+            ctx.remove(&REPLY_KEY);
+            ctx.remove(&MESSAGE_ID);
+            let first = self
+                .uuid
+                .as_ref()
+                .filter(|_| self.block.unwrap_or_default() == 0);
+            let key = self
+                .request_id
+                .as_ref()
+                .filter(|_| !reused)
+                .or(message.as_ref())
+                .or(first);
+            if let Some(key) = key {
+                ctx.set(REPLY_KEY.clone(), key.to_string());
+            }
+        }
+        if let Some(message) = message {
+            ctx.set(MESSAGE_ID.clone(), message.to_string());
+        }
+    }
+
+    /// Whether it is an answer this session asked for: from 2.1.346 on, the copy of another's names
+    /// that session as `requestSessionId`.
+    fn is_own_answer(&self) -> bool {
+        let names_askers = self.version.as_ref().is_some_and(|version| {
+            let parts: Vec<u32> = version
+                .as_str()
+                .split('.')
+                .map_while(|part| part.parse().ok())
+                .collect();
+            parts.as_slice() >= [2, 1, 346].as_slice()
+        });
+        names_askers && self.request_id.is_some() && self.request_session_id.is_none()
+    }
 }
 
 pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileContext) {
@@ -169,6 +276,15 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
         return;
     };
     mark_fork_copy(&line, ctx);
+    line.mark_reply(ctx);
+    let requester = line.request_session_id.as_ref();
+    let session = line.session_id.as_ref();
+    if copied_request(line.kind.as_deref(), session, requester, false).is_some()
+        && ctx.get(&COPIED_ANSWER_AT).is_none()
+        && let Some(timestamp) = &line.timestamp
+    {
+        ctx.set(COPIED_ANSWER_AT.clone(), timestamp.clone());
+    }
     if let Some(version) = line.version
         && ctx.harness_version() != Some(&version)
     {
@@ -182,7 +298,7 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
 }
 
 /// Keeps [`QUEUED_AT`] and [`HEADLESS_FORK_COPY`] for `line`.
-fn mark_fork_copy(line: &LineContext, ctx: &mut FileContext) {
+fn mark_fork_copy(line: &LineContext<'_>, ctx: &mut FileContext) {
     // A damaged time would sort anywhere.
     let Some(timestamp) = &line.timestamp else {
         return;
@@ -199,7 +315,7 @@ fn mark_fork_copy(line: &LineContext, ctx: &mut FileContext) {
             let is_reply = kind == "assistant";
             let names_requester = is_reply && line.request_session_id.is_some();
             let did_name = ctx.get(&HEADLESS_FORK_COPY) == Some(NAMES_REQUESTER);
-            let is_own_reply = is_reply && did_name && !names_requester;
+            let is_own_reply = is_reply && did_name && !names_requester || line.is_own_answer();
             if timestamp.as_str() < queued_at && !is_own_reply {
                 let value = if did_name || names_requester {
                     NAMES_REQUESTER
@@ -219,7 +335,7 @@ fn mark_fork_copy(line: &LineContext, ctx: &mut FileContext) {
 pub(crate) fn ids(raw: &RawRecord) -> NativeIds {
     let stream = raw.stream.as_str();
     match &raw.signal {
-        RawSignal::Log(log) if stream == TRANSCRIPT => transcript_ids(&log.body, &raw.resource),
+        RawSignal::Log(log) if stream == TRANSCRIPT => transcript_ids(log, &raw.resource),
         RawSignal::Log(log) if stream == HOOK => hook_ids(&log.body),
         RawSignal::Log(log) if stream == OTEL => otel_ids(&log.attributes, "agent_id"),
         RawSignal::Span(span) if stream == OTEL => {
@@ -267,14 +383,21 @@ pub(crate) fn workflow_run_id(raw: &RawRecord) -> Option<NativeId> {
 }
 
 /// A transcript line's ids. A subagent's line names its own session as `agentId` and its
-/// parent's as `sessionId`; a line's message is its `uuid`.
-fn transcript_ids(body: &str, resource: &std::collections::BTreeMap<String, String>) -> NativeIds {
-    let line = serde_json::from_str::<Map<String, Value>>(body).unwrap_or_default();
+/// parent's as `sessionId`, and a line that names neither, such as one cut short, is in the sessions
+/// its file names; a line's message is its `uuid`.
+fn transcript_ids(
+    log: &RawLog,
+    resource: &std::collections::BTreeMap<String, String>,
+) -> NativeIds {
+    let line = serde_json::from_str::<Map<String, Value>>(&log.body).unwrap_or_default();
     let agent = id_in(&line, "agentId");
     let is_sidechain = line.get("isSidechain").and_then(Value::as_bool);
     let session = id_in(&line, "sessionId");
     let (session, parent_session) = if let Some(agent) = line_agent(agent.as_ref(), is_sidechain) {
         (Some(agent.clone()), session)
+    } else if session.is_none() {
+        let file = log.attributes.get(envelope::FILE);
+        file.map_or((None, None), |path| sessions_of(Path::new(path)))
     } else {
         // A session replay reads only records indexed under that session.
         let requester = id_in(&line, "requestSessionId");
@@ -310,6 +433,24 @@ pub(crate) fn copied_request<'a>(
     }
     let session = session?;
     requester.filter(|id| *id != session)
+}
+
+/// The session whose transcript `path` is, and a subagent's parent: `<session>.jsonl`, or
+/// `agent-<id>.jsonl` somewhere below `<session>/subagents`.
+pub(crate) fn sessions_of(path: &Path) -> (Option<NativeId>, Option<NativeId>) {
+    let id = |name: Option<&OsStr>| name?.to_str()?.parse().ok();
+    let file = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    let plain = file.strip_suffix(".zst").unwrap_or(file);
+    let name = plain.strip_suffix(".jsonl").unwrap_or(plain);
+    let Some(agent) = name.strip_prefix("agent-") else {
+        return (name.parse().ok(), None);
+    };
+    let parent = path
+        .ancestors()
+        .find(|folder| folder.ends_with("subagents"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name);
+    (agent.parse().ok(), id(parent))
 }
 
 /// The prompt whose turn a transcript line is in: its own `promptId`, else the file's latest,
@@ -630,6 +771,26 @@ mod tests {
     }
 
     #[test]
+    fn a_runs_own_answer_is_no_copy_when_the_clock_was_set_back_after_its_prompt() {
+        let mut ctx = FileContext::default();
+        let mut is_copy = |line: &str| {
+            file_context(transcript_surface(), line.as_bytes(), &mut ctx);
+            ctx.get(&HEADLESS_FORK_COPY).is_some()
+        };
+        is_copy(r#"{"type":"queue-operation","timestamp":"2026-12-24T05:27:40.225Z"}"#);
+        let answer = |second: u32, asker: &str| {
+            format!(
+                r#"{{"type":"assistant","version":"2.1.358","requestId":"req_1","timestamp":"2026-12-24T05:27:{second:02}.225Z"{asker}}}"#
+            )
+        };
+        assert!(is_copy(&answer(10, r#","requestSessionId":"s-0""#)));
+        assert!(!is_copy(&answer(11, "")), "the run's own");
+        assert!(!is_copy(
+            r#"{"type":"user","version":"2.1.358","timestamp":"2026-12-24T05:27:12.225Z"}"#
+        ));
+    }
+
+    #[test]
     fn a_headless_runs_own_lines_are_marked_as_no_copies() {
         let copies = marked_copies(&[
             ("queue-operation", "q-1", 40),
@@ -710,6 +871,41 @@ mod tests {
                 (named.session, named.parent_session),
                 (Some(native(session)), parent.map(native)),
                 "{agent:?} {is_sidechain:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_that_names_no_session_is_in_its_files() {
+        let cut = r#"{"type":"assistant","sessionId":"s-1","message":{"role":"assi"#;
+        let blob = r#"{"type":"api-request-blob"}"#;
+        let named = r#"{"type":"user","sessionId":"s-2"}"#;
+        for (body, path, (session, parent)) in [
+            (cut, "/h/projects/p/s-1.jsonl", ("s-1", None)),
+            (cut, "/h/projects/p/s-1.jsonl.zst", ("s-1", None)),
+            (
+                cut,
+                "/h/projects/p/s-1/subagents/agent-a1.jsonl.zst",
+                ("a1", Some("s-1")),
+            ),
+            (blob, "/h/projects/p/s-1.jsonl", ("s-1", None)),
+            (named, "/h/projects/p/s-1.jsonl", ("s-2", None)),
+            (
+                cut,
+                "/h/projects/p/s-1/subagents/agent-a1.jsonl",
+                ("a1", Some("s-1")),
+            ),
+            (
+                cut,
+                "/h/projects/p/s-1/subagents/workflows/w-1/agent-a1.jsonl",
+                ("a1", Some("s-1")),
+            ),
+        ] {
+            let named = ids(&log(TRANSCRIPT, body, &[(envelope::FILE, path)]));
+            assert_eq!(
+                (named.session, named.parent_session),
+                (Some(native(session)), parent.map(native)),
+                "{path}: {body}"
             );
         }
     }

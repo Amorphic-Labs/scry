@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      issues: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +35,8 @@ jobs:
       # `just crate-audits` compares its list with main's.
       - run: git fetch --depth 1 origin +main:refs/remotes/origin/main
       - run: just hooks
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: just test-release
       - run: just rust-check
         env:
@@ -91,8 +94,19 @@ jobs:
 
   # Every route in Chromium on the synthetic data sets, a job of its own so the page checks report
   # apart from web-check's.
-  browser:
+  browser-tests:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Each runner sets only its own output, and only after Playwright succeeds.
+    outputs:
+      shard1: ${{ steps.passed.outputs.shard1 }}
+      shard2: ${{ steps.passed.outputs.shard2 }}
+      shard3: ${{ steps.passed.outputs.shard3 }}
+      shard4: ${{ steps.passed.outputs.shard4 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Split by test count. The dark project also carries the interaction tests.
+        shard: [1/4, 2/4, 3/4, 4/4]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     permissions:
@@ -105,4 +119,47 @@ jobs:
         with:
           tools: just
           web: true
-      - run: just web-browser
+          cache: false
+      - run: just web-browser "$SHARD"
+        env:
+          SHARD: ${{ matrix.shard }}
+      # A failed check's trace shows what its page did, on sample data alone.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: browser-traces-${{ strategy.job-index }}
+          path: web/apps/app/test-results
+          if-no-files-found: ignore
+      - id: passed
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: printf 'shard%s=passed\n' "${SHARD%/*}" >> "$GITHUB_OUTPUT"
+
+  # Keep the required check's name stable while the shards run in parallel.
+  browser:
+    needs: browser-tests
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 1
+    steps:
+      - run: test "$RESULT" = success && test "$SHARDS" = "passed passed passed passed"
+        env:
+          RESULT: ${{ needs.browser-tests.result }}
+          SHARDS: ${{ needs.browser-tests.outputs.shard1 }} ${{ needs.browser-tests.outputs.shard2 }} ${{ needs.browser-tests.outputs.shard3 }} ${{ needs.browser-tests.outputs.shard4 }}
+
+  reruns:
+    needs: [rust, stores, web, browser-tests, browser]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt > 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/test_issues.py rerun

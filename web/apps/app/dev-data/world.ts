@@ -623,6 +623,7 @@ function sessionBuilder(context: BuildContext) {
             account: profile.isBillingKnown ? (account?.account ?? null) : null,
             email: account?.email ?? null,
             started_by: startedBy,
+            source: "recorded",
             person_id: personId,
             session_id: id,
             subagent_type: subagentType,

@@ -2,7 +2,7 @@
 //! without ids, and forks that copy their parent's lines. Every line has the shape its version's
 //! `protocol/src/protocol.rs` and `protocol/src/models.rs` serialize.
 
-use scry_schema::TurnId;
+use scry_schema::{ModelId, TurnId, USAGE_SOURCE_ATTRIBUTE, UncountedReason};
 use serde_json::json;
 
 use super::super::rollout::{REPEATED_USAGE, UNNAMED_TURN};
@@ -632,9 +632,52 @@ fn a_rollout_a_newer_version_goes_on_with_takes_its_later_calls_from_their_recor
     }
 }
 
+/// Each call's counts, where they come from, its model and its turn, in order.
+fn sourced(rows: &[CoreRow]) -> Vec<(Counts, Option<&str>, Option<&str>, bool)> {
+    calls(rows)
+        .into_iter()
+        .map(|call| {
+            let attributes = &call.header.attributes;
+            (
+                Counts::of(call),
+                attributes.get(USAGE_SOURCE_ATTRIBUTE).map(String::as_str),
+                call.requested_model.as_ref().map(ModelId::as_str),
+                call.step.turn_id.is_some(),
+            )
+        })
+        .collect()
+}
+
+const MODEL_NAME: &str = "gpt-test-codex";
+
+/// The model's first output in a rollout.
+fn output() -> String {
+    line_at(
+        2,
+        "response_item",
+        &json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "Done."}]}),
+    )
+}
+
+/// A rollout of `version` without `token_usage_record`s: its first line, one turn with an output, and
+/// `lines`.
+fn without_records(version: &str, lines: Vec<String>) -> Vec<RawRecord> {
+    let mut all = vec![
+        meta(0, version, THREAD, None),
+        turn_started(1, TURN),
+        turn_context(1, MODEL_NAME, "high"),
+        output(),
+    ];
+    all.extend(lines);
+    let records = records(THREAD, &all);
+    assert_nothing_is_lost(&records);
+    records
+}
+
 #[test]
-fn a_newer_rollouts_counts_write_no_call() {
-    // Every count is a copy of the record before it, so one with none is no call of the thread's.
+fn a_newer_rollouts_counts_write_no_call_before_the_first_output() {
+    // A total before the first output can belong to an earlier file.
     let lines = [
         meta(0, "0.153.0", THREAD, None),
         token_count(5, FIRST, FIRST),
@@ -643,6 +686,503 @@ fn a_newer_rollouts_counts_write_no_call() {
     // A build that names no release may write either.
     let lines = [meta(0, "0.0.0", THREAD, None), token_count(5, FIRST, FIRST)];
     assert_eq!(counted(&normalize(&records(THREAD, &lines))), []);
+}
+
+#[test]
+fn a_newer_rollout_without_usage_records_counts_each_response_from_its_totals() {
+    let total = FIRST.plus(SECOND);
+    // A build that names no release writes the records too, as a newer one does.
+    for version in ["0.153.0", "0.170.0", "0.0.0"] {
+        let lines = vec![
+            token_count(5, FIRST, FIRST),
+            // A new rate limit repeats the count.
+            token_count(6, FIRST, FIRST),
+            token_count(9, total, SECOND),
+        ];
+        let rows = normalize(&without_records(version, lines));
+        assert_eq!(
+            sourced(&rows),
+            [
+                (FIRST, None, Some(MODEL_NAME), true),
+                (SECOND, None, Some(MODEL_NAME), true),
+            ],
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn a_thread_that_goes_on_in_a_second_file_counts_from_the_total_it_repeats() {
+    let lines = [
+        meta(0, "0.170.0", THREAD, None),
+        turn_started(1, TURN),
+        turn_context(1, MODEL_NAME, "high"),
+        line_at(
+            1,
+            "response_item",
+            &json!({"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "Go on."}]}),
+        ),
+        // The first file counts this response.
+        token_count(1, FIRST, FIRST),
+        output(),
+        token_count(5, FIRST.plus(SECOND), SECOND),
+    ];
+    let records = records(THREAD, &lines);
+    assert_nothing_is_lost(&records);
+    assert_eq!(
+        sourced(&normalize(&records)),
+        [(SECOND, None, Some(MODEL_NAME), true)]
+    );
+}
+
+#[test]
+fn a_newer_rollout_with_usage_records_takes_no_call_from_its_totals() {
+    let record = |seconds: u32, response: &str, counts: Counts| {
+        line_at(
+            seconds,
+            "token_usage_record",
+            &json!({"thread_id": THREAD, "turn_id": TURN, "response_id": response,
+                "usage": counts.usage()}),
+        )
+    };
+    let lines = vec![
+        record(5, "resp-1", FIRST),
+        token_count(5, FIRST, FIRST),
+        // A response the total leaves out, as a compaction's, and a total that runs on.
+        record(8, "resp-2", SECOND),
+        token_count(9, FIRST.plus(THIRD), THIRD),
+    ];
+    let rows = normalize(&without_records("0.170.0", lines));
+    let counts: Vec<Counts> = calls(&rows).into_iter().map(Counts::of).collect();
+    assert_eq!(counts, [FIRST, SECOND]);
+}
+
+#[test]
+fn what_a_total_gains_between_two_readings_is_worked_out_when_both_name_one_model_and_day() {
+    // The second total holds a response no line records.
+    let total = FIRST.plus(SECOND).plus(THIRD);
+    let lines = vec![token_count(5, FIRST, FIRST), token_count(9, total, THIRD)];
+    let rows = normalize(&without_records("0.170.0", lines));
+    assert_eq!(
+        sourced(&rows),
+        [
+            (FIRST, None, Some(MODEL_NAME), true),
+            (THIRD, None, Some(MODEL_NAME), true),
+            (SECOND, Some("worked_out"), Some(MODEL_NAME), true),
+        ]
+    );
+
+    // A new thread starts at zero, so what its first total holds is worked out too.
+    let lines = vec![token_count(9, FIRST.plus(SECOND), SECOND)];
+    let rows = normalize(&without_records("0.170.0", lines));
+    assert_eq!(
+        sourced(&rows),
+        [
+            (SECOND, None, Some(MODEL_NAME), true),
+            (FIRST, Some("worked_out"), Some(MODEL_NAME), true),
+        ]
+    );
+}
+
+#[test]
+fn what_no_two_readings_place_has_no_model_and_no_turn() {
+    let unexplained = |counts| (counts, Some("unexplained"), None, false);
+    let recorded = |counts, model| (counts, None, Some(model), true);
+    let total = FIRST.plus(SECOND).plus(THIRD);
+    let next_day = token_count(9, total, THIRD).replace("2000-01-01T", "2000-01-02T");
+    for (case, lines, model) in [
+        (
+            "another model between the two",
+            vec![
+                turn_context(8, "gpt-test-mini", "low"),
+                token_count(9, total, THIRD),
+            ],
+            "gpt-test-mini",
+        ),
+        ("another day", vec![next_day], MODEL_NAME),
+        (
+            "the first model again after a different one",
+            vec![
+                turn_context(6, "gpt-test-mini", "low"),
+                turn_context(8, MODEL_NAME, "high"),
+                token_count(9, total, THIRD),
+            ],
+            MODEL_NAME,
+        ),
+    ] {
+        let lines = [vec![token_count(5, FIRST, FIRST)], lines].concat();
+        let rows = normalize(&without_records("0.170.0", lines));
+        assert_eq!(
+            sourced(&rows),
+            [
+                recorded(FIRST, MODEL_NAME),
+                recorded(THIRD, model),
+                unexplained(SECOND),
+            ],
+            "{case}"
+        );
+    }
+
+    // A total that falls started again from zero, and holds more than its last response.
+    let lines = vec![
+        token_count(5, FIRST.plus(FIRST), FIRST),
+        token_count(9, SECOND.plus(THIRD), THIRD),
+    ];
+    let rows = normalize(&without_records("0.170.0", lines));
+    assert_eq!(
+        sourced(&rows)[2..],
+        [recorded(THIRD, MODEL_NAME), unexplained(SECOND)]
+    );
+}
+
+#[test]
+fn a_fork_without_usage_records_counts_on_from_its_parents_total() {
+    // Its parent had used 100 tokens, which the parent's rollout counts.
+    let parent = Counts::new(90, 0, 10, 0);
+    let first_line = meta(0, "0.170.0", THREAD, Some(PARENT));
+    let copies = vec![
+        first_line.clone(),
+        meta(0, "0.170.0", PARENT, None),
+        token_count(0, parent, parent),
+    ];
+    // A thread that numbers its lines is forked by naming where, without a copy.
+    let mut numbered: Value = serde_json::from_str(&first_line).expect("JSON");
+    numbered["payload"]["history_base"] = json!({"thread_id": PARENT, "end_ordinal_exclusive": 20});
+    for mut lines in [copies, vec![numbered.to_string()]] {
+        let copied_count = lines.len() - 1;
+        lines.extend([
+            event(
+                1,
+                &json!({"type": "thread_settings_applied", "thread_id": THREAD,
+                    "thread_settings": {"model": MODEL_NAME}}),
+            ),
+            turn_started(1, TURN),
+            turn_context(1, MODEL_NAME, "high"),
+        ]);
+        lines.extend([
+            // The fork writes its parent's total again before its own first response.
+            token_count(2, parent, parent),
+            token_count(5, parent.plus(FIRST), FIRST),
+            token_count(9, parent.plus(FIRST).plus(SECOND), SECOND),
+        ]);
+        let records = records(THREAD, &lines);
+        assert_nothing_is_lost(&records);
+        let counts: Vec<Counts> = calls(&normalize(&records))
+            .into_iter()
+            .map(Counts::of)
+            .collect();
+        assert_eq!(counts, [FIRST, SECOND], "copied lines: {copied_count}");
+    }
+}
+
+#[test]
+fn a_count_no_model_can_have_leaves_only_its_response_uncounted() {
+    let record = |response: &str, input: &Value| {
+        let mut usage = FIRST.usage();
+        usage["input_tokens"] = input.clone();
+        line_at(
+            5,
+            "token_usage_record",
+            &json!({"thread_id": THREAD, "turn_id": TURN, "response_id": response,
+                "usage": usage}),
+        )
+    };
+    for damaged in [json!(-9_000), json!(9_000.5), json!(90_000_000_000_u64)] {
+        let lines = vec![
+            record("resp-1", &json!(9_000.0)),
+            record("resp-2", &damaged),
+        ];
+        let rows = normalize(&without_records("0.170.0", lines));
+        let counts: Vec<Counts> = calls(&rows).into_iter().map(Counts::of).collect();
+        assert_eq!(counts, [FIRST], "{damaged}");
+        assert_eq!(
+            uncounted(&rows),
+            [UncountedReason::ImplausibleTokens],
+            "{damaged}"
+        );
+    }
+}
+
+/// Each record of `rows` that isn't counted, by its reason.
+fn uncounted(rows: &[CoreRow]) -> Vec<UncountedReason> {
+    rows.iter()
+        .filter_map(|row| match row {
+            CoreRow::UncountedRecord(row) => Some(row.reason),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn restoring_a_total_on_rollback_does_not_charge_the_retained_turns_again() {
+    let retained = FIRST.plus(SECOND);
+    let full = retained.plus(THIRD);
+    for restore in [true, false] {
+        let mut lines = vec![
+            token_count(3, FIRST, FIRST),
+            token_count(4, retained, SECOND),
+            token_count(5, full, THIRD),
+            event(6, &json!({"type":"thread_rolled_back", "num_turns":1})),
+        ];
+        let prior = if restore {
+            lines.push(token_count(7, retained, SECOND));
+            retained
+        } else {
+            full
+        };
+        lines.push(item(
+            8,
+            &json!({"type":"message","role":"assistant","content":[]}),
+        ));
+        lines.push(token_count(9, prior.plus(FOURTH), FOURTH));
+        let mapped = normalize(&without_records("0.170.0", lines));
+        let counts: Vec<_> = calls(&mapped).into_iter().map(Counts::of).collect();
+        assert_eq!(counts, [FIRST, SECOND, THIRD, FOURTH]);
+    }
+}
+
+#[test]
+fn a_total_missing_a_required_bucket_does_not_advance_the_next_reading() {
+    let mut cut = FIRST.plus(SECOND).usage();
+    cut.as_object_mut().expect("counts").remove("output_tokens");
+    let lines = [
+        meta(0, "0.170.0", THREAD, None),
+        turn_started(1, TURN),
+        turn_context(1, MODEL_NAME, "high"),
+        output(),
+        token_count(5, FIRST, FIRST),
+        usage_line(9, &cut, &SECOND.usage()),
+        token_count(12, FIRST.plus(SECOND).plus(THIRD), THIRD),
+    ];
+    let mapped = normalize(&records(THREAD, &lines));
+    assert_eq!(
+        sourced(&mapped),
+        [
+            (FIRST, None, Some(MODEL_NAME), true),
+            (THIRD, None, Some(MODEL_NAME), true),
+            (SECOND, Some("worked_out"), Some(MODEL_NAME), true),
+        ]
+    );
+}
+
+#[test]
+fn an_inconsistent_total_cannot_charge_the_session_again_after_a_drop() {
+    let mut bad = FIRST.plus(SECOND).usage();
+    bad["input_tokens"] = json!(500_000);
+    let lines = vec![
+        token_count(5, FIRST, FIRST),
+        usage_line(9, &bad, &SECOND.usage()),
+        token_count(12, FIRST.plus(SECOND).plus(THIRD), THIRD),
+    ];
+    let mapped = normalize(&without_records("0.170.0", lines));
+    let counts: Vec<_> = calls(&mapped).into_iter().map(Counts::of).collect();
+    assert_eq!(Counts::sum(&counts), FIRST.plus(SECOND).plus(THIRD));
+    assert_eq!(uncounted(&mapped), [UncountedReason::ImplausibleTokens]);
+}
+
+#[test]
+fn tool_results_before_a_resumed_threads_first_total_are_not_new_output() {
+    let lines = [
+        meta(0, "0.170.0", THREAD, None),
+        turn_started(1, TURN),
+        turn_context(1, MODEL_NAME, "high"),
+        item(
+            2,
+            &json!({"type": "function_call_output", "call_id": "call-1", "output": "ok"}),
+        ),
+        token_count(3, FIRST, FIRST),
+        output(),
+        token_count(5, FIRST.plus(SECOND), SECOND),
+    ];
+    assert_eq!(
+        sourced(&normalize(&records(THREAD, &lines))),
+        [(SECOND, None, Some(MODEL_NAME), true)]
+    );
+}
+
+#[test]
+fn a_record_after_its_total_counts_the_response_once() {
+    let record = line_at(
+        6,
+        "token_usage_record",
+        &json!({
+            "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-1",
+            "usage": FIRST.usage(), "thread_token_usage": FIRST.usage()
+        }),
+    );
+    let lines = vec![token_count(5, FIRST, FIRST), record.clone(), record];
+    let mut records = without_records("0.170.0", lines);
+    let partial = without_records("0.170.0", vec![token_count(5, FIRST, FIRST)]);
+    for _ in 0..2 {
+        let mapped = normalize(&records);
+        assert_eq!(sourced(&mapped), [(FIRST, None, Some(MODEL_NAME), true)]);
+        assert_eq!(calls(&mapped)[0].request_id.as_str(), "resp-1");
+        let reread = normalize(&[partial.clone(), records.clone()].concat());
+        assert_eq!(sourced(&reread), sourced(&mapped));
+        records.reverse();
+    }
+}
+
+#[test]
+fn a_record_names_the_last_of_the_responses_its_total_holds() {
+    let both = FIRST.plus(SECOND);
+    let record = line_at(
+        6,
+        "token_usage_record",
+        &json!({
+            "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-2",
+            "usage": SECOND.usage(), "thread_token_usage": both.usage()
+        }),
+    );
+    let mapped = normalize(&without_records(
+        "0.170.0",
+        vec![token_count(5, both, SECOND), record],
+    ));
+    assert_eq!(
+        sourced(&mapped),
+        [
+            (SECOND, None, Some(MODEL_NAME), true),
+            (FIRST, Some("worked_out"), Some(MODEL_NAME), true),
+        ]
+    );
+    assert_eq!(calls(&mapped)[0].request_id.as_str(), "resp-2");
+}
+
+#[test]
+fn a_damaged_last_response_cannot_take_the_next_records_usage() {
+    let mut bad = SECOND.usage();
+    bad["input_tokens"] = json!(-1);
+    let record = line_at(
+        6,
+        "token_usage_record",
+        &json!({
+            "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-1",
+            "usage": FIRST.usage(), "thread_token_usage": FIRST.usage()
+        }),
+    );
+    let broken = usage_line(5, &FIRST.usage(), &bad);
+    let mapped = normalize(&without_records("0.170.0", vec![broken.clone(), record]));
+    let [call] = calls(&mapped)[..] else {
+        panic!("one reply")
+    };
+    assert_eq!(call.request_id.as_str(), "resp-1");
+    assert_eq!(uncounted(&mapped), [UncountedReason::ImplausibleTokens]);
+
+    let next = token_count(7, FIRST.plus(SECOND), SECOND);
+    let mapped = normalize(&without_records("0.170.0", vec![broken, next]));
+    assert_eq!(
+        sourced(&mapped),
+        [
+            (SECOND, None, Some(MODEL_NAME), true),
+            (FIRST, Some("worked_out"), Some(MODEL_NAME), true),
+        ]
+    );
+}
+
+#[test]
+fn a_damaged_total_is_named_and_the_next_one_makes_up_for_it() {
+    let counted = |counts| (counts, None, Some(MODEL_NAME), true);
+    for damaged in [json!(-1), json!(18_400.5), json!(90_000_000_000_u64)] {
+        let mut total = FIRST.plus(SECOND).usage();
+        total["input_tokens"] = damaged.clone();
+        let lines = vec![
+            token_count(5, FIRST, FIRST),
+            usage_line(9, &total, &SECOND.usage()),
+            token_count(12, FIRST.plus(SECOND).plus(THIRD), THIRD),
+        ];
+        let rows = normalize(&without_records("0.170.0", lines));
+        assert_eq!(
+            sourced(&rows),
+            [
+                counted(FIRST),
+                counted(THIRD),
+                (SECOND, Some("worked_out"), Some(MODEL_NAME), true),
+            ],
+            "{damaged}"
+        );
+        assert_eq!(
+            uncounted(&rows),
+            [UncountedReason::ImplausibleTokens],
+            "{damaged}"
+        );
+    }
+}
+
+#[test]
+fn a_response_its_total_leaves_out_for_its_count_is_named() {
+    let mut last = SECOND.usage();
+    last["output_tokens"] = json!(-5);
+    let lines = vec![
+        token_count(5, FIRST, FIRST),
+        usage_line(9, &FIRST.usage(), &last),
+    ];
+    let rows = normalize(&without_records("0.170.0", lines));
+    assert_eq!(sourced(&rows), [(FIRST, None, Some(MODEL_NAME), true)]);
+    assert_eq!(uncounted(&rows), [UncountedReason::ImplausibleTokens]);
+}
+
+#[test]
+fn an_earlier_total_written_again_is_no_restart() {
+    let counted = |counts| (counts, None, Some(MODEL_NAME), true);
+    let first = token_count(5, FIRST, FIRST);
+    let lines = vec![
+        first.clone(),
+        token_count(9, FIRST.plus(SECOND), SECOND),
+        first,
+        token_count(12, FIRST.plus(SECOND).plus(THIRD), THIRD),
+    ];
+    let rows = normalize(&without_records("0.170.0", lines));
+    assert_eq!(
+        sourced(&rows),
+        [counted(FIRST), counted(SECOND), counted(THIRD)]
+    );
+}
+
+#[test]
+fn a_rest_no_call_can_have_is_left_out_beside_the_response_its_line_records() {
+    // A fork's total goes on from its parent's, then falls to one that no call can have brought there.
+    let (parent, fallen) = (
+        Counts::new(90_000_000, 0, 10, 0),
+        Counts::new(50_000_000, 0, 200, 64),
+    );
+    let lines = [
+        meta(0, "0.170.0", THREAD, Some(PARENT)),
+        meta(0, "0.170.0", PARENT, None),
+        token_count(0, parent, parent),
+        event(
+            1,
+            &json!({"type": "thread_settings_applied", "thread_id": THREAD,
+                "thread_settings": {"model": MODEL_NAME}}),
+        ),
+        turn_started(1, TURN),
+        turn_context(1, MODEL_NAME, "high"),
+        token_count(5, fallen, FIRST),
+    ];
+    let rows = normalize(&records(THREAD, &lines));
+    assert_eq!(sourced(&rows), [(FIRST, None, Some(MODEL_NAME), true)]);
+    assert_eq!(uncounted(&rows), [UncountedReason::ImplausibleTokens]);
+}
+
+#[test]
+fn counts_written_with_a_fraction_of_zero_count() {
+    // As a writer that keeps every number as a double writes them.
+    let decimals = |counts: Counts| {
+        let mut usage = counts.usage();
+        for count in usage.as_object_mut().expect("an object").values_mut() {
+            *count = format!("{count}.0").parse().expect("JSON");
+        }
+        usage
+    };
+    for version in ["0.130.0", "0.170.0"] {
+        let lines = vec![
+            usage_line(5, &decimals(FIRST), &decimals(FIRST)),
+            usage_line(9, &decimals(FIRST.plus(SECOND)), &decimals(SECOND)),
+        ];
+        let rows = normalize(&without_records(version, lines));
+        let counts: Vec<Counts> = calls(&rows).into_iter().map(Counts::of).collect();
+        assert_eq!(counts, [FIRST, SECOND], "{version}");
+    }
 }
 
 #[test]

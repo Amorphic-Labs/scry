@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { MockDataset } from "../dev-data/datasets.ts";
 import { accessibilityFaults } from "./accessibility";
-import { DATASETS, PARAMETER_ROUTES, STATIC_ROUTES, load } from "./pages";
+import { DATASETS, PARAMETER_ROUTES, STATIC_ROUTES, checkTheme, load, setTheme } from "./pages";
 import { PATHS_VARIABLE, parseParameterPaths } from "./route-paths";
 
 // Every route on the typical and rough synthetic data sets, at a phone's width, a laptop's and a
@@ -12,6 +12,10 @@ import { PATHS_VARIABLE, parseParameterPaths } from "./route-paths";
 
 /** A phone, the laptop width the Backtest header overflowed at, and a desktop. */
 const WIDTHS = [390, 1280, 1440] as const;
+
+test.beforeEach(async ({ page }, { project }) => {
+  await setTheme(page, project.name);
+});
 
 /**
  * The visible controls that stick out of the nearest box that clips them sideways, as the
@@ -53,12 +57,13 @@ async function checkPage(
 ): Promise<void> {
   await page.setViewportSize({ width, height: 900 });
   const faults = await load(page, path, dataset);
+  await checkTheme(page, test.info().project.name);
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
   expect.soft(overflow, "sideways scroll in px").toBeLessThanOrEqual(0);
   expect.soft(await clippedControls(page), "controls past a clipping edge").toEqual([]);
-  expect.soft(await accessibilityFaults(page, path), "accessibility faults").toEqual([]);
+  expect.soft(await accessibilityFaults(page, path, dataset), "accessibility faults").toEqual([]);
   expect.soft(faults.consoleErrors, "console errors").toEqual([]);
   expect.soft(faults.failedReads, "failed mock reads").toEqual([]);
 }

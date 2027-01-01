@@ -19,7 +19,7 @@ use clickhouse::{RowOwned, RowRead};
 use scry_pipeline::{RawRecord, RawSignal};
 use scry_schema::{
     CoreRow, CoreTable, EventId, ExtId, HarnessKind, LinkRow, PipelineRangeRow, RawRef, RawTable,
-    SECRET_PREFIX, SessionBlockRow, SessionId, TenantId,
+    SECRET_PREFIX, SessionBlockRow, SessionColumn, SessionId, TenantId,
 };
 use sqlx::FromRow;
 use thiserror::Error;
@@ -30,11 +30,11 @@ use crate::clickhouse::{
     BLOCK_RANGE, IDS, IDS_PER_QUERY, SESSIONS, call_sessions_sql, refusal_code,
 };
 use crate::postgres::{LockKey, XACT_LOCK_SQL};
-use crate::server::expiry;
 use crate::server::replay::{
     ListedBlock, ReplayId, ReplayKey, ReplayScope, ReplayStall, ReplayStep, ReplayTrigger,
     ReplayTriggerKind, STEP_COUNTS, StartedReplay, block_steps,
 };
+use crate::server::{deleted, expiry};
 use crate::{BlockRange, ClickHouse, ClickHouseError, Postgres, PostgresError, RawRead};
 
 /// The tables a certified match plan reads whose rows its views join by `event_id` alone, across
@@ -107,6 +107,16 @@ pub enum PurgedTable {
     SessionStep,
     /// The stored slow thresholds.
     SlowThreshold,
+}
+
+/// What a session purge does with the session's stored call lines and the header that makes them
+/// count: they hold its tokens, cost and models, and none of its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoredUsage {
+    /// They stay, so the session's tokens and cost stay in every total.
+    Kept,
+    /// They go with the session's other rows.
+    Deleted,
 }
 
 /// A table a link queue's consumer derives from a session's rows, with that consumer.
@@ -609,6 +619,14 @@ pub struct PurgedRows {
 }
 
 impl PurgedRows {
+    /// Adds `other`'s rows and partitions.
+    pub fn merge(&mut self, other: Self) {
+        for (table, count) in other.counts {
+            *self.counts.entry(table).or_default() += count;
+        }
+        self.partitions.extend(other.partitions);
+    }
+
     /// Adds `count` rows of `table`, none when 0, and `partitions`, the partitions of `table`
     /// holding them.
     pub fn add(
@@ -698,24 +716,46 @@ pub struct UnrewrittenPurge {
 /// The last block of one raw table each session purge reached, by tenant and session, as
 /// [`Postgres::read_purge_reach`] reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PurgeReach(BTreeMap<TenantId, BTreeMap<SessionId, u64>>);
+pub struct PurgeReach {
+    blocks: BTreeMap<TenantId, BTreeMap<SessionId, u64>>,
+    listed: BTreeMap<TenantId, scry_pipeline::Listed>,
+}
 
 impl PurgeReach {
     /// The reach of `tenant`'s `sessions`, by session.
     pub fn for_tenant(tenant: TenantId, sessions: BTreeMap<SessionId, u64>) -> Self {
-        Self(BTreeMap::from([(tenant, sessions)]))
+        Self {
+            blocks: BTreeMap::from([(tenant, sessions)]),
+            listed: BTreeMap::new(),
+        }
+    }
+
+    /// Shares the install's snapshot for the batch, without copying every deleted session.
+    pub fn withhold(&mut self, tenant: TenantId, listed: scry_pipeline::Listed) {
+        self.listed.insert(tenant, listed);
     }
 
     /// Adds the reach of `other`'s tenants, replacing any this holds of the same tenant.
     pub fn merge(&mut self, other: Self) {
-        self.0.extend(other.0);
+        self.blocks.extend(other.blocks);
+        self.listed.extend(other.listed);
+    }
+
+    /// The harness of a listed session, including when its only new record is a connector's.
+    pub fn withheld(&self, tenant: TenantId, session: SessionId) -> Option<&HarnessKind> {
+        Some(&self.listed.get(&tenant)?.get(session)?.harness)
+    }
+
+    fn last_block(&self, tenant: TenantId, session: SessionId) -> Option<u64> {
+        if self.withheld(tenant, session).is_some() {
+            return Some(u64::MAX);
+        }
+        self.blocks.get(&tenant)?.get(&session).copied()
     }
 
     /// Whether `tenant`'s `session` was purged.
     pub fn has(&self, tenant: TenantId, session: SessionId) -> bool {
-        self.0
-            .get(&tenant)
-            .is_some_and(|sessions| sessions.contains_key(&session))
+        self.last_block(tenant, session).is_some()
     }
 
     /// Whether a session purge removed `row`, a connector's row.
@@ -725,8 +765,8 @@ impl PurgeReach {
     pub fn is_purged(&self, row: &CoreRow) -> bool {
         let header = row.header();
         row.session_id()
-            .and_then(|session| self.0.get(&header.tenant_id)?.get(&session))
-            .is_some_and(|&reach| header.raw_ref.block <= reach)
+            .and_then(|session| self.last_block(header.tenant_id, session))
+            .is_some_and(|reach| header.raw_ref.block <= reach)
     }
 }
 
@@ -775,22 +815,24 @@ impl ClickHouse {
     /// The rows of `tenant`'s `session` in every core and content table, the session index, the
     /// stored call lines, session facts and timeline steps, and the link batches of `units`,
     /// its units: counted per table as a reader sees them, with the partitions holding any of
-    /// them on disk, those an earlier lightweight delete hid included.
+    /// them on disk, those an earlier lightweight delete hid included. Leaves out what `usage`
+    /// keeps.
     pub async fn read_purged_rows(
         &self,
         tenant: TenantId,
         session: SessionId,
         units: &[EventId],
+        usage: StoredUsage,
     ) -> Result<PurgedRows, ClickHouseError> {
         let mut rows = PurgedRows::default();
         let bind = session_params(tenant, session);
-        for (table, condition) in session_tables() {
+        for (table, condition) in session_tables(usage) {
             let condition = format!("tenant_id = {{tenant:UUID}} AND {condition}");
             let count = self.count_rows(table, &condition, &bind).await?;
             let partitions = self.read_partition_ids(table, &condition, &bind).await?;
             rows.add(table, count, partitions);
         }
-        let condition = format!("tenant_id = {{tenant:UUID}} AND unit IN {IDS}");
+        let condition = format!("tenant_id = {{tenant:UUID}} AND {}", links_condition(usage));
         for chunk in units.chunks(IDS_PER_QUERY) {
             let ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
             let bind = |query: Query| query.param("tenant", tenant.to_string()).param("ids", &ids);
@@ -846,10 +888,12 @@ impl ClickHouse {
         tenant: TenantId,
         session: SessionId,
         units: &[EventId],
+        usage: StoredUsage,
     ) -> Result<(), ClickHouseError> {
         let sql = format!(
-            "DELETE FROM {} WHERE tenant_id = {{tenant:UUID}} AND unit IN {IDS}",
-            PurgedTable::Link
+            "DELETE FROM {} WHERE tenant_id = {{tenant:UUID}} AND {}",
+            PurgedTable::Link,
+            links_condition(usage)
         );
         for chunk in units.chunks(IDS_PER_QUERY) {
             let ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
@@ -861,11 +905,53 @@ impl ClickHouse {
             })
             .await?;
         }
-        for (table, condition) in session_tables() {
+        for (table, condition) in session_tables(usage) {
             self.delete_rows_matching(table, &condition, tenant, session)
                 .await?;
         }
         self.clear_staging().await
+    }
+
+    /// `tenant`'s rows of no session that came from `records` of `table`, lines that name none of a
+    /// session being purged, as [`Self::read_purged_rows`] counts a session's.
+    pub async fn read_sessionless_rows(
+        &self,
+        table: RawTable,
+        tenant: TenantId,
+        records: &[RawPlace],
+    ) -> Result<PurgedRows, ClickHouseError> {
+        let mut rows = PurgedRows::default();
+        let condition = format!("tenant_id = {{tenant:UUID}} AND {SESSIONLESS_ROWS}");
+        for core in sessionless_tables() {
+            for chunk in records.chunks(REFS_PER_QUERY) {
+                let bind = records_params(table, tenant, chunk);
+                let count = self.count_rows(core, &condition, &bind).await?;
+                let partitions = self.read_partition_ids(core, &condition, &bind).await?;
+                rows.add(core, count, partitions);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Deletes every row [`Self::read_sessionless_rows`] counts. It runs before the records go,
+    /// since a retry finds the rows by them.
+    pub async fn delete_sessionless_rows(
+        &self,
+        table: RawTable,
+        tenant: TenantId,
+        records: &[RawPlace],
+    ) -> Result<(), ClickHouseError> {
+        for core in sessionless_tables() {
+            let sql = format!(
+                "DELETE FROM {core} WHERE tenant_id = {{tenant:UUID}} AND {SESSIONLESS_ROWS}"
+            );
+            for chunk in records.chunks(REFS_PER_QUERY) {
+                let bind = records_params(table, tenant, chunk);
+                self.retry_transient(|| bind(self.lightweight_delete(&sql)).execute())
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Deletes `tenant`'s rows of `session` that `condition`, with the `{session:String}`
@@ -1322,6 +1408,35 @@ fn session_condition(column: &str) -> String {
     format!("{column} = toFixedString(unhex({{session:String}}), 16)")
 }
 
+/// The condition picking the rows of no session that came from the records
+/// [`records_params`] binds.
+const SESSIONLESS_ROWS: &str = "session_id IS NULL AND raw_ref.table = {raw_table:String} \
+     AND (raw_ref.block, raw_ref.offset) IN {records:Array(Tuple(UInt64, UInt64))}";
+
+/// The core tables that hold rows of no session.
+fn sessionless_tables() -> impl Iterator<Item = PurgedTable> {
+    CoreTable::ALL
+        .iter()
+        .filter(|table| table.session_column() == SessionColumn::NullableSessionId)
+        .map(|&table| PurgedTable::Core(table))
+}
+
+/// Binds the `{tenant:UUID}`, `{raw_table:String}` and `{records:…}` parameters to `tenant`'s
+/// `records` of `table`, which one parameter carries up to [`REFS_PER_QUERY`] of.
+fn records_params(
+    table: RawTable,
+    tenant: TenantId,
+    records: &[RawPlace],
+) -> impl Fn(Query) -> Query + Sync {
+    let records = place_tuples(records);
+    move |query| {
+        query
+            .param("tenant", tenant.to_string())
+            .param("raw_table", table.as_str())
+            .param("records", &records)
+    }
+}
+
 /// Binds the `{tenant:UUID}` and `{session:String}` parameters to `tenant` and `session`.
 fn session_params(tenant: TenantId, session: SessionId) -> impl Fn(Query) -> Query + Sync {
     move |query| {
@@ -1344,8 +1459,9 @@ fn sessions_params(tenant: TenantId, sessions: &[SessionId]) -> impl Fn(Query) -
 
 /// Each table a session's rows sit in, beside the link batches, with the condition picking the
 /// session's rows by the `{session:String}` parameter: every core and content table, whatever
-/// stream wrote the row, the session index and the derived tables.
-fn session_tables() -> impl Iterator<Item = (PurgedTable, String)> {
+/// stream wrote the row, the session index and the derived tables, without the call lines when
+/// `usage` keeps them.
+fn session_tables(usage: StoredUsage) -> impl Iterator<Item = (PurgedTable, String)> {
     CoreTable::ALL
         .iter()
         .map(|&table| {
@@ -1359,6 +1475,22 @@ fn session_tables() -> impl Iterator<Item = (PurgedTable, String)> {
                 .chain(PurgedTable::DERIVED.map(|derived| derived.table))
                 .map(|table| (table, session_condition("session_id"))),
         )
+        .filter(move |(table, _)| match usage {
+            StoredUsage::Kept => *table != PurgedTable::CallLine,
+            StoredUsage::Deleted => true,
+        })
+}
+
+/// The condition picking the link batches of the units bound to [`IDS`], without the headers of
+/// the call lines when `usage` keeps those.
+fn links_condition(usage: StoredUsage) -> String {
+    match usage {
+        StoredUsage::Kept => format!(
+            "unit IN {IDS} AND linker <> '{}'",
+            scry_query::CALL_LINES_CONSUMER
+        ),
+        StoredUsage::Deleted => format!("unit IN {IDS}"),
+    }
 }
 
 /// One masking `UPDATE`'s `SET` list, with the values it binds: attribute keys as
@@ -1807,8 +1939,9 @@ impl Postgres {
     }
 
     /// The purges whose run has done its last step and whose partitions aren't rewritten yet,
-    /// oldest first. Expiry's wait until no other of its steps is left but held ones, since a
-    /// batch's sessions share partitions, which one rewrite then covers.
+    /// oldest first. Expiry's wait until no other of its steps is left but held ones, and those of
+    /// sessions that came back do alike, since a batch's sessions share partitions, which one
+    /// rewrite then covers.
     pub async fn read_unrewritten_purges(&self) -> Result<Vec<UnrewrittenPurge>, PostgresError> {
         let sql = format!(
             "SELECT p.replay_id, r.run_key, \
@@ -1819,14 +1952,15 @@ impl Postgres {
              FROM purges p JOIN replays r USING (replay_id) {STEP_COUNTS} \
              LEFT JOIN purge_partitions t USING (replay_id) \
              WHERE r.ended_at IS NULL AND n.steps_done = n.steps_total \
-               AND NOT (p.requested_by = $1 AND EXISTS ( \
+               AND NOT (p.requested_by = ANY($1) AND EXISTS ( \
                  SELECT FROM purges q JOIN replay_steps s USING (replay_id) \
-                 WHERE q.requested_by = $1 AND s.state <> 'done' AND s.held_at IS NULL)) \
+                 WHERE q.requested_by = p.requested_by AND s.state <> 'done' \
+                   AND s.held_at IS NULL)) \
              GROUP BY p.replay_id, r.run_key ORDER BY p.replay_id"
         );
         let rows: Vec<(i64, Uuid, Vec<String>, Vec<String>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(expiry::REQUESTED_BY)
+                .bind([expiry::REQUESTED_BY, deleted::REQUESTED_BY])
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| self.error(e))?;

@@ -22,9 +22,10 @@ import type {
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import { cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { setupServer } from "msw/node";
-import { HttpResponse, delay, http } from "msw";
+import { HttpResponse, http } from "msw";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { mountChart } from "#/components/charts/echarts-engine";
+import { holdAnswer } from "#/hold-answer";
 import { getRouter } from "#/router";
 
 // happy-dom has no canvas, so the chart engine mounts charts that draw nothing.
@@ -148,7 +149,7 @@ function serveSources(
     minSpanMs = 0,
     sourcePageSize = 1000,
     sourceFailure = () => false,
-    sourceDelayMs = 0,
+    sourceAnswer,
     normalizerInputs = [],
     cursors = [],
     onSourceRead = () => undefined,
@@ -158,7 +159,7 @@ function serveSources(
     minSpanMs?: number;
     sourcePageSize?: number;
     sourceFailure?: (search: URLSearchParams) => boolean;
-    sourceDelayMs?: number;
+    sourceAnswer?: Promise<void>;
     normalizerInputs?: PipelineLag["normalizer_inputs"];
     cursors?: PipelineLag["cursors"];
     onSourceRead?: (search: URLSearchParams) => void;
@@ -192,7 +193,7 @@ function serveSources(
         ?.slice("stream:".length);
       if (selectedStream !== undefined) {
         onSourceRead(search);
-        if (sourceDelayMs > 0) await delay(sourceDelayMs);
+        await sourceAnswer;
       }
       const kept = new Map<string, { dimensions: Array<string | null>; records: number[] }>();
       const served = params.metricId === "pipeline.record_outcomes" && isServed ? outcomes : [];
@@ -256,7 +257,7 @@ function serveSources(
     http.get(`*${metricPath}`, async ({ request }) => {
       const search = new URL(request.url).searchParams;
       if (search.has("filter") && sourceFailure(search)) {
-        if (sourceDelayMs > 0) await delay(sourceDelayMs);
+        await sourceAnswer;
         return HttpResponse.json({ title: "Source counts unavailable" }, { status: 503 });
       }
       return undefined;
@@ -887,6 +888,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     let shouldFail = true;
+    const answer = holdAnswer();
     serveSources(
       [
         {
@@ -905,7 +907,7 @@ test(
       {
         sourceFailure: (search) => shouldFail && search.has("page_token"),
         sourcePageSize: 1,
-        sourceDelayMs: 100,
+        sourceAnswer: answer.held,
       },
     );
     const router = getRouter();
@@ -919,6 +921,7 @@ test(
     render(<RouterProvider router={router} />, { container: document });
     const panel = await screen.findByRole("complementary", { name: "codex.rollout" });
     expect(await within(panel).findByText("Loading source record kinds")).toBeTruthy();
+    answer.release();
     expect(await within(panel).findByRole("alert")).toBeTruthy();
     expect(within(panel).queryByText("All kinds")).toBeNull();
     expect(within(panel).queryByText("kept-kind")).toBeNull();

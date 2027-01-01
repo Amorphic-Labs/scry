@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Plugin } from "vite-plus";
+import type { Plugin, ViteDevServer } from "vite-plus";
 import { answer, initialEdits } from "./api.ts";
 import type { Answer, Edits } from "./api.ts";
 import { DATASET_COOKIE, DEFAULT_DATASET, parseDataset } from "./datasets.ts";
@@ -16,7 +16,7 @@ const WORLD_TTL_MS = 5 * 60_000;
  * server has none. Writes change an in-memory copy of the data set, kept until the dev server
  * stops.
  */
-export function devData({ hasLiveServer }: { hasLiveServer: boolean }): Plugin {
+export function devData({ hasLiveServer }: { hasLiveServer: boolean }) {
   const worlds = new Map<MockDataset, World>();
   const edits = new Map<MockDataset, Edits>();
   const stateOf = (dataset: MockDataset): { world: World; edits: Edits } => {
@@ -35,7 +35,7 @@ export function devData({ hasLiveServer }: { hasLiveServer: boolean }): Plugin {
   return {
     name: "scry-dev-data",
     apply: "serve",
-    configureServer(server) {
+    configureServer(server: Pick<ViteDevServer, "middlewares">) {
       // Added before Vite's own middlewares, so it runs ahead of the `/api` proxy.
       server.middlewares.use((request, response, next) => {
         const url = new URL(request.url ?? "/", "http://dev.invalid");
@@ -79,7 +79,7 @@ export function devData({ hasLiveServer }: { hasLiveServer: boolean }): Plugin {
         );
       });
     },
-  };
+  } satisfies Plugin;
 }
 
 async function respond(

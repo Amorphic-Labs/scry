@@ -30,7 +30,7 @@ pub(crate) fn at(text: &str) -> DateTime<Utc> {
 /// its iteration and its turn's start, which the shared lines don't carry.
 const SHARED_COLUMNS: &str = "tenant_id, llm_call_id, ts, session_id, turn_id, host, harness, \
     model, requested_model, speed, service_tier, region, account, account_kind, started_by, \
-    person_id, billing_kind, line_count, call_prompt_tokens, line_model, priced_model, \
+    person_id, billing_kind, source, line_count, call_prompt_tokens, line_model, priced_model, \
     is_aliased, input_uncached, cache_read, cache_write_5m, cache_write_1h, cache_write_unspecified, output, \
     prompt_tokens, prompt_tier, context_window_tokens, cost_estimated_nano_usd, \
     price_input_uncached_nano_usd_per_mtok, price_cache_read_nano_usd_per_mtok, \

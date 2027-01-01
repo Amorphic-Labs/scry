@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use scry_query::{
     CalendarBucket, CompileError, CompiledQuery, EmptyBucket, MetricDef, MetricQuery, MetricRow,
     PAGE_SIZE_MAX, Page, PageSize, Param, ParamValue, QueryShape, TENANT_SQL, TimeRange, TimeZone,
-    TokenBucket,
+    TokenBucket, is_call_sql,
 };
 use serde::Deserialize;
 use thiserror::Error;
@@ -21,7 +21,7 @@ use thiserror::Error;
 use crate::{
     CALL_DIMENSIONS, COST_ESTIMATED_SQL, IS_PRICED_SQL, UsageDimension, bucket_tokens_sql,
     cache_read_share, cache_read_share_sql, calls, cost_estimated, has_tokens_sql, line_records,
-    sessions, sum_sql, tokens,
+    sessions, sum_sql, tokens, unpriced_tokens,
 };
 
 /// One of the Usage page's headline figures, in the order the page shows them.
@@ -37,17 +37,20 @@ pub enum Figure {
     Sessions,
     /// `usage.cache_read_share`.
     CacheHit,
+    /// `usage.unpriced_tokens`, which [`Self::Spend`] leaves out.
+    Unpriced,
 }
 
 impl Figure {
     /// Every figure, in the order the page shows them. A statement row names its figure by its
     /// position here.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Spend,
         Self::Tokens,
         Self::Calls,
         Self::Sessions,
         Self::CacheHit,
+        Self::Unpriced,
     ];
 
     /// The metric the figure shows, as the registry defines it.
@@ -58,6 +61,7 @@ impl Figure {
             Self::Calls => calls(),
             Self::Sessions => sessions(),
             Self::CacheHit => cache_read_share(),
+            Self::Unpriced => unpriced_tokens(),
         }
     }
 
@@ -167,11 +171,11 @@ impl Figure {
                         .join(" + "),
                 ),
             )],
-            // The metric's `toFloat64(uniqExact(llm_call_id))` over the lines.
+            // The metric's `toFloat64(uniqExact(llm_call_id))` over the lines that are calls' own.
             Self::Calls => vec![answer(
                 None,
-                "calls",
-                &format!("toFloat64({})", calls_sql("calls")),
+                "counted_calls",
+                &format!("toFloat64({})", calls_sql("counted_calls")),
             )],
             // The metric's `toFloat64(uniqExact(session_id))` over the lines: the merge of the
             // call rows' exact session sets.
@@ -184,6 +188,7 @@ impl Figure {
                     "prompt_token_count",
                 ),
             )],
+            Self::Unpriced => vec![answer(None, "unpriced_calls", &sum_sql("unpriced_tokens"))],
         }
     }
 
@@ -746,7 +751,7 @@ fn figures_sql(bucket: CalendarBucket, in_periods: &str) -> String {
 /// The lines in either period, `in_periods`, kept in every period they fall in, as rows by
 /// period, bucket and call dimensions: the calls' count, the count of those with an estimate, of
 /// those with each token bucket and of those with any, the set of their sessions, and the lines'
-/// cost, token and prompt token sums.
+/// cost, token and prompt token sums, and both for the tokens without an estimate.
 ///
 /// Every call dimension but the model is the call's own, and a call's lines share its `ts`. A
 /// call of one line (`line_count = 1`) is its group's only line from that call, since one
@@ -773,6 +778,12 @@ fn call_rows_sql(bucket: CalendarBucket, in_periods: &str) -> String {
         .map(has_tokens_sql)
         .collect::<Vec<_>>()
         .join(" OR ");
+    let all_tokens = kinds
+        .iter()
+        .copied()
+        .map(bucket_tokens_sql)
+        .collect::<Vec<_>>()
+        .join(" + ");
     let measures = format!(
         "session_id AS line_session_id, line_count, cost_estimated_nano_usd, {}, prompt_tokens",
         kinds.join(", ")
@@ -780,10 +791,13 @@ fn call_rows_sql(bucket: CalendarBucket, in_periods: &str) -> String {
     format!(
         "SELECT period, indexOfAssumeSorted(`figures.grids`[period], {bucket_start}) AS bucket, \
             {dimensions}, if(line_count > 1, sample, NULL) AS call, \
-            if(call IS NULL, count(), 1) AS calls, {priced_calls} AS priced_calls, \
+            if(call IS NULL, count(), 1) AS calls, {counted_calls} AS counted_calls, \
+            {priced_calls} AS priced_calls, \
             uniqExactState(line_session_id) AS sessions, \
             sum({COST_ESTIMATED_SQL}) AS cost{kind_columns}, \
-            {calls_with_tokens} AS `calls.tokens`, sum(prompt_tokens) AS prompt_token_count \
+            {calls_with_tokens} AS `calls.tokens`, sum(prompt_tokens) AS prompt_token_count, \
+            sumIf({all_tokens}, NOT ({IS_PRICED_SQL})) AS unpriced_tokens, \
+            {unpriced_calls} AS unpriced_calls \
          FROM ({records} WHERE {in_periods}) \
          ARRAY JOIN arrayFilter(period -> ts >= `figures.ranges`[period].1 \
             AND ts < `figures.ranges`[period].2, range(1, length(`figures.ranges`) + 1)) AS period \
@@ -792,8 +806,11 @@ fn call_rows_sql(bucket: CalendarBucket, in_periods: &str) -> String {
             'a bucket start is missing from the series grid') = 0",
         bucket_start = bucket.start_sql("ts"),
         dimensions = call_dimensions_sql(),
+        // A dimension's column is nullable, and no count is.
+        counted_calls = calls_where(&format!("ifNull({}, 0)", is_call_sql("source"))),
         priced_calls = calls_where(IS_PRICED_SQL),
         calls_with_tokens = calls_where(&format!("({has_any_tokens})")),
+        unpriced_calls = calls_where(&format!("(NOT ({IS_PRICED_SQL}) AND {all_tokens} > 0)")),
         records = line_records(&CALL_DIMENSIONS, &measures),
     )
 }

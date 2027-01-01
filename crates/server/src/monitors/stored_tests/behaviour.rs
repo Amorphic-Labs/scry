@@ -651,6 +651,7 @@ async fn a_loops_run_keeps_each_row_it_returned_with_its_cells_and_its_alert() {
     own_loop["condition"] = json!({ "kind": "match", "severity": "warning" });
     own_loop["group_by"] = json!(["session_id"]);
     let custom = create(&setup.app, own_loop).await;
+    setup.date_changes().await;
     let (live, _events) = broadcast::channel(64);
     setup.run(&live, minutes(2)).await;
 

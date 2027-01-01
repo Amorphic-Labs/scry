@@ -50,9 +50,10 @@ const TOTALS: [(&str, &str); 7] = [
 
 /// The scenarios whose last `cost-state` differs from the replies Claude Code includes in it.
 ///
-/// That total also holds the calls no line of a transcript names, which scry doesn't count
-/// ([`scry_misses_only_the_calls_for_titles_and_compactions`]). So when it is every reply sent and
-/// each recorded reply is counted, scry falls short of Claude Code by exactly those calls.
+/// That total also holds the calls no line of a transcript names
+/// ([`only_the_calls_for_titles_and_compactions_have_no_line`]). So when it is every reply sent and
+/// each recorded reply is counted, what it holds past those is exactly the calls without a line,
+/// which scry counts from it (scry-query's call lines).
 fn total_problems(recordings: &Path) -> Vec<String> {
     let mut problems = Vec::new();
     for scenario in recorded_scenarios(recordings) {
@@ -176,10 +177,10 @@ fn only_unmarked_forks_claim_the_originals_call() {
 }
 
 /// Claude Code writes no line for the call that names a session or sums one up for a compaction, so
-/// scry counts fewer tokens than Claude Code's own total. This fails once it leaves out others, or
-/// starts to write these.
+/// scry knows them only as what Claude Code's own total holds past the listed calls. This fails once
+/// it leaves out others, or starts to write these.
 #[test]
-fn scry_misses_only_the_calls_for_titles_and_compactions() {
+fn only_the_calls_for_titles_and_compactions_have_no_line() {
     let missed: BTreeSet<String> = recorded_scenarios(&committed())
         .iter()
         .filter(|scenario| !scenario.ends_with("killed"))

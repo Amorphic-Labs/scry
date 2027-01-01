@@ -26,6 +26,70 @@ fn working() -> StateTable {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_deleted_command_cannot_reach_a_snapshot_or_a_reconnecting_feed() {
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+    let mut app = app(site_tenant()).await;
+    let mut table = working();
+    let (&session_id, session) = table.sessions.iter_mut().next().unwrap();
+    session.state = SessionState::OwnWork {
+        since: chrono::DateTime::UNIX_EPOCH,
+        work: scry_schema::OwnWork {
+            kind: scry_schema::OwnWorkKind::Command,
+            name: Some("hidden command".into()),
+            since: chrono::DateTime::UNIX_EPOCH,
+        },
+        more: 0,
+    };
+    let (events, rx) = broadcast::channel(4);
+    let (feed, record) = crate::live::record(rx, 4);
+    let resume = feed.latest_id();
+    events
+        .send(LiveEvent::StateChanged {
+            tenant_id: site_tenant(),
+            number: 5,
+            session_id,
+            root_id: session_id,
+            state: (&session.state).into(),
+        })
+        .unwrap();
+    events.send(LiveEvent::Resync).unwrap();
+    drop(events);
+    record.await;
+    Arc::get_mut(&mut app).unwrap().live = feed;
+    Arc::get_mut(&mut app).unwrap().states.1 = watch::Sender::new(Arc::new(table)).subscribe();
+    app.deletions
+        .add(
+            session_id,
+            HarnessKind::Codex,
+            scry_pipeline::DeletionCause::Asked,
+            scry_store::server::purge::StoredUsage::Kept,
+        )
+        .await
+        .unwrap();
+    let (_, _, body) = send(&app, "GET", "/api/v0/sessions/states", None).await;
+    let response = crate::router(app)
+        .oneshot(
+            Request::get(format!("/api/v0/live?last_event_id={resume}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let feed = std::str::from_utf8(&bytes).unwrap();
+    assert!(
+        feed.contains("resync")
+            && !feed.contains(&session_id.to_string())
+            && !feed.contains("hidden command"),
+        "{feed}"
+    );
+    assert_eq!(body["sessions"], json!({}));
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn the_states_endpoint_returns_the_number_and_the_live_state_with_its_words() {
     let mut app = app(site_tenant()).await;
     Arc::get_mut(&mut app).unwrap().states.1 = watch::Sender::new(Arc::new(working())).subscribe();

@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::class::Column;
 use crate::{HarnessKind, RawTable, SessionId, StreamName, TenantId};
 
-/// One block's records of one stream that a harness's ids place in one session, or in none.
+/// One block's records of one stream that a harness's ids place in one session, or in none, or
+/// that name none and came from a file named after the session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionBlockRow {
     /// The data owner; leads the sort key.
@@ -24,7 +25,8 @@ pub struct SessionBlockRow {
     pub stream: StreamName,
     /// The block.
     pub block: u64,
-    /// How many of the block's records of `stream` name `session_id`.
+    /// How many of the block's records of `stream` name `session_id`; 0 when the block only holds
+    /// lines that name no session, of a file named after this one.
     pub record_count: u64,
     /// The version of the index that wrote the row; a replay reads only the current one's.
     pub index_version: u32,

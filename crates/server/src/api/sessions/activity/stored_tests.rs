@@ -7,7 +7,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::stored_tests::{app_reading, client_on, send};
+use crate::stored_tests::{app_reading, client_on, send, server_now};
 
 async fn seed(client: &clickhouse::Client, tenant: TenantId, sql: &str) {
     client
@@ -16,6 +16,87 @@ async fn seed(client: &clickhouse::Client, tenant: TenantId, sql: &str) {
         .execute()
         .await
         .expect("stores the activity fixture");
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "ClickHouse binds the tenant"
+)]
+async fn activity_omits_listed_sessions_even_while_the_purge_is_pending() {
+    let database = DedicatedDatabase::new("activity-deleted");
+    let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
+    let app = app_reading((*database).clone(), tenant).await;
+    seed(&client_on(&database), tenant, "INSERT INTO core_session_fact \
+        (tenant_id, session_id, root_session_id, harness, start, end, end_status, git_repository_url) \
+        SELECT {tenant:UUID}, toFixedString('a',16), toFixedString('a',16), 'codex', \
+            '2026-01-01 00:00:00', '2026-01-01 00:00:10', 'ok', 'https://git.example/team/hidden.git'").await;
+    let range = "from=2026-01-01T00:00:00Z&to=2026-01-01T00:00:10Z";
+    for expected in [1, 0] {
+        for path in [
+            "sessions?pixels=5&",
+            "repositories?",
+            "buckets?bucket_seconds=5&",
+        ] {
+            let uri = format!("/api/v0/activity/{path}{range}");
+            let (status, _, body) = send(&app, "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["coverage"]["sessions"], expected, "{uri}: {body}");
+            if expected == 0 {
+                assert!(!body.to_string().contains("hidden"));
+            }
+        }
+        app.deletions
+            .add(
+                "61000000000000000000000000000000".parse().unwrap(),
+                scry_schema::HarnessKind::Codex,
+                scry_pipeline::DeletionCause::Asked,
+                scry_store::server::purge::StoredUsage::Kept,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn an_activity_cursor_never_names_a_deleted_session() {
+    let database = DedicatedDatabase::new("activity-deleted-cursor");
+    let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
+    let app = app_reading((*database).clone(), tenant).await;
+    seed(
+        &client_on(&database),
+        tenant,
+        &format!(
+            "INSERT INTO core_session_fact \
+             (tenant_id, session_id, start, end, end_status, harness) \
+             SELECT {{tenant:UUID}}, toFixedString(unhex(leftPad(hex(number),32,'0')),16), \
+                 '2026-01-01 00:00:00', '2026-01-01 00:00:10', 'ok', 'codex' \
+             FROM numbers(1,{})",
+            PAGE + 1
+        ),
+    )
+    .await;
+    let deleted = format!("{PAGE:032x}");
+    app.deletions
+        .add(
+            deleted.parse().expect("a valid id"),
+            HarnessKind::Codex,
+            scry_pipeline::DeletionCause::Asked,
+            scry_store::server::purge::StoredUsage::Kept,
+        )
+        .await
+        .expect("lists");
+    let path =
+        "/api/v0/activity/sessions?from=2026-01-01T00:00:00Z&to=2026-01-01T00:00:10Z&pixels=5";
+    let (status, _, page) = send(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let after = page["next"].as_str().expect("more sessions");
+    assert_ne!(after, deleted);
+    let (_, _, last) = send(&app, "GET", &format!("{path}&after={after}"), None).await;
+    assert_eq!(last["coverage"]["sessions"], 1);
+    assert_eq!(last["items"][0]["session_id"], format!("{:032x}", PAGE + 1));
 }
 
 #[tokio::test]
@@ -138,11 +219,12 @@ async fn activity_pages_count_open_steps_only_while_running() {
     let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
     let app = app_reading((*database).clone(), tenant).await;
     let client = client_on(&database);
-    seed(&client, tenant, "INSERT INTO core_session_fact \
+    let now = server_now();
+    seed(&client, tenant, &format!("INSERT INTO core_session_fact \
         (tenant_id, session_id, start, last_activity_at, harness) \
-        SELECT {tenant:UUID}, toFixedString(unhex(leftPad(hex(number),32,'0')),16), \
-            now64(3) - INTERVAL 2 HOUR, if(number = 1, now64(3) - INTERVAL 10 SECOND, now64(3) - INTERVAL 1 HOUR), 'codex' \
-        FROM numbers(1,101)").await;
+        SELECT {{tenant:UUID}}, toFixedString(unhex(leftPad(hex(number),32,'0')),16), \
+            {now} - INTERVAL 2 HOUR, if(number = 1, {now} - INTERVAL 10 SECOND, {now} - INTERVAL 1 HOUR), 'codex' \
+        FROM numbers(1,101)")).await;
     seed(&client, tenant, &format!("INSERT INTO core_link (tenant_id, linker, linker_version, unit, generation, kind) \
         SELECT {{tenant:UUID}}, '{SESSION_STEPS_CONSUMER}', 1, session_id, 1, 'batch' FROM core_session_fact WHERE tenant_id = {{tenant:UUID}}")).await;
     seed(&client, tenant, "INSERT INTO core_session_step \
