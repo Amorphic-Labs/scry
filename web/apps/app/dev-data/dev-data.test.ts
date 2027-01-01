@@ -44,6 +44,7 @@ import {
   SqlSchema,
   TimelinePage,
   ToolContent,
+  UncountedList,
   UsageFigures,
   WorkCosts,
 } from "@scry/api/model";
@@ -153,6 +154,7 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
     [`/api/v0/usage/sessions?${week}&limit=5&rank_by=spent&tree=true`, CostliestSessions],
     [`/api/v0/tools/error-groups?${week}&actionable=true`, ErrorGroupList],
     [`/api/v0/changes?${week}`, ChangeMarkerList],
+    [`/api/v0/uncounted?${week}`, UncountedList],
     ["/api/v0/alerts", AlertList],
     [`/api/v0/attention/inbox?${week}`, Inbox],
     ["/api/v0/attention/mutes", InboxMuteList],

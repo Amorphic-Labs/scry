@@ -1,6 +1,9 @@
 //! The HTTP exchange `scry`'s commands have with the running server on loopback: one HTTP/1.0
 //! request, the whole answer, and the problem a refusal carries.
 
+use std::time::Duration;
+
+use anyhow::{Context as _, bail};
 use scry_server::SignInKey;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -55,6 +58,33 @@ pub(crate) fn failure(work: &str, status: u16, problem: &Problem) -> String {
     } else {
         format!("the server refused the {work} ({status} {title}): {detail}")
     }
+}
+
+/// The body of the running server's answer to `GET path` on loopback `port`, asked with the sign-in
+/// `key`. Fails when the server doesn't answer within `timeout`, naming how to start it, or refuses,
+/// naming `what` was asked for and why.
+pub(crate) async fn fetch(
+    port: u16,
+    path: &str,
+    key: &SignInKey,
+    timeout: Duration,
+    what: &str,
+) -> anyhow::Result<String> {
+    let request = get(path, Some(key));
+    let response = tokio::time::timeout(timeout, exchange(port, request.as_bytes()))
+        .await
+        .with_context(|| format!("the server didn't answer within {} s", timeout.as_secs()))?
+        .with_context(|| {
+            format!("cannot reach the server's port {port}: start it with `scry up`")
+        })?;
+    let Some((status, body)) = parse_response(&response) else {
+        bail!("the server's answer isn't an HTTP response");
+    };
+    if status != 200 {
+        let problem = serde_json::from_str(body).context("the server's problem doesn't parse")?;
+        bail!("{}", failure(what, status, &problem));
+    }
+    Ok(body.to_owned())
 }
 
 #[cfg(test)]

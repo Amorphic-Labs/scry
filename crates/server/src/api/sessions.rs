@@ -1682,7 +1682,7 @@ fn refused_page_token() -> Problem {
 }
 
 /// The cursor a page token names; refused when this API didn't write it.
-fn parse_page_token(token: &str) -> Result<Cursor, Problem> {
+pub(super) fn parse_page_token(token: &str) -> Result<Cursor, Problem> {
     let (ns, id) = token.split_once('.').ok_or_else(refused_page_token)?;
     Ok(Cursor {
         at: DateTime::from_timestamp_nanos(ns.parse().map_err(|_| refused_page_token())?),

@@ -705,6 +705,7 @@ async fn serve(
         open_feeds: agent.open_feeds().clone(),
         deleted_sessions,
         restore_pending: false,
+        unread_paths: agent.unread_paths().clone(),
     };
     let host = host_context(
         site,
