@@ -701,9 +701,11 @@ fn assert_intact_calls_count_once(
         let held = whole_lines(&file.bytes);
         for call in history.calls.iter().filter(|call| call.file == index) {
             let up_to_it = up_to_line(original, call.line);
-            // A running total says what the lines before it make of it, and any other line what it
-            // says itself.
-            let needs_what_precedes = has(Trouble::OlderRelease) || can_hide && is_fork(index);
+            // A running total says what the lines before it make of it, a line of a run whose clock
+            // stepped back is its own once an answer says so, and any other line says it itself.
+            let needs_what_precedes = has(Trouble::OlderRelease)
+                || can_hide && is_fork(index)
+                || has(Trouble::ClockStepInHeadlessRun) && index == 0;
             let is_held = if needs_what_precedes {
                 file.bytes.starts_with(up_to_it)
             } else {

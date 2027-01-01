@@ -104,10 +104,20 @@ pub(super) fn transcript(parts: &[&[Field]]) -> Box<[Field]> {
     own.iter().chain(unread).copied().collect()
 }
 
-/// The file context the agent stamps on every transcript line after the line that set it
-/// (`capture.rs` `PROMPT_ID`, `QUEUED_AT` and `HEADLESS_FORK_COPY`), as a kind whose own fields
-/// don't name a key leaves it.
+/// File context on a transcript line whose own kind doesn't read the key.
 const FILE_CONTEXT: &[Field] = &[
+    Field::dropped(
+        "resource.claude-code.reply_key",
+        "the last assistant reply's key on a line that writes no call",
+    ),
+    Field::dropped(
+        "resource.claude-code.message_id",
+        "the message whose later blocks keep the reply's key",
+    ),
+    Field::dropped(
+        "resource.claude-code.reused_request",
+        "a request id common to separate replies",
+    ),
     Field::dropped(
         "resource.claude-code.prompt_id",
         "the file's latest `promptId`, which no row of the line's kind takes its turn from",
@@ -736,6 +746,7 @@ const ASSISTANT: &[Field] = &[
         "core_llm_call.output_reasoning",
     ),
     Field::column("requestId", "core_llm_call.request_id"),
+    Field::column("resource.claude-code.reply_key", "core_llm_call.request_id"),
     // A fetch hook's change to the request moves the ref (2.1.325).
     Field::column("requestRef", "core_llm_call.claude_code_api_request_id"),
     Field::column(

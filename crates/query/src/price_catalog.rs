@@ -39,6 +39,17 @@ pub fn price_catalog() -> &'static PriceCatalog {
     &CATALOG
 }
 
+/// The most tokens one count of a call to `model` can hold.
+///
+/// It is ten times the context window the catalog gives the model, or ten million for a model
+/// without one. A count past it is damage, such as a number with another's digits behind it, and
+/// never usage.
+pub fn call_tokens_max(model: Option<&str>) -> u64 {
+    model
+        .and_then(|model| price_catalog().resolve(model)?.context_window_tokens)
+        .map_or(10_000_000, |window| window.saturating_mul(10))
+}
+
 /// The first day, for a price or model with no date of its own: it applies to all past usage.
 pub fn epoch_day() -> NaiveDate {
     NaiveDate::from_ymd_opt(1970, 1, 1).expect("a valid day")
@@ -1416,6 +1427,17 @@ output = "1"
         ] {
             assert_eq!(price_catalog().resolve(unknown), None, "{unknown}");
         }
+    }
+
+    #[test]
+    fn a_call_takes_at_most_ten_times_its_models_window() {
+        assert_eq!(call_tokens_max(Some("claude-opus-5-5")), 10_000_000);
+        assert_eq!(
+            call_tokens_max(Some("us.anthropic.claude-sonnet-4-5-20250929-v1:0")),
+            2_000_000
+        );
+        assert_eq!(call_tokens_max(Some("not-a-model")), 10_000_000);
+        assert_eq!(call_tokens_max(None), 10_000_000);
     }
 
     #[test]
