@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use chrono::{DateTime, Utc};
 use scry_pipeline::{
     FileContext, HarnessDef, HookSurface, JsonlTail, NativeIds, OtlpSurface, RawRecord, RawSignal,
     RootSpec, Roots, Source, SurfaceSpec, VersionRanges, envelope,
@@ -114,12 +115,18 @@ static QUEUED_AT: LazyLock<AttributeKey> = LazyLock::new(|| {
 /// with no `forkedFrom` (measured on 2.1.346 and 2.1.358). The run queues its prompt before it
 /// writes them, so a conversation line dated before that is a copy, and so is every line up to the
 /// first one dated after it. An attachment can't open the copies: a session's own `SessionStart`
-/// hooks end before its prompt is queued.
+/// hooks end before its prompt is queued. The first reply that names no requester also ends the
+/// copies once one of them named its own ([`NAMES_REQUESTER`]).
 pub(crate) static HEADLESS_FORK_COPY: LazyLock<AttributeKey> = LazyLock::new(|| {
     "claude-code.fork_copy"
         .parse()
         .expect("a valid attribute key")
 });
+
+/// What [`HEADLESS_FORK_COPY`] says once a copied reply named the session that asked for it. From
+/// 2.1.332 every copied reply does and a session's own never do, so a later reply that names none
+/// is the fork's own even when a damaged file misstates when its prompt was queued.
+const NAMES_REQUESTER: &str = "names_requester";
 
 /// A text field that is ignored, rather than failing the line, when it doesn't parse as `T`
 /// (empty, or of another type): harness records are read leniently.
@@ -149,6 +156,8 @@ struct LineContext {
     version: Option<HarnessVersion>,
     #[serde(default, rename = "promptId", deserialize_with = "lenient")]
     prompt_id: Option<NativeId>,
+    #[serde(default, rename = "requestSessionId", deserialize_with = "lenient")]
+    request_session_id: Option<NativeId>,
 }
 
 pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileContext) {
@@ -174,17 +183,30 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
 
 /// Keeps [`QUEUED_AT`] and [`HEADLESS_FORK_COPY`] for `line`.
 fn mark_fork_copy(line: &LineContext, ctx: &mut FileContext) {
+    // A damaged time would sort anywhere.
     let Some(timestamp) = &line.timestamp else {
         return;
     };
+    if timestamp.parse::<DateTime<Utc>>().is_err() {
+        return;
+    }
     match (line.kind.as_deref(), ctx.get(&QUEUED_AT)) {
         // Only a new file's run can fork: a resumed session's file names a version by then.
         (Some("queue-operation"), None) if ctx.harness_version().is_none() => {
             ctx.set(QUEUED_AT.clone(), timestamp.clone());
         }
-        (Some("user" | "assistant" | "system"), Some(queued_at)) => {
-            if timestamp.as_str() < queued_at {
-                ctx.set(HEADLESS_FORK_COPY.clone(), "true".to_owned());
+        (Some(kind @ ("user" | "assistant" | "system")), Some(queued_at)) => {
+            let is_reply = kind == "assistant";
+            let names_requester = is_reply && line.request_session_id.is_some();
+            let did_name = ctx.get(&HEADLESS_FORK_COPY) == Some(NAMES_REQUESTER);
+            let is_own_reply = is_reply && did_name && !names_requester;
+            if timestamp.as_str() < queued_at && !is_own_reply {
+                let value = if did_name || names_requester {
+                    NAMES_REQUESTER
+                } else {
+                    "true"
+                };
+                ctx.set(HEADLESS_FORK_COPY.clone(), value.to_owned());
             } else {
                 ctx.remove(&QUEUED_AT);
                 ctx.remove(&HEADLESS_FORK_COPY);
@@ -571,6 +593,40 @@ mod tests {
             ("user", "u-5", 49),
         ]);
         assert_eq!(copies, ["c-1", "u-1", "a-1", "u-2"]);
+    }
+
+    #[test]
+    fn a_forks_own_reply_ends_its_copies_when_the_queued_prompts_time_is_damaged() {
+        let fork = |queued_at: &str, own: &str| -> Vec<bool> {
+            let at = |second: u32| format!("2026-12-24T05:27:{second:02}.225Z");
+            let mut ctx = FileContext::default();
+            [
+                serde_json::json!({ "type": "queue-operation", "timestamp": queued_at }),
+                serde_json::json!({ "type": "user", "timestamp": at(1), "version": "2.1.358" }),
+                serde_json::json!({ "type": "assistant", "timestamp": at(2), "requestSessionId": "s-1" }),
+                serde_json::json!({ "type": "user", "timestamp": at(41) }),
+                serde_json::json!({ "type": own, "timestamp": at(42) }),
+                serde_json::json!({ "type": "user", "timestamp": at(43) }),
+            ]
+            .iter()
+            .map(|line| {
+                file_context(transcript_surface(), line.to_string().as_bytes(), &mut ctx);
+                ctx.get(&HEADLESS_FORK_COPY).is_some()
+            })
+            .collect()
+        };
+        let too_late = "2026-12-24T09:27:40.225Z";
+        assert_eq!(
+            fork(too_late, "assistant"),
+            [false, true, true, true, false, false]
+        );
+        // Only a reply tells whose it is.
+        assert_eq!(
+            fork(too_late, "system"),
+            [false, true, true, true, true, true]
+        );
+        // A time that isn't one dates nothing.
+        assert_eq!(fork("2026-12-24T0Q:27:40.225Z", "assistant"), [false; 6]);
     }
 
     #[test]

@@ -674,18 +674,14 @@ fn assert_intact_calls_count_once(
     } = damaged;
     let has = |trouble| history.troubles.contains(&trouble);
     let files = || history.files.iter().zip(originals).enumerate();
-    // A fork or forked subagent is known by lines before its own calls. While nothing else tells,
-    // damage to those hides its calls, can give a headless one its original's, and makes copied
-    // running totals count again, as does a copied line written once more after them.
-    let is_fork = |index: usize| match harness {
-        HarnessName::ClaudeCode => has(Trouble::HeadlessFork) && index == history.files.len() - 1,
-        HarnessName::Codex => {
-            let first_line = originals[index].bytes.split(|byte| *byte == b'\n').next();
-            first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
-        }
+    // A Codex fork or forked subagent is known by lines before its own calls. While nothing else
+    // tells, damage to those hides its calls and makes copied running totals count again, as does a
+    // copied line written once more after them.
+    let is_fork = |index: usize| {
+        let first_line = originals[index].bytes.split(|byte| *byte == b'\n').next();
+        first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
     };
     let can_hide = is_miscounted(*harness, &[Trouble::UnmarkedFork]);
-    let can_move = can_hide && has(Trouble::HeadlessFork);
     let can_repeat = is_miscounted(
         *harness,
         &[Trouble::OlderRelease, Trouble::ForkWithoutFirstLine],
@@ -726,7 +722,7 @@ fn assert_intact_calls_count_once(
                 .collect();
             let own = session_id(*harness, &call.session);
             let is_right = match sessions.as_slice() {
-                [session] => *session == own || can_move,
+                [session] => *session == own,
                 sessions => {
                     can_repeat && sessions.iter().filter(|session| **session == own).count() == 1
                 }
