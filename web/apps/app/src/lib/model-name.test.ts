@@ -15,6 +15,8 @@ describe("modelName", () => {
     ["gemini-4-helium", "Gemini 4 Helium"],
     ["gemini-4-hydrogen-high", "Gemini 4 Hydrogen High"],
     ["gemini-4-neon-high", "Gemini 4 Neon High"],
+    ["gemini-4-carbon-high", "Gemini 4 Carbon High"],
+    ["gemini-4-argon", "Gemini 4 Argon"],
     ["gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite"],
     ["gemini-3.1-pro", "Gemini 3.1 Pro"],
     ["gpt-5.4", "GPT 5.4"],
