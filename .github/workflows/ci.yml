@@ -146,3 +146,20 @@ jobs:
         env:
           RESULT: ${{ needs.browser-tests.result }}
           SHARDS: ${{ needs.browser-tests.outputs.shard1 }} ${{ needs.browser-tests.outputs.shard2 }} ${{ needs.browser-tests.outputs.shard3 }} ${{ needs.browser-tests.outputs.shard4 }}
+
+  reruns:
+    needs: [rust, stores, web, browser-tests, browser]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt > 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/test_issues.py rerun

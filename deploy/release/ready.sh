@@ -16,6 +16,14 @@ problem() {
 ci="$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --json conclusion --jq '.[0].conclusion')"
 [ "$ci" = success ] || problem "CI hasn't passed on main for $GITHUB_SHA (${ci:-not finished}): run this again once it has"
 
+# A passing rerun leaves the failure visible until its issue is resolved.
+if ! unsteady="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --paginate \
+    --jq '.[] | select(.pull_request == null and (.title | startswith("Unsteady test: "))) | .number')"; then
+    problem "cannot check open unsteady test issues: check GitHub access and issues: read permission"
+elif [ -n "$unsteady" ]; then
+    problem "open unsteady test issues: $(paste -sd, <<<"$unsteady"). Close each issue once its fix is merged, then run Release again"
+fi
+
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
 taken="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
 $(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref | ltrimstr("refs/tags/")')"
