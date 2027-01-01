@@ -4822,7 +4822,7 @@
           "type": "String"
         },
         {
-          "comment": "The model whose prices apply: the model's alias (`model_aliases`) first, then the model itself when prices hold its own rows, else the catalog model of its first matching rule, else the model itself.",
+          "comment": "The model whose prices apply: the model's alias (`model_aliases`) first, then the model itself when prices hold its own rows, else the price list's model of that name, as written or without its provider's marks and its day (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`), else the model itself, which has no price.",
           "name": "priced_model",
           "type": "String"
         },

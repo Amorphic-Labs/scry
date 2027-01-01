@@ -938,7 +938,7 @@ pub const SESSION_STEPS_CONSUMER: &str = "core.session_steps";
 
 /// The version of [`session_steps_insert_sql`]'s rule. A change to the rule, or to anything it
 /// reads, bumps it, which stores every session again.
-pub const SESSION_STEPS_VERSION: u32 = 11;
+pub const SESSION_STEPS_VERSION: u32 = 12;
 
 /// The core tables whose rows change a session's steps, as [`session_steps_insert_sql`] reads
 /// them, and the session's end fact, which settles it at once.

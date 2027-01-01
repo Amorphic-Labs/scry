@@ -52,6 +52,7 @@ pub fn metrics() -> impl Iterator<Item = MetricDef> {
         session_cost_estimated(),
         cost_reported(),
         coverage(),
+        unpriced_tokens(),
         cache_read_share(),
         cache_misses_after_idle(),
         cache_rebuild_cost(),
@@ -448,7 +449,8 @@ fn cost_estimated() -> MetricDef {
         id: "usage.cost_estimated",
         description: "Estimated cost at API list prices, per billing kind: money spent for \
                       `metered` and `overflow`, the API-equivalent value of plan usage for \
-                      `included`.",
+                      `included`. It leaves out the usage of a model without a price, which \
+                      `usage.unpriced_tokens` names with its tokens.",
         dimensions: &CALL_DIMENSIONS,
         required: &[UsageDimension::BillingKind],
         records: priced_line_records(&CALL_DIMENSIONS),
@@ -473,7 +475,8 @@ fn session_cost_estimated() -> MetricDef {
     UsageMetric {
         id: "usage.session_cost_estimated",
         description: "Estimated cost per session and billing kind, over the session's calls in \
-                      the range.",
+                      the range. It leaves out the usage of a model without a price, which \
+                      `usage.unpriced_tokens` names with its tokens.",
         dimensions: &SESSION_COST_DIMENSIONS,
         required: &[UsageDimension::BillingKind],
         records: priced_line_records(&SESSION_COST_DIMENSIONS),
@@ -558,6 +561,36 @@ fn coverage() -> MetricDef {
 
 const MODEL_HARNESS_DIMENSIONS: [UsageDimension; 2] =
     [UsageDimension::Model, UsageDimension::Harness];
+
+/// `usage.unpriced_tokens`: the tokens of the lines without an estimate, which every cost leaves
+/// out, so a cost can name the models it lacks and how much they used. A line that knows none of its
+/// counts has no estimate either, and no tokens to name.
+fn unpriced_tokens() -> MetricDef {
+    let tokens = TokenBucket::usage_columns()
+        .map(bucket_tokens_sql)
+        .collect::<Vec<_>>()
+        .join(" + ");
+    UsageMetric {
+        id: "usage.unpriced_tokens",
+        description: "The tokens no cost includes: those of the call lines whose model has no \
+                      price for them, as `usage.coverage` counts their calls.",
+        dimensions: &MODEL_HARNESS_DIMENSIONS,
+        required: &[],
+        records: format!(
+            "{} WHERE NOT ({IS_PRICED_SQL}) AND tokens > 0",
+            line_records(&MODEL_HARNESS_DIMENSIONS, &format!("{tokens} AS tokens"))
+        ),
+        value: UsageValue {
+            name: "tokens",
+            description: "The sum of the tokens over the call lines without an estimate.",
+            unit: MetricUnit::Tokens,
+            sql: sum_sql("tokens"),
+            is_additive: true,
+            empty_bucket: EmptyBucket::Zero,
+        },
+    }
+    .into_def()
+}
 
 /// `usage.cache_read_share`: the share of input-side tokens read from the prompt cache, the sum
 /// of reads over the sum of input-side tokens, never a mean of per-call shares.

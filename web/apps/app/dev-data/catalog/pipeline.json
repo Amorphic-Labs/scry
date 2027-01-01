@@ -556,493 +556,493 @@
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_artifact",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_artifact",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_codex_tool_call_cell",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_codex_tool_call_cell",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_codex_tool_call_item",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_codex_tool_call_item",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_codex_turn_cost",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_codex_turn_cost",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_compaction",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_compaction",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_error",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_error",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_hook_run",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_hook_run",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_llm_call",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_llm_call",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_llm_call_otel",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_llm_call_otel",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_message",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_message",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_billing",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_billing",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_end",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_end",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_event",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_event",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_hook",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_hook",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_orchestrator",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_orchestrator",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_tool_call",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_tool_call",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_tool_call_end",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_tool_call_end",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_tool_call_shell",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_tool_call_shell",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_turn",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_turn",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_wait",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_wait",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_wait_end",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_wait_end",
-      "version": 8
+      "version": 9
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_antigravity_generation",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_antigravity_generation",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_claude_code_llm_call_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_claude_code_llm_call_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_claude_code_span",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_claude_code_span",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_codex_tool_call_cell",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_codex_tool_call_cell",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_codex_tool_call_item",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_codex_tool_call_item",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_compaction",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_compaction",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_hook_run",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_hook_run",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_llm_call",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_llm_call",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_llm_call_otel",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_llm_call_otel",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_session_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_session_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_tool_call",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_tool_call",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_tool_call_decision",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_tool_call_decision",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_tool_call_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_tool_call_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_tool_call_otel",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_tool_call_otel",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_tool_call_shell",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_tool_call_shell",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_turn",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_turn",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_turn_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_turn_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_wait",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_wait",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "live",
       "table": "core_wait_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.session_steps",
       "pass": "backfill",
       "table": "core_wait_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "grok-build/scan",

@@ -648,6 +648,12 @@ fn billing_and_estimates_keep_only_the_evidence_each_call_has() {
             format!("{TOTAL}\tunpriced\tunpriced-z\tclaude-code\t10"),
         ]
     );
+    // Only a model without a price has tokens a cost leaves out: a call of a priced model that
+    // knows none of its counts has none to name.
+    assert_eq!(
+        metric(&ch, tenant, "usage.unpriced_tokens", DAY, None),
+        [format!("{TOTAL}\tunpriced-z\tclaude-code\t5000000")]
+    );
 }
 
 /// One Claude Code quota sample of `account` fetched at `fetched`, its five-hour window used

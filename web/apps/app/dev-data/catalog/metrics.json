@@ -3038,7 +3038,7 @@
       ]
     },
     {
-      "description": "Estimated cost at API list prices, per billing kind: money spent for `metered` and `overflow`, the API-equivalent value of plan usage for `included`.",
+      "description": "Estimated cost at API list prices, per billing kind: money spent for `metered` and `overflow`, the API-equivalent value of plan usage for `included`. It leaves out the usage of a model without a price, which `usage.unpriced_tokens` names with its tokens.",
       "dimensions": [
         {
           "class": "meta",
@@ -3161,7 +3161,7 @@
       ]
     },
     {
-      "description": "Estimated cost per session and billing kind, over the session's calls in the range.",
+      "description": "Estimated cost per session and billing kind, over the session's calls in the range. It leaves out the usage of a model without a price, which `usage.unpriced_tokens` names with its tokens.",
       "dimensions": [
         {
           "class": "meta",
@@ -3235,6 +3235,33 @@
           "is_additive": false,
           "name": "sessions",
           "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The tokens no cost includes: those of the call lines whose model has no price for them, as `usage.coverage` counts their calls.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "usage.unpriced_tokens",
+      "values": [
+        {
+          "description": "The sum of the tokens over the call lines without an estimate.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "tokens",
+          "unit": "tokens"
         }
       ]
     }

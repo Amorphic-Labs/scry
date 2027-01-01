@@ -6122,7 +6122,10 @@ async fn assert_groupings_answer_as_the_metric_route(
     shape: &str,
 ) {
     let metric = figure["metric"].as_str().expect("a metric id");
-    let is_additive = matches!(metric, "usage.cost_estimated" | "scry.tokens");
+    let is_additive = matches!(
+        metric,
+        "usage.cost_estimated" | "scry.tokens" | "usage.unpriced_tokens"
+    );
     for (period, span) in ["current", "compared"].into_iter().zip(spans) {
         let groupings = &figure[period]["groupings"];
         assert_eq!(
@@ -6193,7 +6196,8 @@ async fn the_usage_figures_route_answers_each_figure_as_the_metric_route_does() 
             "scry.tokens",
             "usage.calls",
             "usage.sessions",
-            "usage.cache_read_share"
+            "usage.cache_read_share",
+            "usage.unpriced_tokens"
         ]
     );
     for figure in figures {
@@ -6252,7 +6256,7 @@ async fn the_usage_figures_route_answers_each_figure_as_the_metric_route_does() 
     // The range alone doesn't hold call 1, which is still the tenant's first line.
     assert_eq!(answer["first_line_at"], "2026-11-01T08:10:00Z", "{answer}");
     let figures = answer["figures"].as_array().expect("figures");
-    assert_eq!(figures.len(), 5);
+    assert_eq!(figures.len(), 6);
     for figure in figures {
         let metric = figure["metric"].as_str().expect("a metric id");
         assert_eq!(figure["compared"], serde_json::Value::Null, "{metric}");

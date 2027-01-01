@@ -1245,6 +1245,7 @@ const FIGURE_METRICS = [
   "usage.calls",
   "usage.sessions",
   "usage.cache_read_share",
+  "usage.unpriced_tokens",
 ] as const;
 
 /** `metric` as the server's catalog declares it. */

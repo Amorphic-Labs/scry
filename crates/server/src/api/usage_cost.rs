@@ -1690,7 +1690,8 @@ pub(crate) struct UsageFiguresParams {
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct UsageFigures {
     /// One per figure, in the page's order: `usage.cost_estimated`, `scry.tokens`,
-    /// `usage.calls`, `usage.sessions` and `usage.cache_read_share`.
+    /// `usage.calls`, `usage.sessions` and `usage.cache_read_share`; then `usage.unpriced_tokens`,
+    /// the tokens by model that the first leaves out, which has no series when it leaves out none.
     figures: Vec<UsageFigure>,
     /// When the tenant's earliest stored call line happened, so a figure with nothing in the
     /// compared range can say whether scry held anything then; null when neither range holds a
@@ -1811,7 +1812,7 @@ fn figures_problem(err: &usage_cost::CompileFiguresError) -> Problem {
     metrics::compile_problem(source, shape, Interface::Api, range)
 }
 
-/// Answers the Usage page's five headline figures over `[from, to)`, and over
+/// Answers the Usage page's headline figures over `[from, to)`, and over
 /// `[compared_from, compared_to)` when given, in one read of their priced lines.
 #[utoipa::path(
     get,

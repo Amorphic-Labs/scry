@@ -5,9 +5,9 @@
 //! are read, [`call_lines_insert_sql`] the one place its lines and billing kind are computed, which
 //! the link loop stores per session, and [`stored_call_lines_sql`] and [`priced_call_lines_sql`]
 //! the one place a stored line's person and estimated cost are read. The records views copy them:
-//! core's `llm_calls` and `llm_usage_lines` (`scry-store`'s `20261228105809_records_views.sql`)
-//! the stored lines' read, person and prices, and usage-cost's `llm_call_idle_gaps` and
-//! `reported_costs` the counting rule. A change to any of them goes into a migration that replaces
+//! core's `llm_calls` (`scry-store`'s `20261228105809_records_views.sql`) and `llm_usage_lines`
+//! (`20270101070128_model_names.sql`) the stored lines' read, person and prices, and usage-cost's
+//! `llm_call_idle_gaps` and `reported_costs` the counting rule. A change to any of them goes into a migration that replaces
 //! those views too. [`calls_without_otel_facet_sql`] alone reads `core_llm_call` rather than
 //! [`calls_sql`]: it asks which calls a transcript or rollout recorded lack a facet, and a call
 //! counted from its facet has one. `scry-feature-changes`' `changes` reads both call tables for
@@ -21,7 +21,7 @@ use scry_schema::{
 
 use crate::link_health::current_links_sql;
 use crate::metric::{TENANT_SQL, TenantCondition, tenant_and_range_sql, ts_in_range_sql};
-use crate::price_catalog::TokenBucket;
+use crate::price_catalog::{MODEL_SPELLING, TokenBucket};
 
 /// The harness that wrote a row: its stream's owner, the label before the first dot.
 // shortcut: a dotted harness kind (`acme.agent`) reads as its first label (`acme`); upgrade with
@@ -626,8 +626,8 @@ fn current_lines_sql(
 /// - `model`, now the line's: the iteration's, else the call's; `call_model`, the call's own (the
 ///   served, else the requested), the same on each of its lines; `priced_model`, the model whose
 ///   prices apply: the model's alias (`model_aliases`) first, then the model itself when `prices`
-///   holds its own rows, else the first price catalog model whose rules match it, else the model
-///   itself; `is_aliased` when that isn't `model`.
+///   holds its own rows, else the price catalog's model of that name (`MODEL_SPELLING`), else the
+///   model itself; `is_aliased` when that isn't `model`.
 /// - The line's five buckets (nullable: null is unknown; a call's output is its row's, else its
 ///   Claude Code end fact's), `prompt_tokens` (its input side), `prompt_tier` (`base` or `long`),
 ///   `cost_estimated_nano_usd`: null when all counts are missing or a bucket with tokens has no
@@ -706,8 +706,8 @@ pub const LONG_PROMPT_ABOVE_SQL: &str =
 ///
 /// `rows` is a `SELECT` of rows with a `model`, `ts`, `service_tier`, `speed`, `region` and the
 /// five priced buckets and `cache_write_unspecified` (nullable). Beside `rows`' columns it adds `priced_model` (the model's alias first,
-/// then the model itself when prices hold its own rows, else the catalog model of its first
-/// matching rule, else the model itself), `prompt_tokens` (the row's input side), `is_aliased`,
+/// then the model itself when prices hold its own rows, else the catalog model of that name, else
+/// the model itself), `prompt_tokens` (the row's input side), `is_aliased`,
 /// `prompt_tier` as the SQL `prompt_tier` gives it (`'base'` or `'long'`, which may read
 /// [`LONG_PROMPT_ABOVE_SQL`]), `context_window_tokens` (nullable), each bucket's price in force
 /// ([`TokenBucket::price_column`], nullable), and `cost_estimated_nano_usd`: the row's tokens at
@@ -740,14 +740,16 @@ pub fn priced_rows_sql(rows: &str, prompt_tier: &str) -> String {
             model) AS named_model \
          FROM ({rows})"
     );
+    let spelled = format!(
+        "SELECT *, {} AS spelled_model FROM ({named})",
+        spelled_model_sql("named_model")
+    );
     let resolved = format!(
-        "SELECT *, \
-            if(dictGetOrNull('dict_prices', 'nano_usd_per_mtok', \
-                (named_model, 'input_uncached', '', 'standard', '', 'base'), toDate(ts)) IS NOT NULL, \
-               named_model, {CATALOG_MODEL_SQL}) AS priced_model, \
+        "SELECT *, {priced_model} AS priced_model, \
             ifNull(input_uncached, 0) + ifNull(cache_read, 0) + ifNull(cache_write_5m, 0) \
                 + ifNull(cache_write_1h, 0) + ifNull(cache_write_unspecified, 0) AS prompt_tokens \
-         FROM ({named})"
+         FROM ({spelled})",
+        priced_model = priced_model_sql(),
     );
     let tiered = format!(
         "SELECT *, toBool(priced_model != model) AS is_aliased, \
@@ -757,7 +759,7 @@ pub fn priced_rows_sql(rows: &str, prompt_tier: &str) -> String {
          FROM ({resolved})"
     );
     format!(
-        "(SELECT * EXCEPT (named_model), \
+        "(SELECT * EXCEPT (named_model, spelled_model), \
             if((ifNull(cache_write_unspecified, 0) > 0) + isNull(coalesce({counts})) + {gaps} > 0, NULL, \
                toUInt64(intDiv({costs} + 500000, 1000000))) AS cost_estimated_nano_usd \
          FROM (SELECT *{prices} FROM ({tiered})))"
@@ -772,16 +774,47 @@ impl TokenBucket {
     }
 }
 
-/// The catalog model a line's `named_model` is priced as when prices hold no rows of its own: the
-/// model of its first matching rule by position, else `named_model` itself. An unmatched
-/// `arrayFirst` gives an empty tuple, whose model is `''`. The `llm_usage_lines` view
-/// (`scry-store`'s `20261228105809_records_views.sql`) copies it.
-const CATALOG_MODEL_SQL: &str = "ifNull(nullIf(arrayFirst(rule -> multiIf( \
-        rule.2 = 'equals', named_model = rule.3, \
-        rule.2 = 'starts_with', startsWith(named_model, rule.3), \
-        position(named_model, rule.3) > 0), \
-    (SELECT arraySort(rule -> rule.1, groupArray((position, kind, pattern, model))) \
-     FROM dict_model_rules)).4, ''), named_model)";
+/// The model a row's `named_model`, an id as its provider spells it, is priced as: itself when
+/// prices hold its own rows, else the catalog model a rule names by the whole id, else the model of
+/// the name the id spells (`MODEL_SPELLING`) when prices hold that one's rows or a rule names it,
+/// else `named_model` itself, which has no price. It reads rows that have `spelled_model`, that
+/// name, beside `named_model`.
+///
+/// `PriceCatalog::resolve` names the same catalog model, and the `llm_usage_lines` view
+/// (`scry-store`'s `20270101070128_model_names.sql`) copies it.
+fn priced_model_sql() -> String {
+    let has_prices = |model: &str| {
+        format!(
+            "dictGetOrNull('dict_prices', 'nano_usd_per_mtok', \
+                ({model}, 'input_uncached', '', 'standard', '', 'base'), toDate(ts)) IS NOT NULL"
+        )
+    };
+    // The model of the first rule by position that gives the name: an unmatched `arrayFirst` gives
+    // an empty tuple, whose model is `''`.
+    let catalog_model = |name: &str| {
+        format!(
+            "nullIf(arrayFirst(rule -> rule.2 = {name}, \
+                (SELECT arraySort(rule -> rule.1, groupArray((position, \
+                    trim(TRAILING '-@' FROM pattern), model))) FROM dict_model_rules)).3, '')"
+        )
+    };
+    format!(
+        "if({own}, named_model, coalesce({by_id}, if({spelled_own}, spelled_model, {by_name}), \
+            named_model))",
+        own = has_prices("named_model"),
+        by_id = catalog_model("named_model"),
+        spelled_own = has_prices("spelled_model"),
+        by_name = catalog_model("spelled_model"),
+    )
+}
+
+/// The name of the model the SQL expression `model` holds the id of, without its provider's marks
+/// and its day (`MODEL_SPELLING`).
+fn spelled_model_sql(model: &str) -> String {
+    // The ClickHouse client takes a `?` for a value to bind, so the pattern writes it as its code.
+    let pattern = MODEL_SPELLING.replace('\\', r"\\").replace('?', r"\x3F");
+    format!(r"replaceRegexpOne({model}, '{pattern}', '\\1\\2\\3\\4\\5\\6')")
+}
 
 /// The CTEs [`attributed_calls`] reads besides `calls`, of the tenant `tenant_condition` keeps: a
 /// call's OTel facet (`otel`), looked up by the ids of the calls of the sessions `sessions` names,
@@ -1332,12 +1365,18 @@ fn price_sql(bucket: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountKind, SpendBasis, TokenBucket, kinds_sum_sql};
+    use super::{AccountKind, SpendBasis, TokenBucket, kinds_sum_sql, spelled_model_sql};
 
     #[test]
     fn stored_account_kinds_distinguish_logins_from_installs() {
         assert_eq!(AccountKind::Login.as_str(), "login");
         assert_eq!(AccountKind::Install.as_str(), "install");
+    }
+
+    #[test]
+    fn the_spelled_models_sql_binds_no_value() {
+        let sql = spelled_model_sql("model");
+        assert!(!sql.contains('?'), "{sql}");
     }
 
     #[test]
