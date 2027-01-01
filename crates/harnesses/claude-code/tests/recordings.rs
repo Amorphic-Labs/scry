@@ -241,6 +241,12 @@ fn whatever_scry_would_miss_is_named() {
             "215 output were sent, and its own outputTokens is Some(216)",
         ),
         (
+            "2.1.302/reply",
+            r#""cacheCreationInputTokens":240"#,
+            r#""cacheCreationInputTokens":241"#,
+            "240 cache_write were sent, and its own cacheCreationInputTokens is Some(241)",
+        ),
+        (
             "2.1.358/tools",
             r#""tool_use_id":"#,
             r#""novel_id":"#,
@@ -273,5 +279,26 @@ fn a_changed_count_and_an_unread_text_are_each_named() {
     assert_eq!(
         starts_after(r#""type":"text"}]"#, r#""type":"novel"}]"#),
         ["sent and not read as a message"; 2]
+    );
+}
+
+#[test]
+fn interrupted_input_counts_even_when_the_session_total_omits_it() {
+    let found = problems_after(
+        "2.1.302/interrupted",
+        r#""input_tokens":12"#,
+        r#""input_tokens":13"#,
+    );
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("sent and not counted")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("counted and not sent")),
+        "{found:?}"
     );
 }
