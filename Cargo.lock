@@ -2444,6 +2444,8 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "chrono",
  "serde_json",
+ "thiserror",
+ "zstd",
 ]
 
 [[package]]

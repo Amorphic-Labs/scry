@@ -1,0 +1,845 @@
+//! A count of the model calls in Claude Code's and Codex's session files, written apart from scry's
+//! readers so that each can check the other.
+//!
+//! It reads leniently what scry's readers read strictly, and decides what a copy is from the whole
+//! folder at once. It keeps no text. It leaves out what only the rollouts of Codex before 0.153.0
+//! hold beside their running totals: a reviewer's calls copied into the reviewed thread count
+//! twice.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use thiserror::Error;
+
+use crate::{Harness, HistoryFile, Tokens, Totals};
+
+/// A count above this is no count: ten times the prompt the largest model takes.
+const COUNT_MAX: f64 = 10_000_000.0;
+
+/// One model call, counted once however often the files repeat it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CountedCall {
+    /// The session it belongs to, as the harness names it.
+    pub session: String,
+    /// The request's id, else the message's, or the running total after it.
+    pub id: String,
+    /// The file that holds it.
+    pub path: PathBuf,
+    /// The line that completes it, counted from 1.
+    pub line: usize,
+    /// When that line was written; `None` when it doesn't say.
+    pub at: Option<DateTime<Utc>>,
+    /// Its tokens.
+    pub tokens: Tokens,
+    /// The part of its output spent reasoning.
+    pub reasoning: u64,
+}
+
+/// What one harness's files hold.
+#[derive(Clone, Debug, Default)]
+pub struct CountedFiles {
+    /// The calls, by session, then file and line.
+    pub calls: Vec<CountedCall>,
+    /// The sessions with a file, as the harness names them, whether or not they made a call.
+    pub sessions: BTreeSet<String>,
+}
+
+impl CountedFiles {
+    /// Counts `files` of `harness`.
+    pub fn of(harness: Harness, files: impl IntoIterator<Item = HistoryFile>) -> Self {
+        let mut counted = match harness {
+            Harness::ClaudeCode => claude_code(files),
+            Harness::Codex => codex(files),
+        };
+        counted.calls.sort_by(|a, b| {
+            let key = |call: &CountedCall| (call.session.clone(), call.path.clone(), call.line);
+            key(a).cmp(&key(b))
+        });
+        counted
+    }
+}
+
+/// The lines of `file` that hold a JSON value, each with its number, a last one without a newline
+/// included. Bytes that are no UTF-8 and halves of a surrogate pair are replaced, so a line that is
+/// whole but for them still counts.
+fn lines(file: &HistoryFile) -> impl Iterator<Item = (usize, Value)> {
+    let lines = file.bytes.split(|byte| *byte == b'\n').zip(1..);
+    lines.filter_map(|(line, number)| {
+        let text = String::from_utf8_lossy(line);
+        let value = serde_json::from_str(&text)
+            .or_else(|_| serde_json::from_str(&without_half_pairs(&text)))
+            .ok()?;
+        Some((number, value))
+    })
+}
+
+/// JSON text `text` with each escaped surrogate replaced by U+FFFD: a pair's other half may be
+/// missing, and no count is written with one.
+fn without_half_pairs(text: &str) -> String {
+    let mut parts = text.split("\\u");
+    let mut whole = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let is_surrogate = part
+            .get(..4)
+            .and_then(|digits| u16::from_str_radix(digits, 16).ok())
+            .is_some_and(|unit| (0xd800..0xe000).contains(&unit));
+        whole.push_str(if is_surrogate { "\\ufffd" } else { "\\u" });
+        whole.push_str(if is_surrogate { &part[4..] } else { part });
+    }
+    whole
+}
+
+/// The count `object` holds as `key`: 0 when it holds none, `None` when what it holds is no count.
+fn count(object: &Value, key: &str) -> Option<u64> {
+    match &object[key] {
+        Value::Null => Some(0),
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|count| (0.0..=COUNT_MAX).contains(count) && count.fract() == 0.0)
+            .map(|count| {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a whole number from 0 to COUNT_MAX"
+                )]
+                let count = count as u64;
+                count
+            }),
+        _ => None,
+    }
+}
+
+fn text(object: &Value, key: &str) -> Option<String> {
+    object[key].as_str().map(str::to_owned)
+}
+
+/// When `line` was written, which both harnesses say under one name.
+fn written_at(line: &Value) -> Option<DateTime<Utc>> {
+    line["timestamp"].as_str()?.parse().ok()
+}
+
+/// Where a rollout's name starts to name its thread.
+const THREAD_START: usize = "rollout-2026-08-20T09-00-00-".len();
+
+/// One of the lines a transcript writes for a call while its reply streams.
+struct TranscriptLine {
+    call: CountedCall,
+    /// Whether the line is this session's own, and not copied from another.
+    is_own: bool,
+    /// Whether the reply had ended, so its output is final.
+    has_ended: bool,
+}
+
+/// What the first line of a forked subagent's own says to it: every line before is a copy.
+const FORK_STARTED: &str = "Fork started — that fork is you.";
+
+/// A transcript repeats a call once per content block of its reply, and a fork's holds its
+/// original's calls: the original's own last line counts, or a copy's while the original is gone.
+fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
+    let mut sessions = BTreeSet::new();
+    let mut first_times: HashMap<String, String> = HashMap::new();
+    let mut by_id: BTreeMap<String, Vec<TranscriptLine>> = BTreeMap::new();
+    for file in files {
+        let mut in_file: Vec<TranscriptLine> = Vec::new();
+        for (number, line) in lines(&file) {
+            let agent = text(&line, "agentId").filter(|_| line["isSidechain"] != false);
+            let Some(session) = agent.or_else(|| text(&line, "sessionId")) else {
+                continue;
+            };
+            sessions.insert(session.clone());
+            let original = text(&line["forkedFrom"], "sessionId")
+                .or_else(|| text(&line, "requestSessionId"))
+                .filter(|original| *original != session);
+            if let (None, Some(time)) = (&original, text(&line, "timestamp")) {
+                let first = first_times.entry(session.clone()).or_insert(time.clone());
+                if time < *first {
+                    *first = time;
+                }
+            }
+            let message = &line["message"];
+            let results = message["content"].as_array().into_iter().flatten();
+            if results
+                .filter_map(|result| result["content"].as_array())
+                .flatten()
+                .any(|said| said["text"] == FORK_STARTED)
+            {
+                for copy in &mut in_file {
+                    copy.is_own = false;
+                }
+            }
+            if line["type"] != "assistant"
+                || line["isApiErrorMessage"] == true
+                || message["model"] == "<synthetic>"
+            {
+                continue;
+            }
+            let id = text(&line, "requestId").or_else(|| text(message, "id"));
+            let (Some(id), Some(mut tokens), Some(mut reasoning)) = (
+                id,
+                claude_code_tokens(&message["usage"]),
+                count(
+                    &message["usage"]["output_tokens_details"],
+                    "thinking_tokens",
+                ),
+            ) else {
+                continue;
+            };
+            // Until the reply ends its output is a placeholder, and nothing holds the real one of a
+            // reply that was stopped.
+            let has_ended = message["stop_reason"].is_string();
+            if !has_ended {
+                (tokens.output, reasoning) = (0, 0);
+            }
+            in_file.push(TranscriptLine {
+                call: CountedCall {
+                    session,
+                    id,
+                    path: file.path.clone(),
+                    line: number,
+                    at: written_at(&line),
+                    tokens,
+                    reasoning,
+                },
+                is_own: original.is_none(),
+                has_ended,
+            });
+        }
+        for line in in_file {
+            by_id.entry(line.call.id.clone()).or_default().push(line);
+        }
+    }
+    let calls = by_id
+        .into_values()
+        .filter_map(|lines| {
+            let oldest = |line: &TranscriptLine| {
+                let session = &line.call.session;
+                (first_times.get(session).cloned(), session.clone())
+            };
+            let owner = lines
+                .iter()
+                .min_by_key(|line| (!line.is_own, oldest(line)))
+                .map(|line| line.call.session.clone())?;
+            lines
+                .into_iter()
+                .filter(|line| line.call.session == owner)
+                .max_by_key(|line| {
+                    (
+                        line.has_ended,
+                        line.call.tokens.prompt(),
+                        line.call.tokens.output,
+                    )
+                })
+                .map(|line| line.call)
+        })
+        .collect();
+    CountedFiles { calls, sessions }
+}
+
+/// What `usage` counts, or the requests it was made of when it lists them.
+fn claude_code_tokens(usage: &Value) -> Option<Tokens> {
+    let requests = match usage["iterations"].as_array() {
+        Some(iterations) if !iterations.is_empty() => iterations.as_slice(),
+        _ => std::slice::from_ref(usage.as_object().map(|_| usage)?),
+    };
+    let mut tokens = Tokens::default();
+    for request in requests {
+        let one_hour = count(&request["cache_creation"], "ephemeral_1h_input_tokens")?;
+        let five_minutes = count(&request["cache_creation"], "ephemeral_5m_input_tokens")?;
+        let written = count(request, "cache_creation_input_tokens")?;
+        tokens += Tokens {
+            input_uncached: count(request, "input_tokens")?,
+            cache_read: count(request, "cache_read_input_tokens")?,
+            // What no lifetime is given for lasts five minutes.
+            cache_write_5m: written.max(five_minutes + one_hour) - one_hour,
+            cache_write_1h: one_hour,
+            output: count(request, "output_tokens")?,
+        };
+    }
+    Some(tokens)
+}
+
+/// What one thread's running totals tell.
+struct RunningTotals {
+    original: Option<String>,
+    /// Every total, with a usage record beside it or not.
+    totals: HashSet<String>,
+    /// The calls that no usage record had named yet, each under the total after it.
+    calls: Vec<CountedCall>,
+}
+
+/// A rollout names each call in a usage record, and before those existed told one only by a new
+/// running total, which a fork's file repeats from its original's. A file is the thread's that its
+/// name ends with, and when its first line names another thread, the fork's own first line is lost
+/// and the copies start at once.
+fn codex(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
+    let mut records: BTreeMap<String, CountedCall> = BTreeMap::new();
+    let mut threads: BTreeMap<String, RunningTotals> = BTreeMap::new();
+    for file in files {
+        let mut thread = thread_of(&file.path);
+        let mut original = None;
+        let mut has_opened = false;
+        let mut has_records = false;
+        let mut totals = HashSet::new();
+        let mut running: Vec<CountedCall> = Vec::new();
+        for (number, line) in lines(&file) {
+            let payload = &line["payload"];
+            let call = |session, id, usage| {
+                let (tokens, reasoning) = codex_tokens(usage)?;
+                Some(CountedCall {
+                    session,
+                    id,
+                    path: file.path.clone(),
+                    line: number,
+                    at: written_at(&line),
+                    tokens,
+                    reasoning,
+                })
+            };
+            match line["type"].as_str() {
+                Some("session_meta") if !has_opened => {
+                    has_opened = true;
+                    let named = text(payload, "id");
+                    thread = thread.or_else(|| named.clone());
+                    original = if named == thread {
+                        text(payload, "forked_from_id")
+                    } else {
+                        named
+                    };
+                }
+                Some("token_usage_record") => {
+                    has_records = true;
+                    if let (Some(session), Some(id)) =
+                        (text(payload, "thread_id"), text(payload, "response_id"))
+                        && let Some(call) = call(session, id.clone(), &payload["usage"])
+                    {
+                        records.entry(id).or_insert(call);
+                    }
+                }
+                Some("event_msg") if payload["type"] == "token_count" => {
+                    let info = &payload["info"];
+                    // A long thread's total passes what one call's count can.
+                    let total = info["total_token_usage"]["total_tokens"].as_f64();
+                    let (Some(session), Some(total)) = (&thread, total) else {
+                        continue;
+                    };
+                    totals.insert(total.to_string());
+                    if !has_records
+                        && let Some(call) = call(
+                            session.clone(),
+                            total.to_string(),
+                            &info["last_token_usage"],
+                        )
+                        && call.tokens != Tokens::default()
+                    {
+                        running.push(call);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(thread) = thread {
+            let thread = threads.entry(thread).or_insert(RunningTotals {
+                original,
+                totals: HashSet::new(),
+                calls: Vec::new(),
+            });
+            thread.totals.extend(totals);
+            thread.calls.extend(running);
+        }
+    }
+
+    // A total seen before, in the thread or in one it was forked from, is no new call.
+    let mut calls: Vec<CountedCall> = records.into_values().collect();
+    for thread in threads.values() {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut originals = HashSet::new();
+        let mut original = thread.original.as_ref();
+        while let Some(of) = original.filter(|of| originals.insert(*of))
+            && let Some(thread) = threads.get(of)
+        {
+            seen.extend(thread.totals.iter().map(|total| &**total));
+            original = thread.original.as_ref();
+        }
+        let new = thread.calls.iter().filter(|call| seen.insert(&call.id));
+        calls.extend(new.cloned());
+    }
+    CountedFiles {
+        calls,
+        sessions: threads.into_keys().collect(),
+    }
+}
+
+/// The thread a rollout's name ends with, `rollout-2026-08-20T09-00-00-<thread>.jsonl`.
+fn thread_of(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let (_, thread) = name.split_once('.')?.0.split_at_checked(THREAD_START)?;
+    Some(thread.to_owned())
+}
+
+/// Codex's `usage`, whose input holds the cached tokens, and the part of its output spent reasoning.
+fn codex_tokens(usage: &Value) -> Option<(Tokens, u64)> {
+    let cache_read = count(usage, "cached_input_tokens")?;
+    let cache_write_5m = count(usage, "cache_write_input_tokens")?;
+    let input = count(usage, "input_tokens")?;
+    let tokens = Tokens {
+        input_uncached: input.checked_sub(cache_read + cache_write_5m)?,
+        cache_read,
+        cache_write_5m,
+        cache_write_1h: 0,
+        output: count(usage, "output_tokens")?,
+    };
+    Some((tokens, count(usage, "reasoning_output_tokens")?))
+}
+
+/// One call as scry stores it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCall {
+    session: String,
+    id: String,
+    tokens: Tokens,
+    reasoning: u64,
+}
+
+/// A row that isn't one of `scry-calls.sql`'s.
+#[derive(Debug, PartialEq, Eq, Error)]
+#[error("a row without a session, an id and six counts")]
+pub struct ParseStoredCallError;
+
+impl FromStr for StoredCall {
+    type Err = ParseStoredCallError;
+
+    /// Reads a row of `scry-calls.sql`.
+    fn from_str(row: &str) -> Result<Self, Self::Err> {
+        let columns: Vec<&str> = row.split('\t').collect();
+        let [session, id, counts @ ..] = columns.as_slice() else {
+            return Err(ParseStoredCallError);
+        };
+        let counts: Result<Vec<u64>, _> = counts.iter().map(|count| count.parse()).collect();
+        let Ok(
+            [
+                input_uncached,
+                cache_read,
+                cache_write_5m,
+                cache_write_1h,
+                output,
+                reasoning,
+            ],
+        ) = counts.as_deref().map_err(|_| ParseStoredCallError)
+        else {
+            return Err(ParseStoredCallError);
+        };
+        Ok(Self {
+            session: (*session).to_owned(),
+            // scry names a call without an id of its own by all its running totals.
+            id: id.rsplit('/').next().unwrap_or(id).to_owned(),
+            tokens: Tokens {
+                input_uncached: *input_uncached,
+                cache_read: *cache_read,
+                cache_write_5m: *cache_write_5m,
+                cache_write_1h: *cache_write_1h,
+                output: *output,
+            },
+            reasoning: *reasoning,
+        })
+    }
+}
+
+/// Two counts of the same sessions. Neither holds a cost.
+#[derive(Debug, Default)]
+pub struct Comparison {
+    /// What the files hold.
+    pub files: Totals,
+    /// What scry stores of the sessions the files hold.
+    pub scry: Totals,
+    /// The sessions the two part on.
+    pub partings: Vec<Parting>,
+    /// How many of scry's sessions have no file, since a harness deletes old files.
+    pub fileless_sessions: usize,
+    /// How many of the files' calls are too new to compare.
+    pub new_calls: usize,
+}
+
+/// A session the two counts part on.
+#[derive(Debug)]
+pub struct Parting {
+    session: String,
+    files: Totals,
+    scry: Totals,
+    /// The first call they part on, in file order.
+    first: Difference,
+}
+
+#[derive(Debug)]
+enum Difference {
+    NotInScry(CountedCall),
+    Otherwise(CountedCall, StoredCall),
+    NotInFiles(StoredCall),
+}
+
+impl Comparison {
+    /// Compares what the `files` hold with what scry `stored` of them, leaving out the calls since
+    /// `end`, which scry may not have stored yet.
+    pub fn new(files: &CountedFiles, stored: &[StoredCall], end: DateTime<Utc>) -> Self {
+        let new: HashSet<(&str, &str)> = files
+            .calls
+            .iter()
+            .filter(|call| call.at.is_some_and(|at| at >= end))
+            .map(|call| (&*call.session, &*call.id))
+            .collect();
+        let is_compared = |session: &str, id: &str| !new.contains(&(session, id));
+
+        let mut sessions: BTreeMap<&str, (Vec<&CountedCall>, Vec<&StoredCall>)> = files
+            .sessions
+            .iter()
+            .map(|session| (&**session, Default::default()))
+            .collect();
+        for call in &files.calls {
+            if is_compared(&call.session, &call.id) {
+                sessions.entry(&call.session).or_default().0.push(call);
+            }
+        }
+        let mut fileless = HashSet::new();
+        for call in stored {
+            let Some((_, compared)) = sessions.get_mut(&*call.session) else {
+                fileless.insert(&*call.session);
+                continue;
+            };
+            if is_compared(&call.session, &call.id) {
+                compared.push(call);
+            }
+        }
+
+        let mut comparison = Self {
+            fileless_sessions: fileless.len(),
+            new_calls: new.len(),
+            ..Self::default()
+        };
+        for (session, (found, stored)) in sessions {
+            let files = sum(found.iter().map(|call| (call.tokens, call.reasoning)));
+            let scry = sum(stored.iter().map(|call| (call.tokens, call.reasoning)));
+            comparison.files += files;
+            comparison.scry += scry;
+            if let Some(first) = first_difference(&found, &stored) {
+                comparison.partings.push(Parting {
+                    session: session.to_owned(),
+                    files,
+                    scry,
+                    first,
+                });
+            }
+        }
+        comparison
+    }
+}
+
+/// The first of the `found` calls that `stored` lacks or has otherwise, else one it has beyond them;
+/// a call stored twice is one too many.
+fn first_difference(found: &[&CountedCall], stored: &[&StoredCall]) -> Option<Difference> {
+    let mut unmatched: BTreeMap<&str, Vec<&StoredCall>> = BTreeMap::new();
+    for call in stored {
+        unmatched.entry(&call.id).or_default().push(call);
+    }
+    for call in found {
+        let Some(stored) = unmatched.get_mut(&*call.id).and_then(Vec::pop) else {
+            return Some(Difference::NotInScry((*call).clone()));
+        };
+        if (stored.tokens, stored.reasoning) != (call.tokens, call.reasoning) {
+            return Some(Difference::Otherwise((*call).clone(), stored.clone()));
+        }
+    }
+    let extra = unmatched.into_values().flatten().next()?;
+    Some(Difference::NotInFiles(extra.clone()))
+}
+
+fn sum(calls: impl Iterator<Item = (Tokens, u64)>) -> Totals {
+    let mut totals = Totals::default();
+    for (tokens, reasoning) in calls {
+        totals += Totals {
+            calls: 1,
+            tokens,
+            reasoning,
+            cost_nano_usd: 0,
+        };
+    }
+    totals
+}
+
+impl fmt::Display for Parting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            session,
+            files,
+            scry,
+            first,
+        } = self;
+        writeln!(f, "session {session}\n  files: {files}\n  scry:  {scry}")?;
+        let at = |call: &CountedCall| format!("{}:{}", call.path.display(), call.line);
+        match first {
+            Difference::NotInScry(call) => {
+                write!(f, "  {}: scry has no call {}", at(call), call.id)
+            }
+            Difference::Otherwise(call, stored) => write!(
+                f,
+                "  {}: call {} is {} (reasoning {}), and scry has {} (reasoning {})",
+                at(call),
+                call.id,
+                call.tokens,
+                call.reasoning,
+                stored.tokens,
+                stored.reasoning
+            ),
+            Difference::NotInFiles(stored) => {
+                write!(
+                    f,
+                    "  scry has call {} once more than this session's files do",
+                    stored.id
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{History, Trouble};
+
+    /// A count of `history`'s files as its own totals give it, without the cost.
+    fn counted(harness: Harness, history: &History) -> BTreeMap<String, Totals> {
+        let mut totals: BTreeMap<String, Totals> = BTreeMap::new();
+        for call in CountedFiles::of(harness, history.files.clone()).calls {
+            *totals.entry(call.session).or_default() +=
+                sum(std::iter::once((call.tokens, call.reasoning)));
+        }
+        totals
+    }
+
+    #[test]
+    fn every_trouble_counts_as_the_history_was_made() {
+        for harness in Harness::ALL {
+            let alone = Trouble::of(harness).iter().map(std::slice::from_ref);
+            // Two kinds of rollout can't be written at once, and both are counted alone.
+            let all: Vec<Trouble> = Trouble::of(harness)
+                .iter()
+                .copied()
+                .filter(|trouble| *trouble != Trouble::OlderRelease)
+                .collect();
+            for (troubles, seed) in alone
+                .chain([&[][..], &all])
+                .flat_map(|troubles| (0..20).map(move |seed| (troubles, seed)))
+            {
+                let history = History::invent(harness, troubles, seed);
+                let expected: BTreeMap<String, Totals> = history
+                    .totals()
+                    .into_iter()
+                    .map(|(session, totals)| {
+                        let unpriced = Totals {
+                            cost_nano_usd: 0,
+                            ..totals
+                        };
+                        (session.to_owned(), unpriced)
+                    })
+                    .collect();
+                assert_eq!(
+                    counted(harness, &history),
+                    expected,
+                    "{harness:?} {troubles:?}, seed {seed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_call_is_found_on_the_line_the_history_wrote_it() {
+        for harness in Harness::ALL {
+            let troubles = [Trouble::Resume, Trouble::Fork, Trouble::HalfAnEmoji];
+            let history = History::invent(harness, &troubles, 1);
+            let mut expected: Vec<_> = history
+                .calls
+                .iter()
+                .map(|call| (&*call.id, &*history.files[call.file].path, call.line))
+                .collect();
+            let calls = CountedFiles::of(harness, history.files.clone()).calls;
+            let mut found: Vec<_> = calls
+                .iter()
+                .map(|call| (&*call.id, &*call.path, call.line))
+                .collect();
+            expected.sort_unstable();
+            found.sort_unstable();
+            assert_eq!(found, expected, "{harness:?}");
+        }
+    }
+
+    /// The calls of `files` as scry would store them.
+    fn stored(files: &CountedFiles) -> Vec<StoredCall> {
+        let rows = files.calls.iter().map(stored_row);
+        rows.map(|row| row.parse().expect("a row")).collect()
+    }
+
+    /// Compares every call, however new.
+    fn compared(files: &CountedFiles, stored: &[StoredCall]) -> Comparison {
+        Comparison::new(files, stored, DateTime::<Utc>::MAX_UTC)
+    }
+
+    #[test]
+    fn a_comparison_names_the_line_the_counts_part_on() {
+        let history = History::invent(Harness::ClaudeCode, &[], 3);
+        let files = CountedFiles::of(Harness::ClaudeCode, history.files);
+        let stored = stored(&files);
+        let same = compared(&files, &stored);
+        assert_eq!(same.files, same.scry);
+        assert!(same.partings.is_empty(), "{:?}", same.partings);
+
+        let last = files.calls.last().expect("a call");
+        let place = format!("{}:{}: ", last.path.display(), last.line);
+        let missing = compared(&files, &stored[..stored.len() - 1]);
+        let [parting] = &*missing.partings else {
+            panic!("one session: {missing:?}")
+        };
+        let said = parting.to_string();
+        assert!(said.contains(&format!("{place}scry has no call")), "{said}");
+
+        let mut otherwise = stored.clone();
+        otherwise.last_mut().expect("a call").tokens.output += 1;
+        let said = compared(&files, &otherwise).partings[0].to_string();
+        assert!(said.contains(&format!("{place}call {}", last.id)), "{said}");
+
+        // A session whose file is gone says nothing against either count.
+        let gone = compared(&CountedFiles::default(), &stored);
+        assert_eq!((gone.fileless_sessions, gone.partings.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_call_stored_twice_is_one_too_many() {
+        for harness in Harness::ALL {
+            let history = History::invent(harness, &[], 3);
+            let files = CountedFiles::of(harness, history.files);
+            let twice = [stored(&files), stored(&files)].concat();
+            let comparison = compared(&files, &twice);
+            assert_eq!(comparison.scry.calls, 2 * comparison.files.calls);
+            let [parting] = &*comparison.partings else {
+                panic!("one session: {comparison:?}")
+            };
+            let said = parting.to_string();
+            assert!(
+                said.contains("once more than this session's files do"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn calls_stored_in_a_fork_that_made_none_are_too_many() {
+        for harness in Harness::ALL {
+            // A fork that was opened and never answered: its file ends before its first reply.
+            let mut history = History::invent(harness, &[Trouble::Fork], 2);
+            let fork = history.files.len() - 1;
+            let own = history.calls.iter().find(|call| call.file == fork);
+            let own = own.expect("the fork's first call");
+            let text = String::from_utf8_lossy(&history.files[fork].bytes);
+            let before = text.lines().take_while(|line| !line.contains(&own.id));
+            let bytes = before.flat_map(|line| [line, "\n"]).collect::<String>();
+            history.files[fork].bytes = bytes.into_bytes();
+            let fork = own.session.clone();
+
+            let files = CountedFiles::of(harness, history.files);
+            assert!(files.calls.iter().all(|call| call.session != fork));
+            let mut stored = stored(&files);
+            assert!(compared(&files, &stored).partings.is_empty());
+
+            let again: Vec<_> = stored
+                .iter()
+                .map(|call| StoredCall {
+                    session: fork.clone(),
+                    ..call.clone()
+                })
+                .collect();
+            stored.extend(again);
+            let comparison = compared(&files, &stored);
+            assert_eq!(comparison.fileless_sessions, 0, "{harness:?}");
+            let sessions: Vec<&str> = comparison
+                .partings
+                .iter()
+                .map(|parting| &*parting.session)
+                .collect();
+            assert_eq!(sessions, [&*fork], "{harness:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_made_since_the_rows_were_read_is_left_out() {
+        let history = History::invent(Harness::ClaudeCode, &[Trouble::ModelChange], 3);
+        let files = CountedFiles::of(Harness::ClaudeCode, history.files);
+        let stored = stored(&files);
+        let last = files.calls.last().expect("a call");
+        let end = last.at.expect("a line's time");
+        // Whether scry had stored it by then or not.
+        for stored in [&*stored, &stored[..stored.len() - 1]] {
+            let comparison = Comparison::new(&files, stored, end);
+            assert!(comparison.partings.is_empty(), "{comparison:?}");
+            assert_eq!(comparison.new_calls, 1);
+            assert_eq!(comparison.scry.calls, files.calls.len() as u64 - 1);
+        }
+    }
+
+    /// `call` as `scry-calls.sql` prints it.
+    fn stored_row(call: &CountedCall) -> String {
+        let Tokens {
+            input_uncached,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            output,
+        } = call.tokens;
+        let (session, id, reasoning) = (&call.session, &call.id, call.reasoning);
+        format!(
+            "{session}\t{id}\t{input_uncached}\t{cache_read}\t{cache_write_5m}\t{cache_write_1h}\t{output}\t{reasoning}"
+        )
+    }
+
+    #[test]
+    fn a_thread_counts_on_past_a_total_no_call_can_reach() {
+        let usage = |total: u64| {
+            serde_json::json!({
+                "input_tokens": 400_000, "cached_input_tokens": 300_000, "output_tokens": 50,
+                "total_tokens": total,
+            })
+        };
+        let total = |total: u64| {
+            let info = serde_json::json!({
+                "total_token_usage": usage(total), "last_token_usage": usage(400_050),
+            });
+            serde_json::json!({
+                "type": "event_msg", "payload": { "type": "token_count", "info": info },
+            })
+        };
+        let lines = [
+            serde_json::json!({ "type": "session_meta", "payload": { "id": "thread" } }),
+            total(9_800_000),
+            total(10_200_050),
+            total(10_200_050),
+        ];
+        let file = HistoryFile {
+            path: PathBuf::from("rollout.jsonl"),
+            bytes: lines.map(|line| line.to_string()).join("\n").into_bytes(),
+        };
+        let calls = CountedFiles::of(Harness::Codex, [file]).calls;
+        let found: Vec<_> = calls.iter().map(|call| (&*call.id, call.line)).collect();
+        assert_eq!(found, [("9800000", 2), ("10200050", 3)]);
+    }
+
+    #[test]
+    fn only_a_whole_row_is_a_call() {
+        for row in ["", "s\tr", "s\tr\t1\t2\t3\t4\t5", "s\tr\t1\t2\t3\t4\t5\t-6"] {
+            assert_eq!(
+                row.parse::<StoredCall>(),
+                Err(ParseStoredCallError),
+                "{row:?}"
+            );
+        }
+    }
+}

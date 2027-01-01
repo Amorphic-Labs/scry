@@ -573,6 +573,17 @@ raw-sample hours: services-up
 data-health:
     DATA_HEALTH_SECRETS="{{state_dir}}/secrets.env" deploy/data-health/run.sh
 
+# Counts Claude Code's and Codex's session files on this machine with a program that shares no code
+# with scry's readers, and prints both totals and, for each session they part on, the file and line
+# of the first call that differs. It fails when one does, and compares nothing when the install's
+# rows can't be read. It leaves out the calls of the last ten minutes, which scry may still be adding
+# up. The install is read through the data-health scorecard's read-only query.sh.
+# Compare the install's totals with a separate count of this machine's session files.
+verify-totals:
+    read_at="$(date +%s)"; rows="$(mktemp)"; trap 'rm "$rows"' EXIT; \
+    DATA_HEALTH_SECRETS="{{state_dir}}/secrets.env" crates/known-totals/examples/scry-calls.sh > "$rows"; \
+    cargo run --locked -q --release -p scry-known-totals --example verify-totals -- "$read_at" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${CODEX_HOME:-$HOME/.codex}" < "$rows"
+
 # Writes deploy/data-health/declared-fields.tsv. The same test, run without the variable by
 # `test scry-cli`, fails when it is stale.
 # Rewrite the declared fields the scorecard reads.
