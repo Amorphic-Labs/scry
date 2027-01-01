@@ -13,7 +13,7 @@ use scry_schema::{SessionState, TurnStarter};
 #[test]
 #[ignore = "reads this machine's real transcripts"]
 #[expect(clippy::print_stdout, reason = "manual aggregate counts only")]
-fn finished_turns_followed_by_an_automatic_turn() {
+fn real_transcripts_finished_turns_followed_by_an_automatic_turn() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("home directory"));
     let config =
         std::env::var_os("CLAUDE_CONFIG_DIR").map_or_else(|| home.join(".claude"), PathBuf::from);
