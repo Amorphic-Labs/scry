@@ -207,14 +207,13 @@ web-check:
     LC_ALL=en_US.UTF-8 vp test run --passWithNoTests
 
 # Load every route in Chromium on the synthetic data sets at phone, laptop and desktop widths, as
-# CI's browser job does, against a dev server on a port Portless picks, or on Playwright's default
-# port where Portless isn't installed, as in CI. The first run downloads Chromium's headless shell
+# CI's browser job does, against the static build. The first run downloads Chromium's headless shell
 # into Playwright's cache; CI also installs its system packages.
-# Load every route in a real browser, as CI's browser job does.
 [working-directory: 'web/apps/app']
-web-browser:
+web-browser shard='1/1':
     pnpm exec playwright install ${CI:+--with-deps} --only-shell chromium
-    if command -v portless >/dev/null; then portless run --name scry-browser pnpm exec playwright test; else pnpm exec playwright test; fi
+    pnpm run build
+    if command -v portless >/dev/null; then portless run --name scry-browser pnpm exec playwright test --shard={{quote(shard)}}; else pnpm exec playwright test --shard={{quote(shard)}}; fi
 
 # Apply formatter and lint autofixes. Leftover warnings must not block fixes; rust-check denies them.
 fix: fix-web
