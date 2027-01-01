@@ -8,13 +8,14 @@ mod plan;
 mod quota;
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
-    FileContext, HarnessDef, HookSurface, JsonlTail, NativeIds, OtlpSurface, RawRecord, RawSignal,
-    RootSpec, Roots, Source, SurfaceSpec, VersionRanges, envelope,
+    FileContext, HarnessDef, HookSurface, JsonlTail, NativeIds, OtlpSurface, RawLog, RawRecord,
+    RawSignal, RootSpec, Roots, Source, SurfaceSpec, VersionRanges, envelope,
 };
 use scry_schema::{AttributeKey, ExtId, HarnessKind, HarnessVersion, NativeId, StreamName};
 use serde::{Deserialize, Deserializer};
@@ -219,7 +220,7 @@ fn mark_fork_copy(line: &LineContext, ctx: &mut FileContext) {
 pub(crate) fn ids(raw: &RawRecord) -> NativeIds {
     let stream = raw.stream.as_str();
     match &raw.signal {
-        RawSignal::Log(log) if stream == TRANSCRIPT => transcript_ids(&log.body, &raw.resource),
+        RawSignal::Log(log) if stream == TRANSCRIPT => transcript_ids(log, &raw.resource),
         RawSignal::Log(log) if stream == HOOK => hook_ids(&log.body),
         RawSignal::Log(log) if stream == OTEL => otel_ids(&log.attributes, "agent_id"),
         RawSignal::Span(span) if stream == OTEL => {
@@ -267,14 +268,21 @@ pub(crate) fn workflow_run_id(raw: &RawRecord) -> Option<NativeId> {
 }
 
 /// A transcript line's ids. A subagent's line names its own session as `agentId` and its
-/// parent's as `sessionId`; a line's message is its `uuid`.
-fn transcript_ids(body: &str, resource: &std::collections::BTreeMap<String, String>) -> NativeIds {
-    let line = serde_json::from_str::<Map<String, Value>>(body).unwrap_or_default();
+/// parent's as `sessionId`, and a line that names neither, such as one cut short, is in the sessions
+/// its file names; a line's message is its `uuid`.
+fn transcript_ids(
+    log: &RawLog,
+    resource: &std::collections::BTreeMap<String, String>,
+) -> NativeIds {
+    let line = serde_json::from_str::<Map<String, Value>>(&log.body).unwrap_or_default();
     let agent = id_in(&line, "agentId");
     let is_sidechain = line.get("isSidechain").and_then(Value::as_bool);
     let session = id_in(&line, "sessionId");
     let (session, parent_session) = if let Some(agent) = line_agent(agent.as_ref(), is_sidechain) {
         (Some(agent.clone()), session)
+    } else if session.is_none() {
+        let file = log.attributes.get(envelope::FILE);
+        file.map_or((None, None), |path| sessions_of(Path::new(path)))
     } else {
         // A session replay reads only records indexed under that session.
         let requester = id_in(&line, "requestSessionId");
@@ -310,6 +318,24 @@ pub(crate) fn copied_request<'a>(
     }
     let session = session?;
     requester.filter(|id| *id != session)
+}
+
+/// The session whose transcript `path` is, and a subagent's parent: `<session>.jsonl`, or
+/// `agent-<id>.jsonl` somewhere below `<session>/subagents`.
+pub(crate) fn sessions_of(path: &Path) -> (Option<NativeId>, Option<NativeId>) {
+    let id = |name: Option<&OsStr>| name?.to_str()?.parse().ok();
+    let file = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    let plain = file.strip_suffix(".zst").unwrap_or(file);
+    let name = plain.strip_suffix(".jsonl").unwrap_or(plain);
+    let Some(agent) = name.strip_prefix("agent-") else {
+        return (name.parse().ok(), None);
+    };
+    let parent = path
+        .ancestors()
+        .find(|folder| folder.ends_with("subagents"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name);
+    (agent.parse().ok(), id(parent))
 }
 
 /// The prompt whose turn a transcript line is in: its own `promptId`, else the file's latest,
@@ -710,6 +736,41 @@ mod tests {
                 (named.session, named.parent_session),
                 (Some(native(session)), parent.map(native)),
                 "{agent:?} {is_sidechain:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_that_names_no_session_is_in_its_files() {
+        let cut = r#"{"type":"assistant","sessionId":"s-1","message":{"role":"assi"#;
+        let blob = r#"{"type":"api-request-blob"}"#;
+        let named = r#"{"type":"user","sessionId":"s-2"}"#;
+        for (body, path, (session, parent)) in [
+            (cut, "/h/projects/p/s-1.jsonl", ("s-1", None)),
+            (cut, "/h/projects/p/s-1.jsonl.zst", ("s-1", None)),
+            (
+                cut,
+                "/h/projects/p/s-1/subagents/agent-a1.jsonl.zst",
+                ("a1", Some("s-1")),
+            ),
+            (blob, "/h/projects/p/s-1.jsonl", ("s-1", None)),
+            (named, "/h/projects/p/s-1.jsonl", ("s-2", None)),
+            (
+                cut,
+                "/h/projects/p/s-1/subagents/agent-a1.jsonl",
+                ("a1", Some("s-1")),
+            ),
+            (
+                cut,
+                "/h/projects/p/s-1/subagents/workflows/w-1/agent-a1.jsonl",
+                ("a1", Some("s-1")),
+            ),
+        ] {
+            let named = ids(&log(TRANSCRIPT, body, &[(envelope::FILE, path)]));
+            assert_eq!(
+                (named.session, named.parent_session),
+                (Some(native(session)), parent.map(native)),
+                "{path}: {body}"
             );
         }
     }
