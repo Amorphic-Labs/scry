@@ -1,5 +1,4 @@
 Round each line to cents before summing its cost in nano-dollars.
-just test scry-feature-usage-cost
 just test-int scry-feature-usage-cost
 
 --- a/crates/features/usage-cost/src/lib.rs

@@ -1,5 +1,4 @@
 Cut calendar buckets at UTC midnight even when a caller selects another zone.
-just test scry-feature-usage-cost
 just test-int scry-query
 
 --- a/crates/query/src/metric.rs

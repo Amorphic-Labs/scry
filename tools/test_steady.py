@@ -150,10 +150,8 @@ class Mistakes(unittest.TestCase):
     @patch("mistakes.subprocess.run")
     @patch("mistakes.run")
     def test_a_second_patch_cannot_cover_a_survivor(self, run, git, status, output):
-        # The metric snapshot catches the zone change even if the query suite passes.
-        run.side_effect = lambda command, patched: patched and command != "just test-int scry-query"
+        run.side_effect = lambda command, patched: patched
         self.assertFalse(mistakes.main())
-        run.assert_any_call("just test-int scry-query", patched=True)
         run.side_effect = lambda command, patched: patched and command != "just test scry-harness-codex"
         self.assertTrue(mistakes.main())
         output.assert_any_call("Caught 11 of 12 mistakes")

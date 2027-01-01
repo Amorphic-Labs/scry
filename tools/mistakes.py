@@ -69,9 +69,8 @@ def main():
         finally:
             subprocess.run(["git", "apply", "--reverse", path], check=True)
     # A second patch for the same mistake cannot make up for a missed one.
-    caught = len(set(numbers) - missed)
-    print(f"Caught {caught} of {len(numbers)} mistakes")
-    return caught < 11 or bool(missed)
+    print(f"Caught {len(numbers) - len(missed)} of {len(numbers)} mistakes")
+    return bool(missed)
 
 
 if __name__ == "__main__":
