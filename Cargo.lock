@@ -2139,6 +2139,7 @@ dependencies = [
  "rustc-hash",
  "rustix",
  "scry-connector-t3code",
+ "scry-count",
  "scry-harness-claude-code",
  "scry-harness-codex",
  "scry-harness-grok-build",
@@ -2247,6 +2248,7 @@ name = "scry-count"
 version = "0.1.0-alpha.2"
 dependencies = [
  "chrono",
+ "proptest",
  "regex",
  "scry-schema",
  "serde",

@@ -339,6 +339,10 @@ openapi:
     cd web && vp run @scry/api#generate
     just fix-web
 
+# Count on two processors and enforce the weekly time and size limits.
+count-budget:
+    SCRY_COUNT_STRICT=1 taskset -c 0,1 cargo test --release --locked -p scry-count --lib seven_hundred_thousand_calls_fit_the_budget -- --nocapture
+
 # Write the server's catalogs (metrics, SQL schema, built-in monitors, seed prices, pipeline) to
 # web/apps/app/dev-data/catalog/, which the dev server's synthetic data reads. The same test, run
 # without the variable by `test-int scry-server` and CI's stores job, fails when they are stale.
