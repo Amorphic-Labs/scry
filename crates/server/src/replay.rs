@@ -1609,10 +1609,14 @@ impl Runner {
         let tail_stage_time = stopwatch.lap();
         let counts = writer.take_range_count_rows(harness);
         let rederived = swap_kind.rederived(sessions);
-        let staged = clickhouse
+        let mut staged = clickhouse
             .read_staged_swap(&scope)
             .await
             .map_err(ReplayError::Swap)?;
+        // A secret purge must also clear rows whose masked record no longer names a session.
+        if swap_kind == SwapKind::Replay {
+            staged.keep_unread_copies(&counts);
+        }
         swap(stores, queued, staged, rederived, &tail, swap_kind, counts).await?;
         let swap_time = stopwatch.lap();
 

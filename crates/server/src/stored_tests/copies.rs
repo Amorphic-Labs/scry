@@ -17,6 +17,16 @@ fn reply(session: &str, requester: Option<&str>) -> String {
 }
 
 impl Replaying {
+    async fn seed_copies(&self) {
+        let migration =
+            include_str!("../../../store/migrations/clickhouse/20270101230356_call_copies.sql");
+        client_on(&self.database)
+            .query(migration.trim().trim_end_matches(';'))
+            .execute()
+            .await
+            .expect("seeds the copy table");
+    }
+
     async fn stored_request(&self, session: SessionId) -> CallCopyRow {
         let rows = self
             .stores
@@ -110,15 +120,8 @@ async fn a_replayed_fork_counts_with_the_seed_until_the_original_replays() {
     r.normalize(&harness).await;
 
     // Recreate the upgrade from the conversation rows in this test's own database.
-    let migration =
-        include_str!("../../../store/migrations/clickhouse/20270101230356_call_copies.sql");
-    let client = client_on(&r.database);
     for _ in 0..2 {
-        client
-            .query(migration.trim().trim_end_matches(';'))
-            .execute()
-            .await
-            .expect("seeds the table, also on retry");
+        r.seed_copies().await;
     }
     r.replay_holder(&harness, fork).await;
     let seed = r.stored_request(original).await;
@@ -140,6 +143,35 @@ async fn a_replayed_fork_counts_with_the_seed_until_the_original_replays() {
     assert!(replaced.header.normalizer_version > 0);
     assert_eq!(replaced.message_key, copy.message_key);
     assert_eq!(r.stored_request(fork).await, copy);
+    r.replay_holder(&harness, fork).await;
+    assert_eq!(r.stored_request(fork).await, copy);
+    assert_eq!(r.stored_request(original).await, replaced);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn replay_keeps_a_seed_when_its_raw_records_are_gone() {
+    let r = Replaying::new("seed-without-raw").await;
+    let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+    let stream = "claude-code.transcript".parse().expect("a valid stream");
+    let session = SessionId::derive(
+        Owner::Harness(&harness.def().kind),
+        &[&"original".parse().expect("session")],
+    );
+    r.insert_on(&stream, &[(r.tenant, &reply("original", None))])
+        .await;
+    r.normalize(&harness).await;
+    r.seed_copies().await;
+    let seed = r.stored_request(session).await;
+    assert_eq!(seed.header.normalizer_version, 0);
+    client_on(&r.database)
+        .query("DELETE FROM raw_otel_logs WHERE tenant_id = {tenant:UUID} SETTINGS lightweight_deletes_sync = 2")
+        .param("tenant", r.tenant.to_string())
+        .execute()
+        .await
+        .expect("deletes just the raw records");
+    r.replay_holder(&harness, session).await;
+    assert_eq!(r.stored_request(session).await, seed);
 }
 
 #[tokio::test]

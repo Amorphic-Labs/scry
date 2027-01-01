@@ -1225,6 +1225,7 @@ struct ScopeSession {
 #[must_use]
 pub struct StagedSwap<'a> {
     scope: &'a ReplayScope,
+    copy_scope: Option<ReplayScope>,
     tables: Vec<ScopeTable>,
 }
 
@@ -1237,6 +1238,41 @@ impl<'a> StagedSwap<'a> {
     /// Every table that can gain or lose rows, including a table with no staged rows.
     pub fn tables(&self) -> BTreeSet<CoreTable> {
         self.tables.iter().map(|entry| entry.table).collect()
+    }
+
+    /// Keep seeds and retained usage when the index listed a session but its
+    /// raw records are gone. A reader can legitimately produce no copies.
+    pub fn keep_unread_copies(&mut self, counts: &[PipelineRangeRow]) {
+        let ReplayScope::Sessions {
+            tenant_id,
+            session_ids,
+            streams,
+        } = self.scope
+        else {
+            return;
+        };
+        let Some(copies) = self
+            .tables
+            .iter()
+            .find(|entry| entry.table == CoreTable::CallCopy)
+        else {
+            return;
+        };
+        // The requester is counted. A separate holder has only staged copies.
+        let read: BTreeSet<_> = counts
+            .iter()
+            .filter_map(|row| row.session_id)
+            .chain(copies.staged_bytes.keys().copied())
+            .collect();
+        self.copy_scope = Some(ReplayScope::Sessions {
+            tenant_id: *tenant_id,
+            session_ids: session_ids
+                .iter()
+                .copied()
+                .filter(|id| read.contains(id))
+                .collect(),
+            streams: streams.clone(),
+        });
     }
 }
 
@@ -1691,7 +1727,12 @@ impl ClickHouse {
     ) -> Result<(), ClickHouseError> {
         let budget_bytes = CORE_INSERT_BUDGET_BYTES.to_string();
         let budget_bytes = budget_bytes.as_str();
-        let StagedSwap { scope, tables } = swap;
+        let StagedSwap {
+            scope,
+            copy_scope,
+            tables,
+        } = swap;
+        let copies = copy_scope.as_ref().unwrap_or(scope);
         // ClickHouse runs a dropped request's query to its end, so a failed table returns only
         // once every other begun table's swap has ended, rather than leave one to land after a
         // retry's.
@@ -1700,6 +1741,11 @@ impl ClickHouse {
                 table,
                 staged_bytes,
             } = scope_table;
+            let scope = if table == CoreTable::CallCopy {
+                copies
+            } else {
+                scope
+            };
             for group in scope.swap_groups(&staged_bytes, group_bytes) {
                 self.swap_table(&group, table, budget_bytes).await?;
             }
@@ -1870,6 +1916,7 @@ impl ClickHouse {
             .collect();
         Ok(StagedSwap {
             scope,
+            copy_scope: None,
             tables: scope_tables,
         })
     }
