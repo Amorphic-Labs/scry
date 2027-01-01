@@ -111,6 +111,23 @@ checksum_source = "mise-versions"
 url = "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/EmbarkStudios/cargo-about/releases/assets/677829608"
 
+[[tools."github:mozilla/cargo-vet"]]
+version = "0.10.5"
+backend = "github:mozilla/cargo-vet"
+specifiers = ["0.10.5"]
+
+[tools."github:mozilla/cargo-vet"."platforms.linux-x64"]
+checksum = "sha256:b4f365ae6acf5f4600e3d4f39102e1ea01228e8b91690ca928324a0aadc267ae"
+checksum_source = "mise-versions"
+url = "https://github.com/mozilla/cargo-vet/releases/download/v0.10.5/cargo-vet-x86_64-unknown-linux-gnu.tar.xz"
+url_api = "https://api.github.com/repos/mozilla/cargo-vet/releases/assets/865988106"
+
+[tools."github:mozilla/cargo-vet"."platforms.macos-arm64"]
+checksum = "sha256:fdbd9cdff575bb3f326482d9e899c13236c90714291fce623c2afee0832d81da"
+checksum_source = "mise-versions"
+url = "https://github.com/mozilla/cargo-vet/releases/download/v0.10.5/cargo-vet-aarch64-apple-darwin.tar.xz"
+url_api = "https://api.github.com/repos/mozilla/cargo-vet/releases/assets/865988050"
+
 [[tools."github:nextest-rs/nextest"]]
 version = "0.9.148"
 backend = "github:nextest-rs/nextest"

@@ -2,3 +2,4 @@
 Cargo.lock linguist-generated
 pnpm-lock.yaml linguist-generated
 deploy/data-health/declared-fields.tsv linguist-generated
+supply-chain/imports.lock linguist-generated

@@ -70,4 +70,13 @@ published "6 days ago"
 refuses "a crate younger than a week" "new@2.0.0, published" recipe crate-age
 passes "a young crate listed for its security fix" recipe young_crates="new@2.0.0" crate-age
 
+git init -q "$work/tree" && cd "$work/tree" && mkdir supply-chain
+list() { printf '[[exemptions.%s]]\nversion = "%s"\n\n' "$@" >supply-chain/config.toml; }
+list serde 1.0.0 tokio 1.0.0
+refuses "no main to compare the list with" "no origin/main" recipe crate-audits
+git add -A && git -c user.name=test -c user.email=test@example.com commit -qm base && git update-ref refs/remotes/origin/main HEAD
+list serde 2.0.0
+passes "a list of unaudited crates that got shorter" recipe crate-audits
+list serde 1.0.0 tokio 1.0.0 left-pad 1.0.0
+refuses "a crate that joins the list of unaudited ones" "left-pad" recipe crate-audits
 echo "all dependency check tests passed"

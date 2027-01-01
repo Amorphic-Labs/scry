@@ -63,7 +63,7 @@ check-changed:
     changed="$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)"
     metadata="$(cargo metadata --no-deps --format-version 1 --locked)"
     workspace=""
-    if grep -qxE 'Cargo\.(toml|lock)|rust-toolchain\.toml|(clippy|deny)\.toml|\.config/nextest\.toml' <<<"$changed"; then
+    if grep -qxE 'Cargo\.(toml|lock)|rust-toolchain\.toml|(clippy|deny)\.toml|\.config/nextest\.toml|supply-chain/.*' <<<"$changed"; then
         workspace=1
         crates="$(jq -r '.packages[].name' <<<"$metadata")"
     else
@@ -119,9 +119,9 @@ rust-check:
     cargo insta test --workspace --test-runner nextest --unreferenced reject --check
 
 # The dependency policy (deny.toml), unused dependencies, and what each crate in Cargo.lock has to
-# be before it builds: a week old.
+# be before it builds: a week old, and audited or listed as not.
 # Check the crates scry depends on.
-rust-dependencies: advisory-exceptions crate-age
+rust-dependencies: advisory-exceptions crate-age crate-audits
     cargo deny --locked check
     cargo shear --locked
 
@@ -168,6 +168,21 @@ crate-age:
         | $locked[] | "\(.name)@\(.version)" | select(($published[.] | fromdate) > $week_ago and (IN($allowed | splits(" +")) | not)) \
         | "\(.), published \($published[.])"')"; \
     [ -z "$young" ] || { echo "Cargo.lock holds versions younger than a week:"; echo "$young"; echo "take an older one with \`cargo update -p <crate> --precise <version>\`, or list a security fix in the justfile's young_crates"; exit 1; }
+
+# Each crate is audited by Mozilla, Google or the Bytecode Alliance, whose lists cargo-vet reads, or
+# by us (supply-chain/audits.toml), or it is one of the crates nobody had audited when the list in
+# supply-chain/config.toml was made. No crate joins that list, so it only gets shorter; a listed
+# crate's new version takes the old one's place with `cargo vet regenerate exemptions`.
+# Check that every crate is audited, or was listed as not from the start.
+[private]
+crate-audits:
+    cargo vet --locked
+    git rev-parse -q --verify origin/main >/dev/null || { echo "no origin/main to compare supply-chain/config.toml with: run \`git fetch origin main\`"; exit 1; }
+    listed() { sed -n 's/^\[\[exemptions\.\(.*\)\]\]$/\1/p' | sort -u; }; \
+    if before="$(git show origin/main:supply-chain/config.toml 2>/dev/null)"; then \
+        added="$(comm -13 <(listed <<<"$before") <(listed < supply-chain/config.toml))"; \
+        [ -z "$added" ] || { echo "crates newly listed as not audited in supply-chain/config.toml:" $added; echo "read each with \`cargo vet inspect <crate> <version>\` and record it with \`cargo vet certify\`, or do without it"; exit 1; }; \
+    fi
 
 # Web: build first, which regenerates the route tree, so the type check never reads a stale one;
 # the prerendered SPA shell showing the pending page, not an empty body, until the bundle loads;
