@@ -697,12 +697,15 @@ fn assert_intact_calls_count_once(
         first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
     };
     let can_hide = is_miscounted(*harness, &[Trouble::UnmarkedFork]);
-    // A clock set back before the fork makes the copied turns look like its own, so only their usage
-    // records, ahead of their totals, still tell.
+    // A clock set back before the fork makes the copied turns look like its own. Their usage records
+    // still name their thread, but a total that stands ahead of its record, in the fork or in its
+    // original, counts apart from the other file's.
     let is_counted_from_totals = has(Trouble::OlderRelease) || has(Trouble::MissingUsageRecords);
     let can_repeat = is_miscounted(*harness, &[Trouble::ForkWithoutFirstLine])
-        && (is_counted_from_totals || has(Trouble::ClockStep))
-        && files().any(|(index, (file, original))| is_fork(index) && file != original);
+        && files().any(|(index, (file, original))| {
+            is_fork(index)
+                && (has(Trouble::ClockStep) || is_counted_from_totals && file != original)
+        });
     let changed: Vec<_> = files()
         .flat_map(|(_, (file, original))| &all_lines(file) - &all_lines(original))
         .map(String::from_utf8_lossy)
@@ -755,7 +758,8 @@ fn assert_intact_calls_count_once(
             let is_right = match sessions.as_slice() {
                 [session] => *session == own,
                 sessions => {
-                    can_repeat && sessions.iter().filter(|session| **session == own).count() == 1
+                    let in_own = sessions.iter().filter(|session| **session == own).count();
+                    can_repeat && (in_own == 1 || in_own == 2 && has(Trouble::ClockStep))
                 }
             };
             assert!(
