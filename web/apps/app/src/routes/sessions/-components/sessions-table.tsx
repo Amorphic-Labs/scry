@@ -72,12 +72,13 @@ export type SessionColumnKey =
  */
 export const SESSION_COLUMNS = [
   { key: "status", label: "Status", isNumeric: false, className: "text-xs" },
-  // On a phone leave 10rem for Status and Started together, so the time fits before the fade.
+  // On a phone leave 11rem for Status and Started together, so a start with its year ("Dec 30,
+  // 2026", as every January shows) fits before the fade.
   {
     key: "session",
     label: "Session",
     isNumeric: false,
-    className: "min-w-40 max-sm:min-w-[clamp(10rem,100vw-10rem,18rem)]",
+    className: "min-w-40 max-sm:min-w-[clamp(9rem,100vw-11rem,18rem)]",
   },
   // When each session ran, on the listed sessions' span, at a fixed width that grows past 2400px to
   // take the width the capped title leaves.
