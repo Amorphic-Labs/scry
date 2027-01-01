@@ -21,6 +21,20 @@ export const STATIC_ROUTES = ROUTES.filter((route) => !route.includes("$"));
 /** The routes with path parameters, which a page loads at a path a link reaches. */
 export const PARAMETER_ROUTES = ROUTES.filter((route) => route.includes("$"));
 
+/** Scry defaults to dark even on a light desktop. Choose the theme before first paint. */
+export async function setTheme(page: Page, theme: string): Promise<void> {
+  await page.addInitScript((name) => {
+    localStorage.setItem("scry.appearance", JSON.stringify({ theme: name }));
+  }, theme);
+}
+
+/** Check the active theme, since the desktop colour scheme alone does not select it. */
+export async function checkTheme(page: Page, theme: string): Promise<void> {
+  expect(await page.locator("html").evaluate((root) => root.classList.contains("dark"))).toBe(
+    theme === "dark",
+  );
+}
+
 /** Fail one read so the check can verify the error and let Retry reach the real handler. */
 export async function failNextRead(page: Page, match: string): Promise<void> {
   await page.route(
@@ -169,7 +183,11 @@ export async function load(page: Page, path: string, dataset: MockDataset): Prom
   // oxlint-disable-next-line no-await-in-loop -- each scroll's panels read before the next scroll
   for (let top = viewport; top < (await scrollHeight(page)); top += viewport) {
     // oxlint-disable-next-line no-await-in-loop -- as above
-    await page.evaluate((y) => window.scrollTo(0, y), top);
+    await page.evaluate(async (y) => {
+      window.scrollTo(0, y);
+      // Let IntersectionObserver start the newly visible panels' reads before testing for idle.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, top);
     // oxlint-disable-next-line no-await-in-loop -- as above
     await settle(page, inFlight);
   }
@@ -182,22 +200,35 @@ function isStaticPath(path: string): boolean {
 }
 
 /**
- * Visits every static route on `dataset`, and each page a link on them reaches for a route with
- * path parameters, settling each: the paths found for those routes, as a person gets there, by
- * the first link whose path matches the route on a page visited before.
+ * Follows links until each route with path parameters has a path on `dataset`. The route
+ * checks visit every page separately and fail if a path is missing.
  */
-export async function crawl(page: Page, dataset: MockDataset): Promise<Record<string, string>> {
+export async function crawl(
+  tabs: readonly Page[],
+  dataset: MockDataset,
+): Promise<Record<string, string>> {
   const found = new Map<string, string>();
-  const toVisit = [...STATIC_ROUTES];
-  for (let path = toVisit.shift(); path !== undefined; path = toVisit.shift()) {
-    // oxlint-disable-next-line no-await-in-loop -- one page at a time in one tab
-    await load(page, path, dataset);
-    // oxlint-disable-next-line no-await-in-loop -- as above
-    const hrefs = await page.evaluate(() =>
-      [...document.querySelectorAll<HTMLAnchorElement>("a[href]")].map(
-        (link) => new URL(link.href).pathname,
-      ),
+  // Start with the lists that link to details, before waiting for unrelated slow panels.
+  const lists = STATIC_ROUTES.filter((path) =>
+    PARAMETER_ROUTES.some((route) => route.startsWith(path)),
+  );
+  const toVisit = [...lists, ...STATIC_ROUTES.filter((path) => !lists.includes(path))];
+  while (toVisit.length > 0 && found.size < PARAMETER_ROUTES.length) {
+    // Promise.all preserves route order, so the same first link wins even on a slow page.
+    // oxlint-disable-next-line no-await-in-loop -- links found in this batch feed the next
+    const links = await Promise.all(
+      tabs.map(async (page) => {
+        const path = toVisit.shift();
+        if (path === undefined) return [];
+        await load(page, path, dataset);
+        return page.evaluate(() =>
+          [...document.querySelectorAll<HTMLAnchorElement>("a[href]")].map(
+            (link) => new URL(link.href).pathname,
+          ),
+        );
+      }),
     );
+    const hrefs = links.flat();
     for (const route of PARAMETER_ROUTES) {
       // `/monitors/new` matches `/monitors/$monitorId/`, but is a route of its own.
       const href = hrefs.find(
@@ -205,7 +236,7 @@ export async function crawl(page: Page, dataset: MockDataset): Promise<Record<st
       );
       if (!found.has(route) && href !== undefined) {
         found.set(route, href);
-        toVisit.push(href);
+        toVisit.unshift(href);
       }
     }
   }
