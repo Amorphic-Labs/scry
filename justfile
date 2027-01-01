@@ -92,7 +92,7 @@ check-changed:
     just lints-inherited
     cargo clippy --locked --all-targets "${packages[@]}"
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked "${packages[@]}"
-    if [ -n "$workspace" ]; then cargo deny --locked check; cargo shear --locked; fi
+    if [ -n "$workspace" ]; then just rust-dependencies; fi
     cargo nextest run --locked "${packages[@]}" --no-tests=pass
     just test-int-all $crates
 
@@ -105,7 +105,7 @@ hooks:
     git ls-files -z | while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done | xargs -0 betterleaks dir --no-banner --redact
     recipe="$(just --show raw-sample)"; curls="$(grep 'curl ' <<<"$recipe")" || { echo "raw-sample: no curl query to check"; exit 1; }; status=0; grep -v 'max_memory_usage=' <<<"$curls" || status=$?; [ "$status" = 1 ] || { echo "raw-sample: a query without max_memory_usage, the cap that keeps a copy from starving either server's other queries"; exit 1; }
 
-# Rust: format, lints, docs, dependency policy, unused dependencies, tests and snapshots.
+# Rust: format, lints, docs, dependencies, tests and snapshots.
 # clippy's --locked already fails a stale lockfile; `cargo insta test` can't pass it on.
 # Integration tests are #[ignore]d and run with `just test-int`. The release build runs on main
 # only, in the build-binary workflow.
@@ -114,16 +114,45 @@ rust-check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-    cargo deny --locked check
-    cargo shear --locked
+    just rust-dependencies
     just lints-inherited
     cargo insta test --workspace --test-runner nextest --unreferenced reject --check
+
+# The dependency policy (deny.toml), unused dependencies, and what each crate in Cargo.lock has to
+# be before it builds: a week old.
+# Check the crates scry depends on.
+rust-dependencies: crate-age
+    cargo deny --locked check
+    cargo shear --locked
+
+# Exact versions, as `name@version`, that a security fix needs before they are a week old, each with
+# the advisory it closes in a comment here. `cargo update` takes one under
+# `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`.
+young_crates := ""
+
+# Cargo leaves a version that Cargo.lock already holds alone, whatever its age, so this asks the
+# crates.io index when each was published. pnpm checks web/pnpm-lock.yaml itself on every install.
+# Check that no crate in Cargo.lock is younger than a week.
+[private]
+crate-age:
+    folder="$(mktemp -d)"; trap 'rm -r "$folder"' EXIT; \
+    locked="$(cargo metadata --locked --format-version 1 | jq -c '[.packages[] | select(.source == "registry+https://github.com/rust-lang/crates.io-index") | {name, version}]')"; \
+    jq -r '[.[].name | ascii_downcase] | unique[] \
+        | (if length < 3 then "\(length)" elif length == 3 then "3/\(.[:1])" else "\(.[:2])/\(.[2:4])" end) as $folder \
+        | "url = https://index.crates.io/\($folder)/\(.)\noutput = \(.)"' <<<"$locked" \
+        | curl -sS --fail --retry 3 --parallel --output-dir "$folder" --config -; \
+    young="$(cat "$folder"/* | jq -rn --argjson locked "$locked" --arg allowed "{{young_crates}}" ' \
+        (now - 7 * 86400) as $week_ago | ([inputs | {"\(.name)@\(.vers)": .pubtime}] | add) as $published \
+        | $locked[] | "\(.name)@\(.version)" | select(($published[.] | fromdate) > $week_ago and (IN($allowed | splits(" +")) | not)) \
+        | "\(.), published \($published[.])"')"; \
+    [ -z "$young" ] || { echo "Cargo.lock holds versions younger than a week:"; echo "$young"; echo "take an older one with \`cargo update -p <crate> --precise <version>\`, or list a security fix in the justfile's young_crates"; exit 1; }
 
 # Web: build first, which regenerates the route tree, so the type check never reads a stale one;
 # the prerendered SPA shell showing the pending page, not an empty body, until the bundle loads;
 # format, lint and type check (tsrs); unused files, exports and dependencies
-# (knip); the generated client current and type-checked under the strict tsconfig; tests, under
-# an English locale, since the app formats with the default locale and the tests assert English.
+# (knip); the generated client
+# current and type-checked under the strict tsconfig; tests, under an English locale, since the app
+# formats with the default locale and the tests assert English.
 # Run everything CI's web job runs.
 [working-directory: 'web']
 web-check:
@@ -247,6 +276,11 @@ lints-inherited:
 # Run Clippy on one crate (`just clippy scry-schema`); warnings fail as in rust-check.
 clippy crate:
     cargo clippy --locked -p "{{crate}}" --all-targets
+
+# Against stand-ins for crates.io and the cargo commands.
+# Test the dependency checks above.
+test-release:
+    deploy/release/test.sh
 
 # Write the server's OpenAPI document to web/packages/api/openapi.json and regenerate the client.
 openapi:

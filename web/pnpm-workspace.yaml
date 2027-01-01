@@ -62,9 +62,17 @@ catalog:
 overrides:
   vite@*: "catalog:"
   # shadcn and typescript-eslint still ask for minimatch 10, which has two open advisories.
-  minimatch@10: ^11.0.8
+  minimatch@10: ^11.0.25
   # Orval pins 4.3.2, which can be made to use up the processor (GHSA-2xrw-5p2q-h55j).
   js-yaml@4: ^4.3.3
 # Orval bundles its config with esbuild; pnpm fails the install on an unapproved build script.
 allowBuilds:
   esbuild: true
+# No version younger than a week, in minutes: a hijacked release is usually found and removed within
+# days. Every install checks the whole lockfile, CI's too. A fix that can't wait is listed by its
+# exact version, with the advisory it closes.
+minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  # GHSA-p9q2-3w37-w9wr. Both are a week old on 2027-01-01; remove them then.
+  - minimatch@11.0.25
+  - "@isaacs/nonrecursive-glob-match@1.1.13"

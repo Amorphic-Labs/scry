@@ -32,6 +32,7 @@ jobs:
           tools: just prek betterleaks typos zizmor cargo-deny github:Boshen/cargo-shear cargo-insta github:nextest-rs/nextest
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
       - run: just hooks
+      - run: just test-release
       - run: just rust-check
         env:
           NEXTEST_PROFILE: ci
