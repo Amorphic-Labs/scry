@@ -1,0 +1,42 @@
+# One pull request a week with every update that is at least a week old: a hijacked release is usually
+# found and removed within days. web/pnpm-workspace.yaml and .cargo/config.toml hold an install on a
+# person's machine to the same week, and CI both lockfiles. A fix for an advisory that touches scry
+# doesn't wait: it comes at once, in a pull request of its own, while the repository's setting
+# "Dependabot security updates" is on.
+#
+# deploy/release/RUNBOOK.md says what such a pull request needs from a maintainer, and how to update
+# what stays out of it: the tools of .config/mise.toml, which Dependabot can't read, a new Rust, whose
+# new lints would hold up the rest, and the container images of deploy/, since a new database version
+# is rehearsed on stored data first.
+version: 2
+
+multi-ecosystem-groups:
+  weekly:
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build
+      include: scope
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: npm
+    directory: /web
+    patterns: ["*"]
+    multi-ecosystem-group: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: github-actions
+    directories: [/, /.github/actions/setup]
+    patterns: ["*"]
+    multi-ecosystem-group: weekly
+    cooldown:
+      default-days: 7
