@@ -43,25 +43,41 @@ struct Line {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case")]
 enum Payload {
     SessionMeta {
-        id: NativeId,
-        forked_from_id: Option<NativeId>,
-        parent_thread_id: Option<NativeId>,
-        source: Option<Value>,
+        payload: Meta,
     },
     TokenUsageRecord {
-        thread_id: NativeId,
-        response_id: NativeId,
-        model: Option<String>,
-        usage: Usage,
-        thread_token_usage: Option<TotalUsage>,
+        payload: Record,
     },
-    ResponseItem(Response),
-    EventMsg(Event),
+    ResponseItem {
+        payload: Response,
+    },
+    EventMsg {
+        payload: Event,
+    },
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+struct Meta {
+    id: NativeId,
+    forked_from_id: Option<NativeId>,
+    parent_thread_id: Option<NativeId>,
+    source: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Record {
+    thread_id: NativeId,
+    turn_id: Option<Value>,
+    response_id: NativeId,
+    model: Option<String>,
+    usage: Usage,
+    // A damaged running total cannot invalidate the response's own counts.
+    thread_token_usage: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -191,19 +207,19 @@ fn rollout(raw: &RawRecord) -> CallReading {
         .get(envelope::FILE)
         .and_then(|path| capture::thread_of(path));
     let inherited_copy = inherited.is_some();
-    let holder =
-        file.or(inherited)
-            .or_else(|| match &item {
-                Payload::SessionMeta { id, .. }
-                | Payload::TokenUsageRecord { thread_id: id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .ok_or(Damaged)?;
+    let holder = file
+        .or(inherited)
+        .or_else(|| match &item {
+            Payload::SessionMeta { payload } => Some(payload.id.clone()),
+            Payload::TokenUsageRecord { payload } => Some(payload.thread_id.clone()),
+            _ => None,
+        })
+        .ok_or(Damaged)?;
     let session = session_id(&holder);
     let from = stamped(raw, &capture::COPIED_FROM).and_then(|s| s.parse::<NativeId>().ok());
     let model = stamped(raw, &capture::COPY_MODEL).or_else(|| stamped(raw, &capture::MODEL));
     let copied = match &item {
-        Payload::TokenUsageRecord { thread_id, .. } => thread_id != &holder,
+        Payload::TokenUsageRecord { payload } => payload.thread_id != holder,
         _ => from.is_some() || inherited_copy,
     };
     let reading = Reading {
@@ -234,37 +250,41 @@ fn read_item(
     let Reading { session, at, .. } = reading;
     let line = |holds| CallLine { session, at, holds };
     match item {
-        Payload::SessionMeta {
-            id,
-            forked_from_id,
-            parent_thread_id,
-            source,
-        } if &id == holder => {
+        Payload::SessionMeta { payload } if &payload.id == holder => {
             let mut lines = vec![line(Held::Own)];
-            let parent = forked_from_id.or(parent_thread_id).or_else(|| {
-                source?
-                    .pointer("/subagent/thread_spawn/parent_thread_id")?
-                    .as_str()?
-                    .parse()
-                    .ok()
-            });
+            let parent = payload
+                .forked_from_id
+                .or(payload.parent_thread_id)
+                .or_else(|| {
+                    payload
+                        .source?
+                        .pointer("/subagent/thread_spawn/parent_thread_id")?
+                        .as_str()?
+                        .parse()
+                        .ok()
+                });
             if let Some(parent) = parent {
                 lines.push(line(Held::Parent(session_id(&parent))));
             }
             Ok(lines)
         }
-        Payload::TokenUsageRecord {
-            response_id,
-            model,
-            usage,
-            thread_id,
-            thread_token_usage,
-        } => {
-            if stamped(raw, &capture::COUNTED_RESPONSE) == Some(response_id.as_str()) {
-                return Ok(Vec::new());
-            }
+        Payload::TokenUsageRecord { payload } => {
+            let Record {
+                response_id,
+                model,
+                usage,
+                thread_id,
+                turn_id,
+                thread_token_usage,
+            } = payload;
+            // A repeated record can follow the next turn's model change.
+            let same_turn = turn_id
+                .as_ref()
+                .and_then(Value::as_str)
+                .zip(stamped(raw, &capture::TURN_ID))
+                .is_none_or(|(record, turn)| record == turn);
             let mut reading = Reading {
-                model: model.as_deref().or(reading.model),
+                model: model.as_deref().or(reading.model.filter(|_| same_turn)),
                 ..reading
             };
             let key = CallKey::Request {
@@ -278,7 +298,9 @@ fn read_item(
                 };
             }
             let mut lines = vec![reading.model_call(key, usage, UsageSource::Recorded)?];
-            if let Some(total) = thread_token_usage {
+            if let Some(total) =
+                thread_token_usage.and_then(|v| serde_json::from_value::<TotalUsage>(v).ok())
+            {
                 lines.push(line(Held::CoveredTotal(EventId::derive(
                     owner(),
                     &[&thread_id, &total.response_name()],
@@ -286,27 +308,31 @@ fn read_item(
             }
             Ok(lines)
         }
-        Payload::EventMsg(Event::TokenCount { info: Some(info) }) => {
+        Payload::EventMsg {
+            payload: Event::TokenCount { info: Some(info) },
+        } => {
             if copied && from.is_none() {
                 return Ok(vec![line(Held::CopiedWithoutCounts)]);
             }
             reading.totals(raw, from.unwrap_or(holder), info)
         }
-        Payload::EventMsg(Event::TaskStarted) if !copied => Ok(vec![line(Held::Own)]),
-        Payload::ResponseItem(
-            Response::FunctionCall { call_id } | Response::CustomToolCall { call_id },
-        ) => Ok(vec![line(Held::Tool {
+        Payload::EventMsg {
+            payload: Event::TaskStarted,
+        } if !copied => Ok(vec![line(Held::Own)]),
+        Payload::ResponseItem {
+            payload: Response::FunctionCall { call_id } | Response::CustomToolCall { call_id },
+        } => Ok(vec![line(Held::Tool {
             id: tool_call(&call_id),
             is_copied: copied,
         })]),
-        Payload::ResponseItem(Response::Message { role })
-            if copied && role.as_deref() == Some("assistant") =>
-        {
+        Payload::ResponseItem {
+            payload: Response::Message { role },
+        } if copied && role.as_deref() == Some("assistant") => {
             Ok(vec![line(Held::CopiedWithoutCounts)])
         }
         Payload::SessionMeta { .. }
-        | Payload::ResponseItem(_)
-        | Payload::EventMsg(_)
+        | Payload::ResponseItem { .. }
+        | Payload::EventMsg { .. }
         | Payload::Other => Ok(Vec::new()),
     }
 }
