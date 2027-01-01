@@ -1,6 +1,7 @@
 # These ignored tests read this machine's own agent sessions, so no recipe runs them: run one by
 # hand with `cargo test`, as its file says. The last one reads a recording `just record` has made.
 [profile.default]
+retries = 0
 default-filter = "not (test(/real_(rollouts|transcripts|state)/) | binary(request_digest_real) | test(a_new_recording_is_read_in_full))"
 
 # CI: run every test, not stopping at the first failure.

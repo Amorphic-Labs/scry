@@ -33,6 +33,7 @@ import {
 } from "vite-plus/test";
 import { mountChart } from "#/components/charts/echarts-engine";
 import { NO_VALUE } from "#/components/charts/format";
+import { holdAnswer } from "#/hold-answer";
 import { setAppearance } from "#/lib/appearance";
 import { BILLING_UNKNOWN_REASON } from "#/lib/billing";
 import { getRouter } from "#/router";
@@ -95,9 +96,6 @@ const FACETS: SessionFacets = {
   cwd: [{ value: "/work/scry", session_count: 2 }],
   project: [{ value: "", session_count: 2 }],
 };
-
-/** How long the slow read of a superseded page takes to answer. */
-const SLOW_READ_MS = 500;
 
 const ROOT_ID = "1".repeat(32);
 const RUN_ID = "9".repeat(32);
@@ -1360,8 +1358,8 @@ test("checking a harness filters the list to it", RENDER_TIMEOUT, async () => {
   fireEvent.click(screen.getByRole("checkbox", { name: "Codex" }));
   await waitFor(() => {
     expect(screen.queryByRole("link", { name: "Write the plan" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Review the PR" })).toBeDefined();
   });
-  expect(screen.getByRole("link", { name: "Review the PR" })).toBeDefined();
   expect(router.state.location.search).toMatchObject({ harness: ["codex"] });
 });
 
@@ -1450,8 +1448,8 @@ test(
     fireEvent.click(done);
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({ status: ["ok"] });
+      expect(unknownBox()).toHaveProperty("checked", false);
     });
-    expect(unknownBox()).toHaveProperty("checked", false);
     fireEvent.click(unknownBox());
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({ status: ["ok", "unknown"] });
@@ -1467,8 +1465,8 @@ test(
     fireEvent.click(doneBox());
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({ status: ["unknown"] });
+      expect(unknownBox()).toHaveProperty("checked", true);
     });
-    expect(unknownBox()).toHaveProperty("checked", true);
     fireEvent.click(unknownBox());
     await waitFor(() => {
       expect(router.state.location.search).not.toHaveProperty("status");
@@ -2005,6 +2003,7 @@ function named(params: URLSearchParams | undefined, name: string): string[] {
 
 /** Long enough for a stray second read to arrive and for the search's pause to end. */
 function settle() {
+  // test-wait: observe the full search debounce interval for duplicate reads.
   return act(() => new Promise((resolve) => setTimeout(resolve, SEARCH_PAUSE_MS + 150)));
 }
 
@@ -2044,8 +2043,11 @@ async function menuItem(
 /** Steps the browser's history back, as its Back button does. */
 async function historyBack(router: ReturnType<typeof renderPage>) {
   await act(async () => {
+    const previous = router.history.location;
     router.history.back();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => {
+      expect(router.history.location).not.toBe(previous);
+    });
   });
 }
 
@@ -2502,6 +2504,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     const slow: string[] = [];
+    const answer = holdAnswer();
     server.use(
       getListSessionsMockHandler(async ({ request }) => {
         const params = new URL(request.url).searchParams;
@@ -2509,7 +2512,7 @@ test(
         if (!isStartsRead(request) && params.getAll("harness").join() === "codex") {
           slow.push("started");
           request.signal.addEventListener("abort", () => slow.push("aborted"));
-          await delay(SLOW_READ_MS);
+          await answer.held;
           slow.push("answered");
         }
         return catalogPage(request);
@@ -2524,7 +2527,10 @@ test(
     });
     fireEvent.click(rail().getByRole("checkbox", { name: "Claude Code" }));
     await titlesShown(["Alpha plan", "Bravo fix"]);
-    await act(() => new Promise((resolve) => setTimeout(resolve, SLOW_READ_MS + 200)));
+    answer.release();
+    await waitFor(() => {
+      expect(slow).toContain("answered");
+    });
     // Codex alone would show Bravo fix and Delta spike.
     expect(shownTitles()).toEqual(["Alpha plan", "Bravo fix"]);
     expect(rail().getByRole("checkbox", { name: "Codex" })).toHaveProperty("checked", true);

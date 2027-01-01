@@ -176,11 +176,12 @@ test("picking a time range on a tool page keeps the page while its reads load", 
   });
   const top = await scrollTop(page);
   expect(top, "the page scrolled before the click").toBeGreaterThan(0);
-  // Reads slower than the router's 1 s wait before its loading page, which a loader that awaits
+  // Reads slower than the router's pending delay, which a loader that awaits
   // them would show in place of the page.
   let heldReads = 0;
   await page.route("**/api/v0/**", async (route) => {
     heldReads += 1;
+    // test-wait: hold the response past the router's pending threshold.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     await route.continue();
     heldReads -= 1;
@@ -192,17 +193,26 @@ test("picking a time range on a tool page keeps the page while its reads load", 
   expect(await scrollTop(page)).toBe(top);
 });
 
+/** Keep the comparison queries from competing with the route chunk on the shared preview server. */
+async function visitUsage(page: Page, action: "click" | "dblclick"): Promise<void> {
+  const release = await holdReads(page, "**/api/v0/**");
+  try {
+    await page.getByRole("link", { name: "Usage", exact: true }).first()[action]();
+    await waitForPage(page, "Usage");
+  } finally {
+    release();
+  }
+}
+
 test("a link to another page starts at the top", async ({ page }) => {
   await loadScrolled(page);
-  await page.getByRole("link", { name: "Usage", exact: true }).first().click();
-  await waitForPage(page, "Usage");
+  await visitUsage(page, "click");
   expect(await scrollTop(page)).toBe(0);
 });
 
 test("a link clicked twice before its page renders starts at the top", async ({ page }) => {
   await loadScrolled(page);
-  await page.getByRole("link", { name: "Usage", exact: true }).first().dblclick();
-  await waitForPage(page, "Usage");
+  await visitUsage(page, "dblclick");
   expect(await scrollTop(page)).toBe(0);
 });
 
@@ -211,8 +221,8 @@ test("Back to a page restores the scroll position it left", async ({ page }) => 
   // The router records a position from the scroll event, which fires on the next frame.
   await waitForRender(page);
   const top = await scrollTop(page);
-  await page.getByRole("link", { name: "Usage", exact: true }).first().click();
-  await waitForPage(page, "Usage");
+  await visitUsage(page, "click");
+  expect(await scrollTop(page)).toBe(0);
   await page.goBack();
   await waitForPage(page, "Latency");
   expect(await scrollTop(page)).toBe(top);

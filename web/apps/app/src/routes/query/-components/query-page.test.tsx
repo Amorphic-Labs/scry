@@ -932,6 +932,7 @@ test(
     // Leaving the page in the same task as Run, before the run dispatches, cancels it.
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
     cleanup();
+    // test-wait: observe a dispatch window after cancellation.
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(reads).toBe(1);
   },

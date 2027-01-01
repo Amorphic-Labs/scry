@@ -240,6 +240,12 @@ impl Tailer {
                     })
             })
             .collect();
+        #[cfg(test)]
+        options.states.listings.send_modify(|counts| {
+            for (_, _, root) in &surfaces {
+                counts.insert(root.clone(), 0);
+            }
+        });
         let share = (options.open_files / surfaces.len().max(1)).max(1);
         surfaces
             .iter()
@@ -268,6 +274,10 @@ impl Tailer {
             if self.poll().await.is_err() {
                 return Ok(());
             }
+            #[cfg(test)]
+            self.states.listings.send_modify(|counts| {
+                *counts.entry(self.root.clone()).or_default() += 1;
+            });
             self.initial = None;
             let mut files = std::mem::take(&mut self.files);
             let wake = async {

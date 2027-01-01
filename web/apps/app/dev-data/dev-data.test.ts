@@ -192,8 +192,9 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
 describe.each(MOCK_DATASETS)("the %s data set", (dataset) => {
   const world = worldOf(dataset);
 
-  it("answers every read with a body its generated schema parses, or with a problem where it fails on purpose", () => {
-    for (const [path, schema] of reads(world)) {
+  // Each path scans a synthetic week. Give each read its own result and deadline.
+  for (const [path, schema] of reads(world)) {
+    it(`answers every read with a body its generated schema parses, or with a problem where it fails on purpose: ${path}`, () => {
       const { status, body } = read(world, path);
       const isFailing = world.profile.failingReads.includes(
         new URL(path, "http://dev.invalid").pathname,
@@ -201,15 +202,13 @@ describe.each(MOCK_DATASETS)("the %s data set", (dataset) => {
       if (isFailing) {
         expect(status, path).toBe(503);
         expect(Problem.safeParse(body).success, path).toBe(true);
-        continue;
+        return;
       }
       expect(status, path).toBe(200);
       const parsed = schema.safeParse(body);
       expect(parsed.error, path).toBeUndefined();
-    }
-    // Every read of a whole synthetic week and its schema check: seconds of work alone, and more
-    // when the suite's other files share the cores.
-  }, 20_000);
+    }, 20_000);
+  }
 
   it("refuses invalid activity selections", () => {
     for (const query of [

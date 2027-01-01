@@ -1898,6 +1898,7 @@ async fn postgres_refusal_after(label: &str, edit: &'static str) -> MigrateError
         if held == 0 {
             break;
         }
+        // test-wait: poll for the migration lock to be released within the bound.
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     conn.close().await.expect("closes");
@@ -2070,8 +2071,8 @@ async fn two_lock_sessions_exclude_each_other_until_a_lock_drops() {
         tokio::spawn(async move { b.exclude_monitor_runs().await.expect("locks") })
     };
     wait_for_blocked_advisory_lock(&b).await;
-    drop(run_b);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    run_b.release().await.expect("B releases its run");
+    wait_for_blocked_advisory_lock(&b).await;
     assert!(!swap.is_finished(), "the swap waits for A's run");
     drop(run_a);
     tokio::time::timeout(Duration::from_secs(5), swap)
@@ -3336,6 +3337,35 @@ async fn storage_reads_each_layers_data_parts_the_patch_bytes_and_postgres_its_s
         .execute()
         .await
         .expect("merges the record");
+    // A background merge can still be retiring its inputs after FINAL returns.
+    // Freeze just this database's fixture tables, including the patch measured below.
+    for table in [
+        "migrations",
+        "raw_otel_logs",
+        "core_session",
+        "core_content_messages",
+        "core_session_step",
+    ] {
+        client
+            .query(&format!("SYSTEM STOP MERGES {table}"))
+            .execute()
+            .await
+            .expect("stops merges");
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while client
+            .query("SELECT count() FROM system.merges WHERE database = currentDatabase()")
+            .fetch_one::<u64>()
+            .await
+            .expect("reads merges")
+            != 0
+        {
+            // test-wait: poll for an already running merge to leave system.merges.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("existing merges finish");
     let empty = s.ch.read_storage().await.expect("reads");
     let layers: Vec<TableLayer> = empty.disk_bytes.keys().copied().collect();
     assert_eq!(
@@ -5502,6 +5532,7 @@ async fn a_dequeue_waits_for_an_enqueue_in_flight() {
             .await
             .expect("reads the activity")
             {
+                // test-wait: poll the database session until the deadline.
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
@@ -10075,6 +10106,7 @@ async fn a_failed_compaction_mutation_fails_its_read_and_is_killed_alone() {
         while mutation_count("core_pipeline_range", failed).await == 0
             || mutation_count("migrated", failed).await == 0
         {
+            // test-wait: poll both mutation failures for at most a minute.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -12285,6 +12317,7 @@ async fn a_purge_deletes_its_match_rows_in_the_transaction_that_ends_it() {
         .await
         .expect("reads the waits")
         {
+            // test-wait: poll lock contention until the deadline.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };

@@ -12,10 +12,11 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { HttpResponse, delay, http } from "msw";
+import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vite-plus/test";
 import { mountChart } from "#/components/charts/echarts-engine";
+import { holdAnswer } from "#/hold-answer";
 import { renderInRouter } from "#/test-router";
 import { SessionCost } from "./session-cost";
 import { timelineOptions } from "./session-queries";
@@ -292,9 +293,10 @@ test("a failed allocation read keeps the own timeline panels independent", async
 });
 
 test("a pending allocation exposes no fabricated zero", async () => {
+  const answer = holdAnswer();
   server.use(
     http.get(`*${getTurnCostsUrl(SESSION_ID)}`, async () => {
-      await delay(100);
+      await answer.held;
       return HttpResponse.json({ items: [], coverage: [] });
     }),
   );
@@ -302,5 +304,6 @@ test("a pending allocation exposes no fabricated zero", async () => {
   expect(screen.getByRole("heading", { name: "Cost by turn" })).toBeTruthy();
   expect(screen.queryByText("$0.00")).toBeNull();
   expect(screen.queryByText("No stored usage lines")).toBeNull();
+  answer.release();
   expect(await screen.findByText("No stored usage lines")).toBeTruthy();
 });

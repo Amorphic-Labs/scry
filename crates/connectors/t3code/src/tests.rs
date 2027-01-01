@@ -1308,6 +1308,7 @@ async fn failed_reads(log: &Path, is_logged: impl Fn(&[String]) -> bool + Send) 
             if is_logged(&lines) {
                 return lines;
             }
+            // test-wait: poll the fake reader's log until the deadline.
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };

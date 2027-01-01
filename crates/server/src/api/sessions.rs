@@ -4136,7 +4136,13 @@ pub(crate) mod tests {
                     })
                 })
                 .collect();
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !app.stores.clickhouse.shared_readers_full() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("four shared reads started");
             for read in ["?include_tree=true", "/timeline", "/messages"] {
                 let (status, body) =
                     get(&app, &format!("/api/v0/sessions/{}{read}", fixture.child)).await;

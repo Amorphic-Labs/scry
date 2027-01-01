@@ -457,7 +457,9 @@ async fn heads_serve_one_read_until_it_is_older_than_their_max_age() {
 
     n.insert(Uuid::from_u128(random()), &["2"]).await;
     assert_eq!(heads.read(clickhouse, LOGS).await.expect("reads"), first);
-    tokio::time::sleep(max_age).await;
+    tokio::time::pause();
+    tokio::time::advance(max_age).await;
+    tokio::time::resume();
     let read_again = heads.read(clickhouse, LOGS).await.expect("reads");
     assert!(read_again.and_then(|head| head.block_max) > first.and_then(|head| head.block_max));
 }
@@ -3030,6 +3032,7 @@ async fn a_settle_whose_hold_fails_to_release_still_tells_the_live_feed() {
             if running > 0 {
                 break;
             }
+            // test-wait: poll until ClickHouse reports the parked statement.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -4013,6 +4016,7 @@ async fn a_bulk_batch_that_cannot_read_its_sessions_rows_fails_as_that_read() {
             if running > 0 {
                 break;
             }
+            // test-wait: poll until ClickHouse reports the parked statement.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -4072,6 +4076,7 @@ async fn a_replays_wait_ends_only_once_the_bulk_statement_in_flight_lands() {
             if running > 0 {
                 break;
             }
+            // test-wait: poll until ClickHouse reports the parked statement.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -5467,6 +5472,7 @@ async fn a_persons_put_replaces_the_identities_a_concurrent_write_gave_them() {
             .expect("reads the activity")
             .is_empty()
         {
+            // test-wait: poll the blocking database session until the deadline.
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
@@ -7194,6 +7200,7 @@ impl Overlap {
             self.changed.notify_all();
         }
         drop(seen);
+        // test-wait: measure whether excess blocking calls overlap the active ones.
         std::thread::sleep(Duration::from_millis(20));
         self.leave(caller);
     }
@@ -7337,6 +7344,7 @@ async fn assert_passes_reach_their_limit(name: &str) {
             .iter()
             .any(|n| n.inner.seen.load(Ordering::SeqCst) < bodies.len())
         {
+            // test-wait: poll the normalizers' progress until the deadline.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -7488,6 +7496,7 @@ async fn the_replay_runner_and_a_harness_scan_share_the_scan_pass_permits() {
             .any(|n| n.inner.seen.load(Ordering::SeqCst) < 50)
             || counting.seen.load(Ordering::SeqCst) < 50
         {
+            // test-wait: poll both scans until the deadline.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -7557,6 +7566,7 @@ async fn the_cursor_and_replay_loops_report_their_failing_passes_in_the_map_they
             {
                 return [cursor, replay];
             }
+            // test-wait: poll the failure map for both loops within the deadline.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -7671,6 +7681,7 @@ async fn a_settle_loop_reports_a_unit_that_fails_to_link_until_it_links() {
             if let Some(run) = failures.get(&key) {
                 return run;
             }
+            // test-wait: poll the failure map for the linker within the deadline.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -7718,6 +7729,7 @@ async fn a_settle_loop_reports_a_unit_that_fails_to_link_until_it_links() {
     linker.is_failing.store(false, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), async {
         while failures.get(&key).is_some() {
+            // test-wait: poll for the linker failure to clear within ten seconds.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })

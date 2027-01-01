@@ -815,6 +815,7 @@ async fn a_backtest_estimates_its_span_from_its_newest_runs_read_not_its_wait_fo
         })
     };
     wait_for_blocked_advisory_lock(&setup.app.stores.postgres).await;
+    // test-wait: measure the effect of a real three-second lock wait on the estimate.
     tokio::time::sleep(Duration::from_secs(3)).await;
     swap.release().await.expect("releases");
     let (status, _, backtest) = running

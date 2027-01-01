@@ -40,6 +40,8 @@ const NEXT_GONE_WITHIN: Duration = Duration::from_mins(10);
 pub(crate) struct Deletions {
     list: Arc<DeletedSessions>,
     returned: watch::Sender<()>,
+    #[cfg(test)]
+    pub(crate) waiting_for_purge: tokio::sync::Notify,
 }
 
 impl Deletions {
@@ -47,6 +49,8 @@ impl Deletions {
         Self {
             list,
             returned: watch::Sender::default(),
+            #[cfg(test)]
+            waiting_for_purge: tokio::sync::Notify::new(),
         }
     }
 
@@ -226,7 +230,13 @@ impl Deletions {
         loop {
             let queued_count = queue_batch(stores, tenant, &returned).await?;
             returned.drain(..queued_count);
-            let is_gone = wait_until_gone(stores, tenant).await?;
+            let is_gone = wait_until_gone(
+                stores,
+                tenant,
+                #[cfg(test)]
+                &self.waiting_for_purge,
+            )
+            .await?;
             if !is_gone || returned.is_empty() {
                 return Ok(());
             }
@@ -349,7 +359,11 @@ async fn queue_batch(
 /// Waits until the purges of `tenant`'s sessions that came back have deleted them, those an earlier
 /// start queued included, but not those that fail. Says whether they did: not when none went for
 /// [`NEXT_GONE_WITHIN`].
-async fn wait_until_gone(stores: &Stores, tenant: TenantId) -> Result<bool, FollowDeletionsError> {
+async fn wait_until_gone(
+    stores: &Stores,
+    tenant: TenantId,
+    #[cfg(test)] waiting: &tokio::sync::Notify,
+) -> Result<bool, FollowDeletionsError> {
     let read_left = async || {
         let pending = stores
             .postgres
@@ -365,6 +379,8 @@ async fn wait_until_gone(stores: &Stores, tenant: TenantId) -> Result<bool, Foll
     let mut left = read_left().await?;
     while !left.is_empty() {
         let next_gone = async {
+            #[cfg(test)]
+            waiting.notify_one();
             loop {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 let now = read_left().await?;
