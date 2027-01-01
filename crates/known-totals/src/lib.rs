@@ -2,14 +2,18 @@
 //!
 //! An invented history ([`History`]) is a set of session files written as Claude Code and Codex
 //! write them: the generator picks each call's numbers first and then writes the lines the harness
-//! would write for them, so no total in it was ever counted by a reader. The crate depends on no
-//! other crate of the workspace, so a mistake in scry's readers can't repeat itself here.
+//! would write for them, so no total in it was ever counted by a reader. [`CountedFiles`] counts
+//! the files a harness really wrote, and [`Comparison`] says where scry's count parts from it. The crate
+//! depends on no other crate of the workspace, so a mistake in scry's readers can't repeat itself
+//! here.
 
 mod claude_code;
 mod codex;
+mod count;
 mod price;
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::iter::Sum;
 use std::ops::{AddAssign, Range};
 use std::path::PathBuf;
@@ -17,6 +21,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
 
+pub use count::{Comparison, CountedCall, CountedFiles, ParseStoredCallError, Parting, StoredCall};
 pub use price::Model;
 
 /// A harness whose files the crate writes.
@@ -363,6 +368,23 @@ impl Sum for Tokens {
     }
 }
 
+impl fmt::Display for Tokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            input_uncached,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            output,
+        } = self;
+        write!(
+            f,
+            "input {input_uncached}, cache read {cache_read}, cache write {cache_write_5m} for 5 \
+             minutes and {cache_write_1h} for an hour, output {output}"
+        )
+    }
+}
+
 /// What a session's calls add up to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
@@ -382,6 +404,19 @@ impl AddAssign for Totals {
         self.tokens += other.tokens;
         self.reasoning = self.reasoning.saturating_add(other.reasoning);
         self.cost_nano_usd = self.cost_nano_usd.saturating_add(other.cost_nano_usd);
+    }
+}
+
+impl fmt::Display for Totals {
+    /// The counts, without the cost.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            calls,
+            tokens,
+            reasoning,
+            cost_nano_usd: _,
+        } = self;
+        write!(f, "{calls} calls, {tokens}, reasoning {reasoning}")
     }
 }
 

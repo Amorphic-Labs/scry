@@ -25,7 +25,7 @@ Commit only fixtures that are synthetic or come from scripted runs, and no real 
 
 # Layout
 
-- `crates/`: Rust. Stem crates (`schema`, `pipeline`, `sanitizer`, `query`, `platform`) plus `store`, `agent`, `server` and `cli` (the `scry` binary). Harnesses, connectors and features depend only on stem crates, never on each other. `store` holds the database clients and migration runners and is used only by `server` and `cli`, so no harness or feature compiles database drivers; a stem crate's integration tests (`tests/`) may use it as a dev-dependency, for its `test-util` helpers. `known-totals` says what sessions add up to without scry's readers: it writes invented histories. It depends on no other crate here, and only tests depend on it.
+- `crates/`: Rust. Stem crates (`schema`, `pipeline`, `sanitizer`, `query`, `platform`) plus `store`, `agent`, `server` and `cli` (the `scry` binary). Harnesses, connectors and features depend only on stem crates, never on each other. `store` holds the database clients and migration runners and is used only by `server` and `cli`, so no harness or feature compiles database drivers; a stem crate's integration tests (`tests/`) may use it as a dev-dependency, for its `test-util` helpers. `known-totals` says what sessions add up to without scry's readers: it writes invented histories and counts the files a harness really wrote. It depends on no other crate here, and only tests depend on it.
 - `tools/recorder/`: Python. The stand-in for the model's APIs and the scripted runs `just record` plays against it.
 - `web/`: the pnpm workspace. `apps/app` is the TanStack Start SPA, built to static files that `scry-server` embeds; `packages/api` holds the Orval-generated client.
 
@@ -41,6 +41,7 @@ Commit only fixtures that are synthetic or come from scripted runs, and no real 
 | `just test-int scry-<crate>` | one crate's integration tests, against the dev stores `just services-up` starts | seconds |
 | `just test-int-all [crates…]` | every crate's integration tests, as CI runs them, or the named crates' | minutes |
 | `just test-data-health` | the data-health scorecard's metric queries, runner and grading, against a scratch database of the dev stores | ~30 s |
+| `just verify-totals` | the install's calls and tokens per session against a separate count of this machine's Claude Code and Codex files, with the file and line where they part; reads the install, changes nothing | minutes |
 | `just dev-catalog` | rewrites the web dev server's catalogs (`web/apps/app/dev-data/catalog/`) from this build's server, after a change to a metric, migration, built-in monitor, seed price or normalizer; scry-server's stored test fails while they are stale | ~2 min |
 | `just declared-fields` | rewrites the declared fields the data-health scorecard reads (`deploy/data-health/declared-fields.tsv`), after a change to a harness's or connector's fields; scry-cli's test fails while they are stale | ~30 s |
 | `just test-release` | the release workflow's scripts (`deploy/release/`) and the dependency checks, against stand-ins for GitHub and crates.io | seconds |

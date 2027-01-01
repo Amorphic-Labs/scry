@@ -1,0 +1,342 @@
+//! Invented histories through the whole of scry: the agent, the collector, the stores and the SQL
+//! the pages add up. `crates/agent/src/tail/tests/histories.rs` reads many more of them without the
+//! stores, which alone price a call.
+
+use chrono::{DateTime, Utc};
+use scry_known_totals::{
+    Comparison, CountedFiles, Harness, History, HistoryFile, Model, Random, StoredCall, Tokens,
+    Totals, Trouble, is_miscounted,
+};
+use scry_schema::{HarnessKind, NativeId, Owner, SessionId};
+
+use super::*;
+
+/// What the API says each session adds up to. It leaves out reasoning, which the view doesn't name.
+const TOTALS_SQL: &str = "SELECT session_id, uniqExact(llm_call_id), sum(input_uncached), \
+    sum(cache_read), sum(cache_write_5m), sum(cache_write_1h), sum(output), \
+    sum(cost_estimated_nano_usd) \
+    FROM llm_usage_lines GROUP BY session_id";
+
+/// A site and the histories' files in it, with what scry must read and count of them.
+struct Written {
+    site: Site,
+    /// How many whole lines were written, each in a place of its own.
+    line_count: usize,
+    totals: BTreeMap<String, Totals>,
+}
+
+impl Written {
+    /// Adds `bytes`, which hold `line_count` whole lines, to the end of the file at `path` under
+    /// `harness`'s folder.
+    fn append(&mut self, harness: Harness, path: &Path, bytes: &[u8], line_count: usize) {
+        let path = self.site.dir.path().join(harness.as_str()).join(path);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("creates the folder");
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("opens the session file");
+        file.write_all(bytes).expect("writes the session file");
+        self.line_count += line_count;
+    }
+
+    /// Expects `history`'s totals, its files whole or not.
+    fn expect(&mut self, harness: Harness, history: &History) {
+        for (session, totals) in history.totals() {
+            let without_reasoning = Totals {
+                reasoning: 0,
+                ..totals
+            };
+            self.totals
+                .insert(stored_id(harness, session), without_reasoning);
+        }
+    }
+
+    /// Reports a compaction of Claude Code's `session`, whose call only OpenTelemetry tells, and
+    /// expects it too.
+    fn compact(&mut self, session: &str, at_ms: i64) {
+        let tokens = Tokens {
+            input_uncached: 300,
+            cache_read: 9_000,
+            output: 120,
+            ..Tokens::default()
+        };
+        let attribute =
+            |key: &str, text: String| json!({ "key": key, "value": { "stringValue": text } });
+        self.site.export_logs(&json!({ "resourceLogs": [{
+            "resource": { "attributes": [
+                attribute("service.name", "claude-code".to_owned()),
+                attribute("service.version", "2.1.358".to_owned()),
+            ] },
+            "scopeLogs": [{
+                "scope": { "name": "com.anthropic.claude_code.events" },
+                "logRecords": [{
+                    "timeUnixNano": format!("{at_ms}000000"),
+                    "body": { "stringValue": "claude_code.api_request" },
+                    "attributes": [
+                        attribute("event.name", "api_request".to_owned()),
+                        attribute("session.id", session.to_owned()),
+                        attribute("request_id", "req_compaction".to_owned()),
+                        attribute("query_source", "compact".to_owned()),
+                        attribute("model", Model::Opus.as_str().to_owned()),
+                        attribute("input_tokens", tokens.input_uncached.to_string()),
+                        attribute("cache_read_tokens", tokens.cache_read.to_string()),
+                        attribute("output_tokens", tokens.output.to_string()),
+                    ],
+                }],
+            }],
+        }] }));
+        let id = stored_id(Harness::ClaudeCode, session);
+        *self.totals.get_mut(&id).expect("a session read") += Totals {
+            calls: 1,
+            tokens,
+            reasoning: 0,
+            cost_nano_usd: Model::Opus.cost_nano_usd(&tokens, at_ms),
+        };
+    }
+
+    /// Waits until every whole line written so far is stored.
+    fn wait_until_read(&self) {
+        let stored = format!("{}\n", self.line_count);
+        self.site.wait_for("every line written is stored", || {
+            self.site.clickhouse(
+                "SELECT uniqExact(LogAttributes['scry.file'], LogAttributes['scry.offset']) \
+                 FROM raw_otel_logs WHERE stream IN ('claude-code.transcript', 'codex.rollout')",
+                &[],
+            ) == stored
+        });
+    }
+
+    /// Waits until the API gives every session its totals, and no other session any.
+    fn wait_for_totals(&self, what: &str) {
+        let mut wrong = BTreeMap::new();
+        let is_right = poll(|| {
+            let counted = self.session_totals();
+            let sessions: BTreeSet<&String> = counted.keys().chain(self.totals.keys()).collect();
+            wrong = sessions
+                .into_iter()
+                .map(|session| {
+                    (
+                        session.clone(),
+                        (
+                            counted.get(session).copied(),
+                            self.totals.get(session).copied(),
+                        ),
+                    )
+                })
+                .filter(|(_, (counted, expected))| counted != expected)
+                .collect();
+            wrong.is_empty() && self.site.api("/api/v0/pipeline/links")["units_queued"] == 0
+        });
+        assert!(
+            is_right,
+            "{what}, {} of {} sessions are wrong, as (counted, expected): {wrong:#?}",
+            wrong.len(),
+            self.totals.len()
+        );
+    }
+
+    /// Each session's totals over the histories' days, as `POST /api/v0/query` answers them.
+    fn session_totals(&self) -> BTreeMap<String, Totals> {
+        let request = json!({
+            "query": { "source": "sql", "sql": TOTALS_SQL, "parameters": [] },
+            "range_start": "2026-08-01T00:00:00Z",
+            "range_end": "2026-09-01T00:00:00Z",
+        });
+        let headers = [
+            ("Authorization", self.site.authorization()),
+            ("Content-Type", "application/json"),
+        ];
+        let body = request.to_string();
+        let (status, body) =
+            http(self.site.port(5), "POST", "/api/v0/query", &headers, &body).expect("an answer");
+        assert_eq!(status, 200, "{body}");
+        let answer: Value = serde_json::from_str(&body).expect("the API answers JSON");
+        assert_eq!(
+            answer["is_truncated"], false,
+            "one answer holds every session"
+        );
+        let rows = answer["rows"].as_array().expect("rows");
+        rows.iter()
+            .map(|row| {
+                let count = |column: usize| match &row[column] {
+                    // Codex names no write that lasts an hour.
+                    Value::Null => 0,
+                    Value::String(count) => count.parse().expect("a count"),
+                    count => count.as_u64().expect("a count"),
+                };
+                let totals = Totals {
+                    calls: count(1),
+                    tokens: Tokens {
+                        input_uncached: count(2),
+                        cache_read: count(3),
+                        cache_write_5m: count(4),
+                        cache_write_1h: count(5),
+                        output: count(6),
+                    },
+                    reasoning: 0,
+                    cost_nano_usd: count(7),
+                };
+                (row[0].as_str().expect("a session").to_owned(), totals)
+            })
+            .collect()
+    }
+
+    /// The rows `just verify-totals` compares `harness`'s files with.
+    fn stored_calls(&self, harness: Harness) -> Vec<StoredCall> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let variable = |name: &str| std::env::var(name).expect("set by `just test-e2e`");
+        let secrets = self.site.dir.path().join("clickhouse.env");
+        let password = variable("SCRY_CLICKHOUSE_PASSWORD");
+        fs::write(&secrets, format!("SCRY_CLICKHOUSE_PASSWORD={password}\n")).expect("writes");
+        let url = format!("http://127.0.0.1:{}/", variable("SCRY_CLICKHOUSE_PORT"));
+        let slug = self.site.slug.parse().expect("a valid slug");
+        let query = Command::new(root.join("crates/known-totals/examples/scry-calls.sh"))
+            .env("DATA_HEALTH_SECRETS", secrets)
+            .env("DATA_HEALTH_CLICKHOUSE_URL", url)
+            .env(
+                "DATA_HEALTH_DATABASE",
+                DatabaseName::for_target(&Target::Worktree(slug)).as_str(),
+            )
+            .output()
+            .expect("runs scry-calls.sh");
+        assert!(query.status.success(), "{}", text(&query));
+        String::from_utf8(query.stdout)
+            .expect("text")
+            .lines()
+            .filter_map(|row| row.strip_prefix(harness.as_str())?.strip_prefix('\t'))
+            .map(|row| row.parse().expect("a row of scry-calls.sql"))
+            .collect()
+    }
+}
+
+/// The id scry gives the session `harness` names `session`, as the API writes it.
+fn stored_id(harness: Harness, session: &str) -> String {
+    let kind: HarnessKind = harness.as_str().parse().expect("a harness kind");
+    let native: NativeId = session.parse().expect("a native id");
+    SessionId::derive(Owner::Harness(&kind), &[&native]).to_string()
+}
+
+/// A history for each of `seeds` and each harness.
+fn mixed_histories(seeds: std::ops::Range<u64>) -> Vec<(Harness, History)> {
+    seeds
+        .flat_map(|seed| Harness::ALL.map(|harness| (harness, History::mixed(harness, seed))))
+        .collect()
+}
+
+fn whole_lines(bytes: &[u8]) -> usize {
+    bytes.split(|byte| *byte == b'\n').count() - 1
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn each_session_keeps_its_calls_tokens_and_cost_however_its_files_arrive() {
+    let mut written = Written {
+        site: Site::new("histories"),
+        line_count: 0,
+        totals: BTreeMap::new(),
+    };
+
+    // A history for each trouble scry counts right, and some that hold several, are there before
+    // scry starts.
+    let alone = Harness::ALL.into_iter().flat_map(|harness| {
+        let troubles = Trouble::of(harness).iter().zip(1_000..);
+        troubles
+            .filter(move |(trouble, _)| !is_miscounted(harness, &[**trouble]))
+            .map(move |(trouble, seed)| (harness, History::invent(harness, &[*trouble], seed)))
+    });
+    let imported: Vec<_> = alone.chain(mixed_histories(0..6)).collect();
+    for (harness, history) in &imported {
+        for HistoryFile { path, bytes } in &history.files {
+            written.append(*harness, path, bytes, whole_lines(bytes));
+        }
+        written.expect(*harness, history);
+    }
+    written.site.start();
+
+    // Others arrive a file at a time, each before the one it copies, and then a second time.
+    let reversed = mixed_histories(6..10);
+    let mut unwritten: Vec<_> = reversed
+        .iter()
+        .map(|(harness, history)| (*harness, history.files.iter().rev()))
+        .collect();
+    while !unwritten.is_empty() {
+        unwritten.retain_mut(|(harness, files)| {
+            let Some(HistoryFile { path, bytes }) = files.next() else {
+                return false;
+            };
+            written.append(*harness, path, bytes, whole_lines(bytes));
+            true
+        });
+        written.wait_until_read();
+    }
+    for (harness, history) in &reversed {
+        for HistoryFile { path, bytes } in &history.files {
+            let copy = PathBuf::from(path.to_string_lossy().replace("-work-demo", "-work-copy"));
+            match harness {
+                Harness::ClaudeCode => written.append(*harness, &copy, bytes, whole_lines(bytes)),
+                Harness::Codex => {
+                    let copy = path.with_added_extension("zst");
+                    let compressed = zstd::encode_all(&**bytes, 0).expect("compresses");
+                    written.append(*harness, &copy, &compressed, whole_lines(bytes));
+                }
+            }
+        }
+        written.expect(*harness, history);
+    }
+
+    // The last ones grow in pieces cut at any byte, the rest of each while scry is down.
+    let pieces = mixed_histories(10..14);
+    let mut random = Random::new(1);
+    let mut unwritten: Vec<(Harness, &Path, &[u8])> = pieces
+        .iter()
+        .flat_map(|(harness, history)| {
+            let files = history.files.iter();
+            files.map(|file| (*harness, &*file.path, &*file.bytes))
+        })
+        .collect();
+    for _ in 0..3 {
+        for (harness, path, bytes) in &mut unwritten {
+            let (piece, rest) = bytes.split_at(random.index(bytes.len()));
+            written.append(*harness, path, piece, whole_lines(piece));
+            *bytes = rest;
+        }
+        written.wait_until_read();
+    }
+    written.site.kill();
+    for (harness, path, rest) in unwritten {
+        written.append(harness, path, rest, whole_lines(rest));
+    }
+    for (harness, history) in &pieces {
+        written.expect(*harness, history);
+    }
+    written.site.start();
+    written.wait_until_read();
+    written.wait_for_totals("after the import");
+
+    written.site.replay();
+    written.wait_for_totals("after a replay");
+
+    // A compaction adds a call to its session that no file holds.
+    let (_, history) = &imported[0];
+    let compacted = history.calls.first().expect("the main session's calls");
+    written.compact(&compacted.session, compacted.at_ms);
+    written.wait_for_totals("after a compaction");
+
+    // `just verify-totals` finds nothing to tell either.
+    for harness in Harness::ALL {
+        let histories = [&imported, &reversed, &pieces].into_iter().flatten();
+        let files = histories
+            .filter(|(of, _)| *of == harness)
+            .flat_map(|(_, history)| history.files.clone());
+        let comparison = Comparison::new(
+            &CountedFiles::of(harness, files),
+            &written.stored_calls(harness),
+            DateTime::<Utc>::MAX_UTC,
+        );
+        assert!(comparison.partings.is_empty(), "{:?}", comparison.partings);
+        assert_eq!(comparison.fileless_sessions, 0);
+        assert!(comparison.files.calls > 0, "{harness:?}");
+    }
+    assert!(written.site.stop().success());
+}
