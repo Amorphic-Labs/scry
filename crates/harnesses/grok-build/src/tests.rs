@@ -345,6 +345,18 @@ async fn detection_finds_the_first_dotted_number_its_binary_prints() {
 }
 
 #[test]
+fn a_request_across_midnight_counts_on_the_day_it_started() {
+    let raw = event("grok_code.api_request", &[("duration_ms", "3000")]);
+    let lines = (calls::STREAMS[1].read)(&raw).expect("usage");
+    let rows = test_util::rows(&GrokBuild.normalizers(), &raw);
+    let start = rows.iter().find_map(|row| match row {
+        CoreRow::LlmCall(call) => Some(call.header.ts),
+        _ => None,
+    });
+    assert_eq!(Some(lines[0].at), start);
+}
+
+#[test]
 fn calls_keep_the_unknown_cache_lifetime_and_the_original_tool_id() {
     use scry_count::{Held, Tokens};
     let mut raw = request();

@@ -139,7 +139,9 @@ fn request(raw: &RawRecord) -> CallReading {
     };
     Ok(vec![CallLine {
         session: session_id(&session),
-        at: log.timestamp,
+        // Grok emits the event at completion. A damaged duration still leaves that time.
+        at: crate::start_time(log.timestamp, number("duration_ms").ok().flatten())
+            .unwrap_or(log.timestamp),
         holds: Held::Model(ModelCallLine {
             id: CallKey::Request { call, message: 0 },
             model: log.attributes.get("model").and_then(|m| m.parse().ok()),
