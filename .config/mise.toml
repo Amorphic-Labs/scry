@@ -1,6 +1,6 @@
 [tools]
 betterleaks = "1.9.0" # v2 is in release candidates and changes the config format
-cargo-deny = "0.20.2"
+cargo-deny = "0.22.3"
 cargo-insta = "1.49.0" # kept in step with the insta crate
 "github:Boshen/cargo-shear" = "1.14.0"
 "github:EmbarkStudios/cargo-about" = "0.9.3"

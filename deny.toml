@@ -1,14 +1,15 @@
 # `just rust-check` runs every check: licenses compatible with Apache-2.0, advisories, bans
 # and sources. The advisories check downloads the RustSec database. When a newly published
-# advisory blocks an unrelated change, add an `ignore` entry with its reason.
+# advisory blocks an unrelated change, add an `ignore` entry with its reason and its last day, at
+# most 90 days ahead (`just advisory-exceptions`).
 
 [advisories]
 # Every vulnerability and unsound advisory fails; these keys tune the rest.
 unmaintained = "workspace"
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0459", reason = "SQLite before 3.54 can return uninitialized page-cache memory for a database opened with a -wal file whose page size differs. scry opens only the local databases T3 Code, Antigravity and Grok Build write, all read-only, and only someone already in control of those apps can write them. sqlx pins libsqlite3-sys below 0.38, so rusqlite can't take SQLite 3.54; remove this once an sqlx release accepts libsqlite3-sys >= 0.39" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability. scry's schema, store, normalizers and API types use its DateTime throughout, and its suggested replacement, jiff, is its own change across every crate; remove this once that change lands" },
+    { id = "RUSTSEC-2026-0459", expiry = "2027-03-31", reason = "SQLite before 3.54 can return uninitialized page-cache memory for a database opened with a -wal file whose page size differs. scry opens only the local databases T3 Code, Antigravity and Grok Build write, all read-only, and only someone already in control of those apps can write them. sqlx pins libsqlite3-sys below 0.38, so rusqlite can't take SQLite 3.54; remove this once an sqlx release accepts libsqlite3-sys >= 0.39" },
+    { id = "RUSTSEC-2026-0543", expiry = "2027-03-31", reason = "chrono is unmaintained, with no known vulnerability. scry's schema, store, normalizers and API types use its DateTime throughout, and its suggested replacement, jiff, is its own change across every crate; remove this once that change lands" },
 ]
 
 [bans]

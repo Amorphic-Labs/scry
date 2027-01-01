@@ -21,6 +21,33 @@ refuses() { # refuses <what> <text it says> <command>...
 # The justfile's dependency checks, in a folder of their own.
 recipe() { just --justfile "$repo/justfile" --working-directory "$work/tree" "$@"; }
 mkdir -p "$work/tree/web"
+day() { date -u -d "$1" +%F; }
+npm() { printf '# GHSA-dddd-eeee-ffff is fixed.\naudit:\n  ignore:\n    - GHSA-aaaa-bbbb-cccc%s\n' "$1" >"$work/tree/web/pnpm-workspace.yaml"; }
+deny() { printf '[advisories]\nignore = [%s]\n' "$1" >"$work/tree/deny.toml"; }
+deny "{ id = \"RUSTSEC-2026-0001\", expiry = \"$(day '90 days')\", reason = \"not reached\" }"
+npm " # until $(day today): not reached"
+passes "ignored advisories with a reason and a last day" recipe advisory-exceptions
+npm ""
+refuses "an npm advisory ignored for good" "lacks its last day or its reason" recipe advisory-exceptions
+npm " # until $(day yesterday): not reached"
+refuses "an npm advisory ignored past its last day" "last day has to be from" recipe advisory-exceptions
+npm " # until $(day '91 days'): not reached"
+refuses "an advisory ignored for more than 90 days" "last day has to be from" recipe advisory-exceptions
+for list in 'audit: {ignore: [GHSA-aaaa-bbbb-cccc]}' $'auditConfig:\n  ignoreGhsas: ["ghsa-aaaa-bbbb-cccc"]'; do
+    echo "$list" >"$work/tree/web/pnpm-workspace.yaml"
+    refuses "the same as ${list%%:*}'s one-line list" "lacks its last day or its reason" recipe advisory-exceptions
+done
+: >"$work/tree/web/pnpm-workspace.yaml"
+for entry in '"RUSTSEC-2026-0001"' '{id="RUSTSEC-2026-0001"}' '{ reason = "not reached", id = "RUSTSEC-2026-0001" }' \
+    "{ id = \"RUSTSEC-2026-0001\", expiry = \"$(day today)\" }" '"yanked@1.0.0"'; do
+    deny "$entry"
+    refuses "a crate's advisory ignored as $entry" "lacks its last day or its reason" recipe advisory-exceptions
+done
+deny "{ reason = \"not reached\", expiry = \"$(day '91 days')\", id = \"RUSTSEC-2026-0001\" }"
+refuses "a crate's advisory ignored for more than 90 days" "last day has to be from" recipe advisory-exceptions
+deny '"'
+refuses "a deny.toml that can't be read" "TOMLDecodeError" recipe advisory-exceptions
+
 cat >"$work/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 [ "$1" != metadata ] || echo '{"packages":[{"name":"Old","version":"1.0.0","source":"registry+https://github.com/rust-lang/crates.io-index"},{"name":"new","version":"2.0.0","source":"registry+https://github.com/rust-lang/crates.io-index"},{"name":"scry-cli","version":"0.1.0","source":null}]}'

@@ -121,9 +121,31 @@ rust-check:
 # The dependency policy (deny.toml), unused dependencies, and what each crate in Cargo.lock has to
 # be before it builds: a week old.
 # Check the crates scry depends on.
-rust-dependencies: crate-age
+rust-dependencies: advisory-exceptions crate-age
     cargo deny --locked check
     cargo shear --locked
+
+# Both lockfiles against the published advisories, as the daily Advisories workflow and a release look
+# them up. `rust-check` and `web-check` each look up their own.
+# Check the crates and npm packages for known vulnerabilities.
+advisories: advisory-exceptions
+    status=0; cargo deny --locked check advisories || status=1; (cd web && pnpm audit) || status=1; exit "$status"
+
+# An ignored advisory names its reason and its last day, at most 90 days ahead. cargo-deny ends its
+# own on that day (deny.toml's `expiry`). pnpm can't, so each line of web/pnpm-workspace.yaml that
+# names an advisory, other than in a comment, ends in `# until <date>: <reason>`, and fails here from
+# the day after.
+# Check that every ignored advisory has a reason and a last day.
+[private]
+advisory-exceptions:
+    today="$(date -u +%F)"; latest="$(date -u -d '90 days' +%F)"; \
+    { python3 -c 'import json, tomllib; print(json.dumps(tomllib.load(open("deny.toml", "rb"))))' \
+        | jq -r '.advisories.ignore // [] | .[] | "\((objects | select(.reason // "" != "") | .expiry) // "none")\t\(tojson)"'; \
+      sed -nE '/^[^#]*GHSA-/I{s/^/none\t/; s/^none\t(.*# until ([0-9-]+): [^ ].*)$/\2\t\1/; p}' web/pnpm-workspace.yaml; \
+    } | while IFS=$'\t' read -r day entry; do \
+        [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "an ignored advisory lacks its last day or its reason: $entry"; exit 1; }; \
+        [[ ! "$day" < "$today" && ! "$day" > "$latest" ]] || { echo "an ignored advisory's last day has to be from $today to $latest: $entry"; exit 1; }; \
+    done
 
 # Exact versions, as `name@version`, that a security fix needs before they are a week old, each with
 # the advisory it closes in a comment here. `cargo update` takes one under
@@ -150,7 +172,7 @@ crate-age:
 # Web: build first, which regenerates the route tree, so the type check never reads a stale one;
 # the prerendered SPA shell showing the pending page, not an empty body, until the bundle loads;
 # format, lint and type check (tsrs); unused files, exports and dependencies
-# (knip); the generated client
+# (knip); the packages' advisories, and the licences of those the app ships; the generated client
 # current and type-checked under the strict tsconfig; tests, under an English locale, since the app
 # formats with the default locale and the tests assert English.
 # Run everything CI's web job runs.
@@ -161,6 +183,8 @@ web-check:
     git diff --quiet -- apps/app/src/routeTree.gen.ts || { echo "the route tree changed: stage or commit apps/app/src/routeTree.gen.ts"; exit 1; }
     vp check
     pnpm exec knip
+    pnpm audit
+    ../deploy/third-party-licenses.sh web >/dev/null
     vp run @scry/api#generate >/dev/null && test -z "$(git status --porcelain -- packages/api/src/generated)" || { echo "the generated client is stale: run just openapi"; exit 1; }
     pnpm exec tsrs -p packages/api/tsconfig.json
     LC_ALL=en_US.UTF-8 vp test run --passWithNoTests

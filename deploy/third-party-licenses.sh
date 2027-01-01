@@ -3,7 +3,8 @@
 # authors didn't write. Run it after the web build, whose licenses.json lists the npm packages the
 # bundle's scripts came from. A crate or npm package fails it unless deny.toml accepts its licence.
 # One that ships no licence text takes the one in deploy/licenses/, and the script fails when that is
-# missing too.
+# missing too. With the argument `web` it prints the web app's packages alone, so `just web-check`
+# finds a new one's licence missing or not accepted without a build of the crates.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,6 +31,24 @@ accepted="$(sed -n '/^allow = \[/,/^\]/p' deny.toml | grep -o '"[^"]*"' | jq -sc
 echo "scry is under the Apache License 2.0 (LICENSE). Its binary also holds the software below, each part"
 echo "under its own licence."
 echo
+
+# The web app's packages, then those its stylesheet imports, fonts among them. A package's licence has
+# to be on the list as written: an expression such as `MIT OR Apache-2.0`, which none has today, fails.
+# The filter reads them all in one run, as `notices` does and for its reason.
+{
+    jq '.[]' "$app/dist/client/licenses.json"
+    sed -nE 's/^@import "((@[^/"]+\/)?[^/"]+).*/\1/p' "$app/src/styles.css" | sort -u | while read -r package; do
+        jq --rawfile text "$(echo "$app/node_modules/$package/LICENSE"*)" '{name, version, identifier: .license, $text}' \
+            "$app/node_modules/$package/package.json"
+    done
+} | jq -n --argjson accepted "$accepted" 'inputs
+    | "\(.name) \(.version) (\(.identifier // "no licence named"))" as $heading
+    | if IN(.identifier; $accepted[]) then {$heading, text, name}
+      else error("\($heading) is under no licence that deny.toml accepts") end' | notices
+notice "Apache ECharts' NOTICE" "$app/node_modules/echarts/NOTICE"
+notice "d3, in Apache ECharts" "$app/node_modules/echarts/licenses/LICENSE-d3"
+
+if [ "${1:-}" = web ]; then exit; fi
 
 # The crates. cargo-about fills in a licence's standard text for the crates that ship none, and then
 # names no source file. The Apache licence's standard text is the whole notice; any other lacks the
@@ -61,22 +80,6 @@ notice "LLVM's libunwind" "$zig/libunwind/LICENSE.TXT"
 notice "Zig's runtime library" "$zig/../LICENSE"
 jemalloc="$(jq -r '.crates[].package | select(.name == "tikv-jemalloc-sys") | .manifest_path' <<<"$crates")"
 notice "jemalloc" "$(dirname "$jemalloc")/jemalloc/COPYING"
-
-# The web app's packages, then those its stylesheet imports, fonts among them. A package's licence has
-# to be on the list as written: an expression such as `MIT OR Apache-2.0`, which none has today, fails.
-# The filter reads them all in one run, as `notices` does and for its reason.
-{
-    jq '.[]' "$app/dist/client/licenses.json"
-    sed -nE 's/^@import "((@[^/"]+\/)?[^/"]+).*/\1/p' "$app/src/styles.css" | sort -u | while read -r package; do
-        jq --rawfile text "$(echo "$app/node_modules/$package/LICENSE"*)" '{name, version, identifier: .license, $text}' \
-            "$app/node_modules/$package/package.json"
-    done
-} | jq -n --argjson accepted "$accepted" 'inputs
-    | "\(.name) \(.version) (\(.identifier // "no licence named"))" as $heading
-    | if IN(.identifier; $accepted[]) then {$heading, text, name}
-      else error("\($heading) is under no licence that deny.toml accepts") end' | notices
-notice "Apache ECharts' NOTICE" "$app/node_modules/echarts/NOTICE"
-notice "d3, in Apache ECharts" "$app/node_modules/echarts/licenses/LICENSE-d3"
 
 # Vendored data, the components and product marks copied into the web app, and the projects some of
 # the Claude Code transcript rules follow.
