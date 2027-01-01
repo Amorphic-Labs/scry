@@ -1,0 +1,93 @@
+name: Newest harnesses
+
+# Every night, scripted sessions of the newest Claude Code and Codex npm serves, played against a
+# stand-in for the model's API, with no account and no network in their sandbox. The job fails, and
+# opens an issue naming the harness, the version and the record, when scry has no rule for a record,
+# a record that holds a call's tokens has an unknown field, or scry reads a reply in the session
+# files otherwise than the stand-in sent it. The session files, with every text replaced, are then
+# kept for a pull request that adds them to the harness's tests/recordings/. It fails too when a
+# session can't be played, and once the newest recording there is over 60 days old and of an older
+# version, so the tests keep up with the harnesses.
+on:
+  schedule:
+    - cron: "23 10 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  record:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [claude-code, codex]
+    env:
+      HARNESS: ${{ matrix.harness }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # npm, which fetches the harness, is the runner image's.
+      - uses: $/.github/actions/setup
+        with:
+          tools: just
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      # Ubuntu lets only root make a sandbox's namespaces until told otherwise.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Record and check
+        run: |
+          set -o pipefail
+          just record "$HARNESS" latest 2>&1 | tee record.log
+      - name: Check the age of the newest recording in the repository
+        run: |
+          recordings="crates/harnesses/$HARNESS/tests/recordings"
+          version="$(ls "target/recordings/$HARNESS")"
+          [ -z "$(git ls-files "$recordings/$version")" ] || exit 0
+          newest="$(git ls-files "$recordings/*/recording.json" | xargs jq -r .date | sort | tail -n 1)"
+          [ "$(date -d "$newest + 60 days" +%s)" -gt "$(date +%s)" ] || {
+            echo "$HARNESS $version: the newest recording in $recordings is from $newest; add this version's with \`just record $HARNESS $version\`" | tee -a record.log
+            exit 1
+          }
+      # A session that couldn't be played leaves no recording, only what its terminal last drew. What
+      # the harness asked stays out, since its requests hold its maker's own prompts.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recording-${{ matrix.harness }}
+          path: |
+            crates/harnesses/${{ matrix.harness }}/tests/recordings/
+            target/recordings/${{ matrix.harness }}/*/*/screen.txt
+          if-no-files-found: ignore
+      # One open issue per harness, whose title names the newest version that failed: a night on which
+      # another version fails adds its lines as a comment.
+      - name: Open or update the issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          version="$(ls "target/recordings/$HARNESS" 2>/dev/null || true)"
+          title="$HARNESS ${version:-latest}: the nightly recording failed"
+          issues="$(gh issue list --state open --limit 1000 --json number,title --jq '.[] | "\(.number) \(.title)"')"
+          open="$(grep -E -m 1 "^[0-9]+ $HARNESS [^ ]+: the nightly recording failed$" <<<"$issues" || true)"
+          if [ "${open#* }" = "$title" ]; then exit 0; fi
+          {
+            echo "The nightly check of this version failed, for the reason in these lines: $RUN_URL"
+            printf '\n```\n'
+            { grep -E "^ *$HARNESS [0-9]" record.log || tail -n 50 record.log; } | cut -c 1-500 | head -n 100
+            printf '```\n'
+          } > issue.md
+          if [ -z "$open" ]; then
+            gh issue create --title "$title" --body-file issue.md
+          else
+            gh issue comment "${open%% *}" --body-file issue.md
+            gh issue edit "${open%% *}" --title "$title"
+          fi
