@@ -753,7 +753,15 @@ pub async fn run(
     // Start the loops.
     let failures = Arc::new(Failures::default());
     spawn_cursor_loops(loops, &stores, &config, &failures, &tracker, &cancel);
-    spawn_settle_loops(consumers, &stores, &config, &failures, &tracker, &cancel);
+    spawn_settle_loops(
+        consumers,
+        &stores,
+        &config,
+        &failures,
+        &tracker,
+        &cancel,
+        &open_feeds,
+    );
     let app = Arc::new(App {
         states,
         stores,
@@ -1039,8 +1047,8 @@ fn spawn_cursor_loops(
     }
 }
 
-/// Starts each link consumer's settle loop on `tracker`, polling as
-/// [`LinkConsumer::poll_interval`] says, the session facts' and steps' after each call lines pass,
+/// Starts each link consumer's settle loop on `tracker`, polling at its background interval
+/// or sooner while a page is open, the facts and steps after each call lines pass,
 /// and recording each pass's end in `failures`. Each loop ends on `cancel`. The loops start spread
 /// over one linker's interval: they poll at the same rate, so loops started together would ask
 /// Postgres in the same millisecond for good, each on a connection of its own.
@@ -1051,6 +1059,7 @@ fn spawn_settle_loops(
     failures: &Arc<Failures>,
     tracker: &TaskTracker,
     cancel: &CancellationToken,
+    open_pages: &watch::Sender<usize>,
 ) {
     let call_lines_passed = watch::Sender::new(());
     let count = u32::try_from(consumers.len()).expect("a few consumers");
@@ -1060,8 +1069,17 @@ fn spawn_settle_loops(
             LoopKey::Settle(consumer.settle_loop()),
             Arc::clone(failures),
         );
-        let wait = if consumer.follows_call_lines() {
-            IdleWait::After(call_lines_passed.subscribe())
+        // Daily thresholds don't contribute to a session's figures.
+        let follows_pages = !matches!(*consumer, LinkConsumer::SlowThresholds(_));
+        let mut pages = open_pages.subscribe();
+        let watched = open_pages.subscribe();
+        let wait = if follows_pages {
+            IdleWait::Settle {
+                open_pages: open_pages.subscribe(),
+                after: consumer
+                    .follows_call_lines()
+                    .then(|| call_lines_passed.subscribe()),
+            }
         } else {
             IdleWait::Poll
         };
@@ -1079,7 +1097,8 @@ fn spawn_settle_loops(
                     Arc::clone(&stores),
                     Arc::clone(&config),
                 );
-                async move { consumer.settle(&stores, &config).await }
+                let is_watched = *watched.borrow() > 0;
+                async move { consumer.settle_pass(&stores, &config, is_watched).await }
             },
             move |ended| {
                 failures.record_now(&key, ended);
@@ -1091,13 +1110,13 @@ fn spawn_settle_loops(
         let cancel = cancel.clone();
         tracker.spawn(
             async move {
-                if cancel
-                    .run_until_cancelled(tokio::time::sleep(start))
-                    .await
-                    .is_some()
-                {
-                    settling.await;
+                // A page can open before the staggered start has reached this consumer.
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(start) => (),
+                    Ok(_) = pages.wait_for(|&count| count > 0), if follows_pages => (),
                 }
+                settling.await;
             }
             .instrument(span),
         );

@@ -766,8 +766,7 @@ impl LinkConsumer {
     /// What the session facts and steps wait behind: they price the session's call lines and read
     /// its linkers' batches, which queue them again when they land, so each session is stored
     /// once, after them. A call lines entry holds them back once due by the call lines' own rule.
-    fn session_inputs(config: &ServerConfig) -> SessionInputs {
-        let (source_idle, source_wait_max) = Self::call_lines_waits(config);
+    fn session_inputs(source_idle: Duration, source_wait_max: Duration) -> SessionInputs {
         SessionInputs {
             source: &CALL_LINES_ID,
             source_idle,
@@ -776,14 +775,25 @@ impl LinkConsumer {
         }
     }
 
-    /// The call lines' idle time and longest wait, as (idle, longest wait): their own entries'
-    /// rule, and when one of them is due for the session facts and steps that wait behind it.
-    const fn call_lines_waits(config: &ServerConfig) -> (Duration, Duration) {
-        (config.call_lines_idle, config.call_lines_wait_max)
-    }
-
     /// When the consumer's entries are due, and the most it settles in one pass.
-    fn settle_rule(&self, config: &ServerConfig) -> (SettleRule, usize) {
+    fn settle_rule(&self, config: &ServerConfig, is_watched: bool) -> (SettleRule, usize) {
+        // Opening a page can make a whole backlog due. Bound even the per-unit linkers,
+        // and keep the daily thresholds on their own schedule.
+        if is_watched && !matches!(self, Self::SlowThresholds(_)) {
+            let idle = Duration::from_secs(3);
+            let wait_max = Duration::from_secs(6);
+            let rule = if self.follows_call_lines() {
+                SettleRule::AfterInputs {
+                    idle,
+                    wait_max,
+                    inputs: Self::session_inputs(idle, wait_max),
+                }
+            } else {
+                SettleRule::IdleCapped { idle, wait_max }
+            };
+            return (rule, SESSIONS_PER_PASS);
+        }
+        let (idle, wait_max) = (config.call_lines_idle, config.call_lines_wait_max);
         match self {
             Self::Linker { linker, .. } => {
                 let idle = config.idle;
@@ -800,15 +810,12 @@ impl LinkConsumer {
                 };
                 (rule, usize::MAX)
             }
-            Self::CallLines(_) => {
-                let (idle, wait_max) = Self::call_lines_waits(config);
-                (SettleRule::IdleCapped { idle, wait_max }, SESSIONS_PER_PASS)
-            }
+            Self::CallLines(_) => (SettleRule::IdleCapped { idle, wait_max }, SESSIONS_PER_PASS),
             Self::SessionFacts(_) => (
                 SettleRule::AfterInputs {
                     idle: config.session_facts_idle,
                     wait_max: config.session_facts_wait_max,
-                    inputs: Self::session_inputs(config),
+                    inputs: Self::session_inputs(idle, wait_max),
                 },
                 SESSIONS_PER_PASS,
             ),
@@ -816,7 +823,7 @@ impl LinkConsumer {
                 SettleRule::AfterInputs {
                     idle: config.session_steps_idle,
                     wait_max: config.session_steps_wait_max,
-                    inputs: Self::session_inputs(config),
+                    inputs: Self::session_inputs(idle, wait_max),
                 },
                 SESSIONS_PER_PASS,
             ),
@@ -830,7 +837,17 @@ impl LinkConsumer {
         }
     }
 
-    /// Links every due entry still queued and of no session a replay is rewriting, live ones
+    /// Runs a single pass under the configured background rules.
+    #[cfg(test)]
+    pub(crate) async fn settle(
+        self: &Arc<Self>,
+        stores: &Arc<Stores>,
+        config: &ServerConfig,
+    ) -> Result<Progress, PassError> {
+        self.settle_pass(stores, config, false).await
+    }
+
+    /// Links due entries still queued and of no session a replay is rewriting, live ones
     /// first and at most `backfill_limit` backfill ones; the consumers that store sessions' rows
     /// settle at most [`SESSIONS_PER_PASS`] entries ([`Self::settle_sessions`]). A failed or
     /// panicked entry stays queued for the next pass and fails this pass once the rest are
@@ -838,12 +855,13 @@ impl LinkConsumer {
     /// thresholds store their due days instead ([`Self::settle_days`]). A linker's pass is idle
     /// afterwards, so its backfill drains at its cap per poll; one that stored as many sessions
     /// or days as it may is behind, and the next follows after a quarter of `session_poll`.
-    pub(crate) async fn settle(
+    pub(crate) async fn settle_pass(
         self: &Arc<Self>,
         stores: &Arc<Stores>,
         config: &ServerConfig,
+        is_watched: bool,
     ) -> Result<Progress, PassError> {
-        let (rule, limit) = self.settle_rule(config);
+        let (rule, limit) = self.settle_rule(config, is_watched);
         let progress_after = |settled_count: usize| {
             if settled_count >= limit.min(config.backfill_limit.get()) {
                 Progress::Behind(config.session_poll / 4)
@@ -2723,8 +2741,110 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_first_page_wakes_the_loop_and_the_last_restores_the_background_rule() {
+        use crate::repeat::{IdleWait, repeat};
+        use tokio::time::sleep;
+        use tokio_util::sync::CancellationToken;
+
+        let config = ServerConfig::default();
+        let consumer = LinkConsumer::call_lines();
+        let background = SettleRule::IdleCapped {
+            idle: Duration::from_mins(1),
+            wait_max: Duration::from_mins(4),
+        };
+        let watched = SettleRule::IdleCapped {
+            idle: Duration::from_secs(3),
+            wait_max: Duration::from_secs(6),
+        };
+        let cancel = CancellationToken::new();
+        let (pages, open_pages) = tokio::sync::watch::channel(0);
+        let count = pages.subscribe();
+        let (send, mut passes) = tokio::sync::mpsc::channel(1);
+        let looped = tokio::spawn(repeat(
+            cancel.clone(),
+            consumer.poll_interval(&config),
+            IdleWait::Settle {
+                open_pages,
+                after: None,
+            },
+            move || {
+                let (rule, _) = consumer.settle_rule(&config, *count.borrow() > 0);
+                send.try_send(rule).expect("one pass at a time");
+                async { Ok::<_, PassError>(Progress::Idle) }
+            },
+            |_| (),
+        ));
+        sleep(Duration::from_secs(59)).await;
+        assert_eq!(passes.try_recv(), Ok(background));
+        sleep(Duration::from_millis(1200)).await;
+        assert_eq!(passes.try_recv(), Ok(background));
+
+        pages.send_replace(1);
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(passes.try_recv(), Ok(watched), "interrupts even a new wait");
+        pages.send_replace(2);
+        sleep(Duration::from_secs(1)).await;
+        pages.send_replace(1);
+        sleep(Duration::from_secs(1)).await;
+        assert!(passes.is_empty());
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(passes.try_recv(), Ok(watched));
+
+        pages.send_replace(0);
+        sleep(Duration::from_secs(1)).await;
+        pages.send_replace(1);
+        sleep(Duration::from_secs(1)).await;
+        assert!(passes.is_empty(), "a reconnect doesn't buy an extra pass");
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(passes.try_recv(), Ok(watched));
+        pages.send_replace(0);
+        sleep(Duration::from_secs(59)).await;
+        assert!(passes.is_empty());
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(passes.try_recv(), Ok(background));
+        cancel.cancel();
+        looped.await.expect("stops");
+    }
+
     #[test]
-    fn only_a_linker_of_codex_span_traces_caps_its_wait() {
+    fn a_page_caps_linkers_and_session_batches_and_keeps_their_input_order() {
+        let config = ServerConfig::default();
+        let idle = Duration::from_secs(3);
+        let wait_max = Duration::from_secs(6);
+        let capped = (SettleRule::IdleCapped { idle, wait_max }, SESSIONS_PER_PASS);
+        assert_eq!(consumer().settle_rule(&config, true), capped);
+        assert_eq!(
+            LinkConsumer::call_lines().settle_rule(&config, true),
+            capped
+        );
+        for consumer in [LinkConsumer::session_facts(), LinkConsumer::session_steps()] {
+            assert_eq!(
+                consumer.settle_rule(&config, true),
+                (
+                    SettleRule::AfterInputs {
+                        idle,
+                        wait_max,
+                        inputs: SessionInputs {
+                            source: &CALL_LINES_ID,
+                            source_idle: idle,
+                            source_wait_max: wait_max,
+                            exempt: &CORE_CONSUMER_IDS,
+                        },
+                    },
+                    SESSIONS_PER_PASS
+                ),
+            );
+        }
+        let days = LinkConsumer::slow_thresholds();
+        assert_eq!(
+            days.settle_rule(&config, true),
+            days.settle_rule(&config, false)
+        );
+    }
+
+    #[test]
+    fn only_a_linker_of_codex_span_traces_caps_its_wait_in_the_background() {
         let config = ServerConfig::default();
         let idle = SettleRule::Idle(config.idle);
         let capped = SettleRule::IdleCapped {
@@ -2744,7 +2864,7 @@ mod tests {
                 owner: "synthetic".parse().expect("valid id"),
             };
             assert_eq!(
-                consumer.settle_rule(&config),
+                consumer.settle_rule(&config, false),
                 (rule, usize::MAX),
                 "{related:?}"
             );
@@ -2797,7 +2917,12 @@ mod tests {
                 (capped(7, 8), DAYS_PER_PASS),
             ),
         ] {
-            assert_eq!(consumer.settle_rule(&config), rule, "{}", consumer.id());
+            assert_eq!(
+                consumer.settle_rule(&config, false),
+                rule,
+                "{}",
+                consumer.id()
+            );
         }
         let exempt: Vec<&LinkerId> = CORE_CONSUMER_IDS.iter().collect();
         assert_eq!(

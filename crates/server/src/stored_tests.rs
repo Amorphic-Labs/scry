@@ -3376,6 +3376,104 @@ async fn write_hook_run(client: &clickhouse::Client, tenant: TenantId, session: 
         .expect("inserts a hook run");
 }
 
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn an_open_feed_stores_a_new_hook_step_within_fifteen_seconds() {
+    let database = DedicatedDatabase::new("watched-step");
+    let stores = Arc::new(stores_on((*database).clone()).await);
+    let client = client_on(&database);
+    let tenant = site_tenant();
+    let session = SessionId::from_bytes(random().to_be_bytes());
+    let app = app_on(Arc::clone(&stores), tenant);
+    let (live, mut events) = broadcast::channel(1);
+    let steps = Arc::new(LinkConsumer::session_steps().with_live(&live));
+    let hooks = SourceTable::Core(CoreTable::HookRun);
+    stores
+        .postgres
+        .open_linker_cursors(
+            steps.id(),
+            steps.version(),
+            CoreTable::HookRun,
+            head(&stores.clickhouse, hooks).await,
+            BackfillStart::TableStart,
+        )
+        .await
+        .expect("opens");
+    let cursor = LinkCursor::for_consumer(&steps)
+        .find(|cursor| cursor.key().table() == hooks && cursor.key().pass() == CursorPass::Live)
+        .expect("the consumer reads hook runs");
+    let (tracker, cancel) = (TaskTracker::new(), CancellationToken::new());
+    let config = Arc::new(ServerConfig::default());
+    crate::spawn_settle_loops(
+        vec![steps],
+        &stores,
+        &config,
+        &app.failures,
+        &tracker,
+        &cancel,
+        &app.open_feeds,
+    );
+    let feed = router(Arc::clone(&app))
+        .oneshot(
+            Request::get("/api/v0/live")
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("the router is infallible");
+    assert_eq!(feed.status(), StatusCode::OK);
+    let stored = tokio::time::timeout(Duration::from_secs(15), async {
+        write_hook_run(&client, tenant, session).await;
+        while cursor
+            .pass(&stores, &fresh(), &config)
+            .await
+            .expect("passes")
+            == Progress::Advanced
+        {}
+        events.recv().await.expect("announces the stored step");
+        step_batches(&client, tenant).await
+    })
+    .await;
+    drop(feed);
+    cancel.cancel();
+    tracker.close();
+    tracker.wait().await;
+    let batches = stored.expect("the step reaches the store within fifteen seconds");
+    assert!(matches!(batches.steps.as_slice(), [(_, 1)]));
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn without_a_feed_a_fifteen_second_old_step_still_waits() {
+    let database = DedicatedDatabase::new("background-step");
+    let stores = Arc::new(stores_on((*database).clone()).await);
+    let client = client_on(&database);
+    let tenant = site_tenant();
+    let session = SessionId::from_bytes(random().to_be_bytes());
+    write_hook_run(&client, tenant, session).await;
+    let steps = Arc::new(LinkConsumer::session_steps());
+    let entry = Enqueue {
+        tenant_id: tenant,
+        unit: Unit::Session(session),
+        seen_at: link::now() - TimeDelta::seconds(15),
+        ended: false,
+    };
+    stores
+        .postgres
+        .enqueue(steps.id(), steps.version(), CursorPass::Live, &[entry])
+        .await
+        .expect("queues");
+    steps
+        .settle(&stores, &ServerConfig::default())
+        .await
+        .expect("settles");
+    assert_eq!(
+        queued_steps(&stores.postgres, tenant).await,
+        [Unit::Session(session)]
+    );
+    assert_eq!(step_batches(&client, tenant).await.steps, []);
+}
+
 /// Queues `session` of `tenant` for its steps, as an ended session the live cursor saw now.
 async fn queue_steps(postgres: &Postgres, tenant: TenantId, session: SessionId) {
     let entry = Enqueue {
@@ -7663,6 +7761,7 @@ async fn a_settle_loop_reports_a_unit_that_fails_to_link_until_it_links() {
         &failures,
         &tracker,
         &cancel,
+        &watch::Sender::default(),
     );
 
     // The failed unit fails the pass, and the other unit links.
