@@ -628,12 +628,26 @@ fn track_copies(line: &ContextLine, at: Option<DateTime<Utc>>, ctx: &mut FileCon
         ContextLine::TurnContext { turn_id, .. } => {
             own_turn(turn_id.as_ref().and_then(Value::as_str))
         }
+        // A fork can start its own turn in the same millisecond as the copy.
+        // Its next, later count then belongs to that turn.
+        ContextLine::EventMsg(ContextEvent::TokenCount { .. }) => holder.is_none() && !same_time,
         ContextLine::TokenUsageRecord(record) => record
             .thread_id
             .as_ref()
             .is_some_and(|id| Some(id.as_str()) == holder),
         _ => false,
     };
+    if own {
+        end_copy(ctx);
+    } else if let ContextLine::SessionMeta(SessionMeta { id: Some(id), .. })
+    | ContextLine::EventMsg(ContextEvent::ThreadSettingsApplied {
+        thread_id: Some(id),
+        ..
+    }) = line
+    {
+        // A fork of a fork can copy more than one thread's running totals.
+        ctx.set(COPIED_FROM.clone(), id.clone());
+    }
     // A clock step can also hide the inherited baseline from the older reader.
     if ctx.get(&COPIED_FROM).is_some()
         && counts_calls(ctx)
@@ -642,9 +656,7 @@ fn track_copies(line: &ContextLine, at: Option<DateTime<Utc>>, ctx: &mut FileCon
     {
         ctx.set(COPY_BASELINE.clone(), tokens.to_string());
     }
-    if own {
-        end_copy(ctx);
-    } else if let ContextLine::TokenUsageRecord(_) = line
+    if let ContextLine::TokenUsageRecord(_) = line
         && ctx.get(&COPIED_FROM).is_some()
     {
         ctx.set(COPY_HAS_RECORDS.clone(), "true".into());
@@ -658,7 +670,6 @@ fn end_copy(ctx: &mut FileContext) {
     ctx.remove(&COPIED_FROM);
     ctx.remove(&FORK_TIME);
     ctx.remove(&COPY_HAS_RECORDS);
-    ctx.remove(&COPY_MODEL);
 }
 
 fn apply_turn(model: Option<String>, effort: Option<String>, ctx: &mut FileContext) {

@@ -232,6 +232,48 @@ fn readings(thread: &str, lines: &[String]) -> Vec<scry_count::ModelCallLine> {
 }
 
 #[test]
+fn a_fork_of_a_fork_keeps_each_total_in_the_thread_that_produced_it() {
+    let settings = |id| {
+        event(
+            0,
+            &json!({"type":"thread_settings_applied", "thread_id":id,
+        "thread_settings":{"model":"gpt-test"}}),
+        )
+    };
+    let parent = meta(0, "0.150.0", PARENT, None);
+    let first = token_count(0, FIRST, FIRST);
+    let second = token_count(0, FIRST.plus(SECOND), SECOND);
+    let root = readings(PARENT, &[parent.clone(), first.clone()]);
+    let fork = meta(0, "0.150.0", THREAD, Some(PARENT));
+    let child = readings(
+        THREAD,
+        &[
+            fork.clone(),
+            parent.clone(),
+            first.clone(),
+            settings(THREAD),
+            second.clone(),
+        ],
+    );
+    let nested = readings(
+        "grandchild",
+        &[
+            meta(0, "0.150.0", "grandchild", Some(THREAD)),
+            fork,
+            parent,
+            first.clone(),
+            settings(THREAD),
+            second,
+        ],
+    );
+    assert_eq!(nested.len(), 2);
+    assert_eq!(nested[0].id.event(), root[0].id.event());
+    assert_eq!(nested[1].id.event(), child[1].id.event());
+    let unrelated = readings("other", &[meta(0, "0.150.0", "other", None), first]);
+    assert_ne!(unrelated[0].id.event(), root[0].id.event());
+}
+
+#[test]
 fn a_damaged_running_total_leaves_the_recorded_response_intact() {
     let record = line_at(
         1,
@@ -528,6 +570,12 @@ fn a_fork_counts_neither_its_parents_copied_calls_nor_the_total_it_starts_from()
         // The new thread's first count repeats the total it was forked with.
         lines.push(token_count(2, FIRST, FIRST));
         lines.push(token_count(4, FIRST.plus(SECOND), SECOND));
+        let seen = readings(THREAD, &lines);
+        assert_eq!(
+            seen.last().unwrap().origin,
+            scry_count::LineOrigin::Own,
+            "{version}"
+        );
         let records = records(THREAD, &lines);
         assert_nothing_is_lost(&records);
         let rows = normalize(&records);
