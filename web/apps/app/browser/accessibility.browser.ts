@@ -38,3 +38,18 @@ test("a fixed repository key retires its exception and an extra small key fails"
     expect.stringMatching(/^target-size: /u),
   );
 });
+
+test("the spend map's small tiles pass in any number but not when none is left", async ({
+  page,
+}) => {
+  const tiles = (count: number) =>
+    page.setContent(`<!doctype html><html lang="en" class="dark"><title>Usage</title><body>
+    <style>button { border: 0; padding: 0; width: 12px; height: 12px }</style>
+    <div data-chart role="group" aria-label="All repositories, spend by region">${'<button aria-label="A, $1, 1% of All repositories">A</button>'.repeat(count)}</div>`);
+  await tiles(30);
+  expect(await accessibilityFaults(page, "/usage/", "typical")).toEqual([]);
+  await tiles(0);
+  expect(await accessibilityFaults(page, "/usage/", "typical")).toContainEqual(
+    expect.stringMatching(/^stale exception: target-size/u),
+  );
+});
