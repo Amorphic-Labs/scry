@@ -925,6 +925,7 @@ mod tests {
     use crate::tests::{MODE, TestHarness, append, compress};
 
     mod claude_code;
+    mod histories;
 
     /// Roots under `home`, with no variable set and no worktree.
     fn roots(home: &Path) -> Roots {
