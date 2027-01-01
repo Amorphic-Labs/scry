@@ -226,6 +226,30 @@ pub(crate) fn extra_fields(record: &RawRecord, declared: &[Field]) -> Vec<ExtraF
         .collect()
 }
 
+/// The fields of `record` that none of `declared`, its kind's fields, covers, each as the path of
+/// the highest field that has no declared field in it.
+pub(crate) fn highest_undeclared_fields(
+    record: &RawRecord,
+    declared: &[Field],
+) -> impl Iterator<Item = String> {
+    record_fields(record, declared, Walk::Extra)
+        .into_keys()
+        .filter(|path| declaration(declared, path).is_none())
+        .map(|path| {
+            let holds_declared = |end: &usize| {
+                declared
+                    .iter()
+                    .any(|field| covers(&path[..*end], field.path))
+            };
+            let end = path
+                .match_indices('.')
+                .map(|(end, _)| end)
+                .find(|end| !holds_declared(end))
+                .unwrap_or(path.len());
+            path[..end].trim_end_matches("[]").to_owned()
+        })
+}
+
 /// The fields of one record, by path, each with its value: a JSON object body's leaves, which
 /// the harness wrote, a span's events' attributes under `events[<event name>].`, its attributes
 /// and its resource's, without the agent's own keys ([`envelope::is_agent_key`]). The entries of
