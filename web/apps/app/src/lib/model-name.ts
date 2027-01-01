@@ -4,7 +4,7 @@ const CLAUDE = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/u;
 const VERSIONED = /^(gpt|grok)-(\d+(?:\.\d+)?)(?:-([a-z]+))?$/u;
 // Antigravity can request a thinking level without the served model id naming it.
 const GEMINI =
-  /^gemini-(?:(\d+(?:\.\d+)?)-)?(helium|hydrogen|neon|pro|flash|flash-lite)(?:-(low|medium|high|xhigh))?$/u;
+  /^gemini-(?:(\d+(?:\.\d+)?)-)?(helium|hydrogen|neon|carbon|argon|pro|flash|flash-lite)(?:-(low|medium|high|xhigh))?$/u;
 
 function capitalised(word: string): string {
   return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;

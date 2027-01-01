@@ -1033,9 +1033,24 @@ output = "1"
     }
 
     #[test]
-    fn gpt_5_6_prices_follow_openais_price_changes_by_day() {
+    fn prices_follow_their_makers_price_changes_by_day() {
         let catalog = price_catalog();
-        // Input and output in cents per million tokens, at standard speed and a short prompt.
+        // Cents per million tokens, at standard speed and a short prompt.
+        let at = |model: &str, on: &str, bucket: TokenBucket| {
+            let prices = &catalog.resolve(model).expect("priced").prices;
+            prices
+                .iter()
+                .filter(|p| {
+                    p.bucket == bucket
+                        && p.speed == PriceSpeed::Standard
+                        && p.prompt_tier == PromptTier::Base
+                        && p.service_tier.is_empty()
+                        && p.region.is_empty()
+                        && p.effective_from <= day(on)
+                })
+                .max_by_key(|p| p.effective_from)
+                .map(|p| p.nano_usd_per_mtok / 10_000_000)
+        };
         for (model, on, cents) in [
             ("gpt-5.6-luna", "2026-07-29", [100, 600]),
             ("gpt-5.6-luna", "2026-07-30", [20, 120]),
@@ -1045,23 +1060,24 @@ output = "1"
             ("gpt-5.6-sol", "2026-08-21", [400, 2000]),
             ("gpt-5.6-sol", "2026-11-30", [400, 2000]),
             ("gpt-5.6", "2026-12-01", [500, 3000]),
+            ("gpt-6-rosalind", "2026-11-16", [1500, 7500]),
+            ("gpt-6-rosalind", "2026-11-17", [1000, 5000]),
+            ("gemini-4-carbon-high", "2026-11-30", [200, 1000]),
+            ("gemini-4-carbon-high", "2026-12-01", [400, 2000]),
+            ("gemini-3.6-flash", "2026-08-12", [150, 750]),
+            ("gemini-3.6-flash", "2026-08-13", [75, 375]),
+            ("gemini-3.8-flash", "2026-12-31", [75, 375]),
+            ("gemini-3.8-flash", "2027-01-01", [150, 750]),
         ] {
-            let prices = &catalog.resolve(model).expect("priced").prices;
-            let priced = [TokenBucket::InputUncached, TokenBucket::Output].map(|bucket| {
-                prices
-                    .iter()
-                    .filter(|p| {
-                        p.bucket == bucket
-                            && p.speed == PriceSpeed::Standard
-                            && p.prompt_tier == PromptTier::Base
-                            && p.service_tier.is_empty()
-                            && p.effective_from <= day(on)
-                    })
-                    .max_by_key(|p| p.effective_from)
-                    .map(|p| p.nano_usd_per_mtok / 10_000_000)
-            });
+            let priced = [TokenBucket::InputUncached, TokenBucket::Output]
+                .map(|bucket| at(model, on, bucket));
             assert_eq!(priced, cents.map(Some), "{model} on {on}");
         }
+        let cache_read = |on| at("claude-sonnet-5-5", on, TokenBucket::CacheRead);
+        assert_eq!(
+            [cache_read("2026-10-06"), cache_read("2026-10-07")],
+            [Some(20), Some(10)]
+        );
     }
 
     #[test]
@@ -1072,6 +1088,12 @@ output = "1"
                 "gemini-4-hydrogen-high",
                 "gemini-4-hydrogen",
                 "gemini-4-hydrogen",
+            ),
+            ("gemini-4-neon-xhigh", "gemini-4-neon", "gemini-4-neon"),
+            (
+                "gemini-3.1-pro-high",
+                "gemini-3.1-pro-preview",
+                "gemini-3.1-pro-preview",
             ),
         ] {
             for name in [selected, response] {
