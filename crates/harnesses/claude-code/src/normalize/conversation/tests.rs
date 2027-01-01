@@ -901,6 +901,21 @@ fn a_reply_counts_without_a_request_id_or_input_tokens() {
     let gateway = usage(0, 5, 0, 0, 0);
     let first = without_request("u-1", &gateway);
     let second = without_request("u-2", &gateway);
+    let records = transcript(&[
+        first.to_string(),
+        second.to_string(),
+        prompt("prompt", "p", &json!("Again.")),
+        without_request("u-3", &gateway).to_string(),
+    ]);
+    let key = |record| {
+        let lines = (crate::calls::STREAMS[0].read)(record).expect("a reply");
+        let scry_count::Held::Model(call) = &lines[0].holds else {
+            panic!("a model call")
+        };
+        call.id
+    };
+    assert_eq!(key(&records[0]), key(&records[1]));
+    assert_ne!(key(&records[0]), key(&records[3]));
     let rows = rows(&transcript(&[first.to_string(), second.to_string()]));
     let [call] = calls(&rows)[..] else {
         panic!("one call for the one message: {rows:?}");
@@ -954,6 +969,16 @@ fn blocks_share_a_call_and_its_final_output_even_when_only_one_names_the_request
                 }
             }
             let mut records = transcript(&lines.iter().map(Value::to_string).collect::<Vec<_>>());
+            let keys: Vec<_> = records
+                .iter()
+                .flat_map(|raw| (crate::calls::STREAMS[0].read)(raw).expect("a reply"))
+                .filter_map(|line| match line.holds {
+                    scry_count::Held::Model(call) => Some(call.id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(keys.len(), 2);
+            assert_eq!(keys[0], keys[1], "{missing:?}, message {has_message}");
             for _ in 0..2 {
                 let mapped = rows(&records);
                 let [call] = calls(&mapped)[..] else {

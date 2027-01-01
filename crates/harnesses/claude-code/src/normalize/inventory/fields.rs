@@ -116,6 +116,10 @@ const FILE_CONTEXT: &[Field] = &[
         "the last assistant reply's key on a line that writes no call",
     ),
     Field::dropped(
+        "resource.claude-code.reply_line",
+        "the first original line of a reply that started without a request id",
+    ),
+    Field::dropped(
         "resource.claude-code.message_id",
         "the message whose later blocks keep the reply's key",
     ),

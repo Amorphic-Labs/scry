@@ -243,6 +243,12 @@ impl Line<'_> {
         let stamped = |key: &AttributeKey| raw.resource.get(key.as_str())?.parse::<NativeId>().ok();
         let prior_message = stamped(&capture::MESSAGE_ID);
         let message = message.or(prior_message.as_ref());
+        if let Some(first) = stamped(&capture::REPLY_LINE) {
+            return Some(CallKey::Message {
+                message: call_id(message.unwrap_or(&first)).into(),
+                line: tag(&first),
+            });
+        }
         let prior = stamped(&capture::REUSED_REQUEST).or_else(|| {
             stamped(&capture::REPLY_KEY)
                 .filter(|id| Some(id) != message && Some(id) != self.uuid.as_ref())
