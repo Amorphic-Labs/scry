@@ -1,16 +1,32 @@
-//! What the stores still hold of deleted sessions, and the purges that deleted sessions before the
-//! list of them was kept.
+//! What the stores still hold of deleted sessions, and the purges that deleted them.
 
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use clickhouse::Row;
-use scry_schema::{HarnessKind, SessionId, TenantId};
+use clickhouse::query::Query;
+use scry_schema::{CALL_LINE_TABLE, HarnessKind, SessionId, TenantId};
 use serde::Deserialize;
 
 use crate::clickhouse::rows::id;
 use crate::clickhouse::{IDS_PER_QUERY, SESSIONS};
+use crate::server::replay::ReplayStallKind;
 use crate::{ClickHouse, ClickHouseError, Postgres, PostgresError};
+
+/// Who a purge says asked for it when a session a person deleted came back, as with a restored
+/// backup.
+pub const REQUESTED_BY: &str = "returned";
+
+/// A session purge that hasn't deleted the session's rows yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingPurge {
+    /// The session.
+    pub session_id: SessionId,
+    /// Who asked for it.
+    pub requested_by: String,
+    /// Whether its last try failed, so it may take any number more.
+    pub is_failing: bool,
+}
 
 /// A session purge that ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +42,7 @@ pub struct EndedPurge {
 }
 
 #[derive(Row, Deserialize)]
-struct IndexedSession {
+struct FoundSession {
     #[serde(with = "id")]
     session: SessionId,
 }
@@ -44,42 +60,80 @@ impl ClickHouse {
              WHERE tenant_id = {{tenant:UUID}} AND session_id IN {SESSIONS} \
                AND index_version = {{version:UInt32}} ORDER BY session"
         );
-        let mut indexed = BTreeSet::new();
+        self.read_those_of(tenant, sessions, &sql, |query| {
+            query.param("version", index_version)
+        })
+        .await
+    }
+
+    /// Those of `tenant`'s `sessions` with a stored call line, which keeps their usage in the
+    /// totals.
+    pub async fn read_sessions_with_call_lines(
+        &self,
+        tenant: TenantId,
+        sessions: &[SessionId],
+    ) -> Result<BTreeSet<SessionId>, ClickHouseError> {
+        let sql = format!(
+            "SELECT DISTINCT session_id AS session FROM {CALL_LINE_TABLE} \
+             WHERE tenant_id = {{tenant:UUID}} AND session_id IN {SESSIONS} ORDER BY session"
+        );
+        self.read_those_of(tenant, sessions, &sql, |query| query)
+            .await
+    }
+
+    /// The `session`s `sql`, which `bind` binds the rest of, reads of `tenant`'s `sessions`.
+    async fn read_those_of(
+        &self,
+        tenant: TenantId,
+        sessions: &[SessionId],
+        sql: &str,
+        bind: impl Fn(Query) -> Query + Sync,
+    ) -> Result<BTreeSet<SessionId>, ClickHouseError> {
+        let mut those = BTreeSet::new();
         for chunk in sessions.chunks(IDS_PER_QUERY) {
             let ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
-            let found: Vec<IndexedSession> = self
+            let found: Vec<FoundSession> = self
                 .retry_transient(|| {
-                    self.client
-                        .query(&sql)
+                    let query = self
+                        .client
+                        .query(sql)
                         .param("tenant", tenant.to_string())
-                        .param("sessions", &ids)
-                        .param("version", index_version)
-                        .fetch_all()
+                        .param("sessions", &ids);
+                    bind(query).fetch_all()
                 })
                 .await?;
-            indexed.extend(found.into_iter().map(|row| row.session));
+            those.extend(found.into_iter().map(|row| row.session));
         }
-        Ok(indexed)
+        Ok(those)
     }
 }
 
 impl Postgres {
-    /// `tenant`'s sessions whose purge hasn't ended.
-    pub async fn read_sessions_being_purged(
+    /// `tenant`'s session purges whose rows aren't deleted yet.
+    pub async fn read_pending_session_purges(
         &self,
         tenant: TenantId,
-    ) -> Result<BTreeSet<SessionId>, PostgresError> {
-        let sessions: Vec<Vec<u8>> = sqlx::query_scalar(
-            "SELECT p.session_id FROM purges p JOIN replays r USING (replay_id) \
-             WHERE p.tenant_id = $1 AND p.session_id IS NOT NULL AND r.ended_at IS NULL",
+    ) -> Result<Vec<PendingPurge>, PostgresError> {
+        let pending: Vec<(Vec<u8>, String, bool)> = sqlx::query_as(
+            "SELECT p.session_id, p.requested_by, r.stall_kind IS NOT DISTINCT FROM $2 \
+             FROM purges p JOIN replays r USING (replay_id) JOIN replay_steps s USING (replay_id) \
+             WHERE p.tenant_id = $1 AND p.session_id IS NOT NULL AND s.state <> 'done' \
+             ORDER BY p.replay_id",
         )
         .bind(tenant.as_uuid())
+        .bind(ReplayStallKind::Failing.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| self.error(e))?;
-        sessions
+        pending
             .into_iter()
-            .map(|session| self.parse_session_id(session))
+            .map(|(session, requested_by, is_failing)| {
+                Ok(PendingPurge {
+                    session_id: self.parse_session_id(session)?,
+                    requested_by,
+                    is_failing,
+                })
+            })
             .collect()
     }
 

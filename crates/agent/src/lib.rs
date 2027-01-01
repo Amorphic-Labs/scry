@@ -268,7 +268,7 @@ pub async fn start(
         delivery_notice: Arc::default(),
         open_feeds: watch::Sender::new(1),
         agent: AgentAttributes { build, host_name },
-        withheld: Withheld::new(deleted_sessions, &harnesses),
+        withheld: Withheld::new(deleted_sessions, &harnesses, &connectors),
         harnesses,
         connectors,
         roots,

@@ -7,6 +7,7 @@ use scry_pipeline::{DeletedSession, DeletedSessions, DeletionCause};
 
 use super::*;
 use crate::deletions::Deletions;
+use crate::expiry::BATCH_SESSIONS;
 
 /// The id of an event no other test writes.
 fn event_id() -> EventId {
@@ -70,14 +71,14 @@ impl Replaying {
         &self,
         deletions: &Arc<Deletions>,
         native: &str,
-        keep_usage: bool,
+        drop_usage: bool,
     ) -> StatusCode {
         let app = app_on(Arc::clone(&self.stores), self.tenant_id());
         let mut app = Arc::into_inner(app).expect("the only reference");
         app.deletions = Arc::clone(deletions);
         let body = serde_json::json!({
             "session_id": EventsHarness::session(native),
-            "keep_usage": keep_usage,
+            "drop_usage": drop_usage,
         });
         let (status, _, _) = send(
             &Arc::new(app),
@@ -225,6 +226,16 @@ impl Replaying {
             .expect("settles");
     }
 
+    /// The session purges that haven't deleted their session yet.
+    async fn pending_purges(&self) -> usize {
+        self.stores
+            .postgres
+            .read_pending_session_purges(self.tenant_id())
+            .await
+            .expect("reads the purges")
+            .len()
+    }
+
     /// Settles the call lines of session `native`.
     async fn settle_call_lines(&self, native: &str) {
         settle_sessions(
@@ -235,6 +246,191 @@ impl Replaying {
         )
         .await
         .expect("settles");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn two_simultaneous_deletions_remove_late_connector_records_and_leave_the_neighbor() {
+    let r = Replaying::new("deletions-concurrent").await;
+    let harness = events_harness(1);
+    let (_, deletions) = following();
+    let (gone, kept) = (planted(), planted());
+    r.insert(&["a:1:x", "b:1:y", "c:1:z"]).await;
+    r.normalize_following(&harness, &deletions).await;
+    let concurrent = ["a:2:late", "b:2:late", "c:2:later"];
+    let (a, b, ()) = tokio::join!(
+        r.ask_purge(&deletions, "a", false),
+        r.ask_purge(&deletions, "b", true),
+        r.insert(&concurrent),
+    );
+    assert_eq!((a, b), (StatusCode::ACCEPTED, StatusCode::ACCEPTED));
+    let purging = Runner::new(
+        &[Arc::clone(&harness)],
+        &[Box::new(EventsConnector::new(1))],
+        &replay_config(),
+    )
+    .with_deletions(&deletions);
+    r.replay(&purging).await;
+    let late = format!("a:3:{gone}");
+    let other = format!("c:3:{kept}");
+    r.insert_on(
+        &EventsConnector::stream(),
+        &[(r.tenant, &late), (r.tenant, &other)],
+    )
+    .await;
+    r.normalize_following(&harness, &deletions).await;
+    deletions.sweep(&r.stores, r.tenant_id()).await.unwrap();
+    r.replay(&purging).await;
+    assert!(r.titles("a").await.is_empty() && r.titles("b").await.is_empty());
+    assert!(r.titles("c").await.contains(&format!("v1:{kept}")));
+    assert_eq!(r.tables_holding(&gone).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_failed_purge_of_restored_text_prevents_serving_it() {
+    let r = Replaying::new("deletions-failed").await;
+    let harness = events_harness(1);
+    r.insert(&["a:1:private"]).await;
+    r.normalize(&harness).await;
+    let app = app_on(Arc::clone(&r.stores), r.tenant_id());
+    assert_eq!(
+        r.ask_purge(&app.deletions, "a", false).await,
+        StatusCode::ACCEPTED
+    );
+    execute_as_owner(&r.stores.postgres,
+        "UPDATE replays SET stall_kind = 'failing', stalled_since = now(), stall_reason = 'retry' WHERE ended_at IS NULL").await;
+    assert!(
+        crate::clear_returned(
+            &app,
+            r.tenant_id(),
+            true,
+            &tokio_util::task::TaskTracker::new(),
+            &tokio_util::sync::CancellationToken::new()
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_failing_purge_without_a_restore_allows_two_starts() {
+    for cause in [DeletionCause::Asked, DeletionCause::Expired] {
+        let r = Replaying::new("deletions-restart").await;
+        let harness = events_harness(1);
+        r.insert(&["a:1:gone"]).await;
+        r.normalize(&harness).await;
+        let (list, deletions) = following();
+        list.add(DeletedSession {
+            cause,
+            ..deleted("a", true)
+        })
+        .expect("lists");
+        deletions
+            .sweep(&r.stores, r.tenant_id())
+            .await
+            .expect("queues");
+        execute_as_owner(
+            &r.stores.postgres,
+            "UPDATE replays SET stall_kind = 'failing', stalled_since = now(), \
+             stall_reason = 'disk full' WHERE ended_at IS NULL",
+        )
+        .await;
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _traced = tracing::subscriber::set_default(subscriber);
+        for _ in 0..2 {
+            let app = app_on(Arc::clone(&r.stores), r.tenant_id());
+            let mut app = Arc::into_inner(app).expect("the only reference");
+            app.deletions = Arc::new(Deletions::new(Arc::clone(&list)));
+            let cancel = CancellationToken::new();
+            crate::clear_returned(&app, r.tenant_id(), false, &TaskTracker::new(), &cancel)
+                .await
+                .expect("a failed purge leaves the server available");
+            assert!(!cancel.is_cancelled());
+            assert_eq!(r.pending_purges().await, 1);
+        }
+        let log = String::from_utf8(captured.0.lock().expect("log").clone()).expect("text");
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.contains("1 remaining") && line.contains("GET /api/v0/purges"))
+                .count(),
+            2,
+            "{log}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn copied_volumes_finish_deleting_in_the_background_after_the_wait() {
+    let r = Replaying::new("deletions-copied").await;
+    let harness = events_harness(1);
+    r.insert(&["a:1:gone", "b:1:kept"]).await;
+    r.normalize(&harness).await;
+    let (list, deletions) = following();
+    list.add(deleted("a", true)).expect("lists");
+    let app = app_on(Arc::clone(&r.stores), r.tenant_id());
+    let mut app = Arc::into_inner(app).expect("the only reference");
+    app.deletions = Arc::clone(&deletions);
+    let cancel = CancellationToken::new();
+    let tracker = TaskTracker::new();
+    let starting = crate::clear_returned(&app, r.tenant_id(), false, &tracker, &cancel);
+    tokio::pin!(starting);
+    // Hold the replay runner back until the startup wait expires.
+    tokio::select! {
+        result = &mut starting => panic!("started without waiting: {result:?}"),
+        () = async {
+            while r.pending_purges().await == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        } => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(11)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(10), starting)
+        .await
+        .expect("the wait is bounded")
+        .expect("opens the server");
+    assert!(!cancel.is_cancelled());
+    assert_eq!(r.pending_purges().await, 1);
+    r.replay(&runner(&harness).with_deletions(&deletions)).await;
+    assert_eq!(r.titles("a").await, Vec::<String>::new());
+    assert_eq!(r.titles("b").await, ["v1:kept"]);
+    assert_eq!(r.pending_purges().await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn upgrading_a_version_three_index_finds_nameless_lines_on_both_starts() {
+    let r = Replaying::new("deletions-upgrade").await;
+    let harness = events_harness(1);
+    r.insert_from(Path::new("/p/a.jsonl"), "-:2:private", at(1))
+        .await;
+    r.start(&harness).await;
+    r.stores
+        .postgres
+        .record_index_version(&EventsHarness::indexed_stream(), 3)
+        .await
+        .expect("the previous index was complete");
+    for _ in 0..2 {
+        r.replay(&runner(&harness)).await;
+        let session = EventsHarness::session("a");
+        let indexed = r
+            .stores
+            .clickhouse
+            .read_indexed_sessions(r.tenant_id(), &[session], SESSION_INDEX_VERSION)
+            .await
+            .expect("reads the index");
+        assert!(indexed.contains(&session));
     }
 }
 
@@ -251,7 +447,7 @@ async fn a_deleted_session_that_goes_on_is_stored_nowhere_and_its_records_go_aga
 
     let purging = runner(&harness).with_deletions(&deletions);
     assert_eq!(
-        r.ask_purge(&deletions, "a", false).await,
+        r.ask_purge(&deletions, "a", true).await,
         StatusCode::ACCEPTED
     );
     let listed = list
@@ -305,13 +501,7 @@ async fn a_deleted_session_that_goes_on_is_stored_nowhere_and_its_records_go_aga
         .sweep(&r.stores, r.tenant_id())
         .await
         .expect("sweeps");
-    let purging = r
-        .stores
-        .postgres
-        .read_sessions_being_purged(r.tenant_id())
-        .await
-        .expect("reads");
-    assert!(purging.is_empty(), "{purging:?}");
+    assert_eq!(r.pending_purges().await, 0);
 }
 
 #[tokio::test]
@@ -367,7 +557,7 @@ async fn a_deletion_keeps_the_tokens_until_asked_to_drop_them_too() {
 
     let purging = runner(&harness).with_deletions(&deletions);
     assert_eq!(
-        r.ask_purge(&deletions, "a", true).await,
+        r.ask_purge(&deletions, "a", false).await,
         StatusCode::ACCEPTED
     );
     r.replay(&purging).await;
@@ -382,11 +572,11 @@ async fn a_deletion_keeps_the_tokens_until_asked_to_drop_them_too() {
 
     // Its records are gone, so only the list still knows it.
     assert_eq!(
-        r.ask_purge(&deletions, "a", true).await,
+        r.ask_purge(&deletions, "a", false).await,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        r.ask_purge(&deletions, "a", false).await,
+        r.ask_purge(&deletions, "a", true).await,
         StatusCode::ACCEPTED
     );
     r.replay(&purging).await;
@@ -492,13 +682,20 @@ async fn a_line_that_names_no_session_goes_with_the_one_its_file_is_named_after(
         .await;
     r.insert_from(Path::new("/p/b.jsonl"), &format!("-:3:{kept}"), at(1))
         .await;
+    // The index has to name the scanned line, and the purge finds the one no scan has read yet.
+    r.normalize(&harness).await;
+    r.insert_from(Path::new("/p/a.jsonl"), &format!("-:4:{gone}"), at(1))
+        .await;
     assert_eq!(
-        r.ask_purge(&deletions, "a", true).await,
+        r.ask_purge(&deletions, "a", false).await,
         StatusCode::ACCEPTED
     );
     r.replay(&runner(&harness).with_deletions(&deletions)).await;
     assert_eq!(r.tables_holding(&gone).await, Vec::<String>::new());
-    assert_eq!(r.tables_holding(&kept).await, ["raw_otel_logs"]);
+    assert_eq!(
+        r.tables_holding(&kept).await,
+        ["core_quota_sample", "raw_otel_logs"]
+    );
 }
 
 // Every reading of an account's quota stores the call lines of its recent calls' sessions again,
@@ -516,7 +713,7 @@ async fn the_kept_usage_outlives_the_next_quota_reading_and_a_new_version_of_the
         r.write_call("a", call, 42).await;
         r.write_facet("a", call, 42).await;
         assert_eq!(
-            r.ask_purge(&deletions, "a", true).await,
+            r.ask_purge(&deletions, "a", false).await,
             StatusCode::ACCEPTED
         );
         r.replay(&runner(&harness).with_deletions(&deletions)).await;
@@ -566,7 +763,7 @@ async fn a_subagents_kept_call_counts_once_whichever_sessions_are_deleted() {
     let purging = runner(&harness).with_deletions(&deletions);
     for deleted in ["sub", "root"] {
         assert_eq!(
-            r.ask_purge(&deletions, deleted, true).await,
+            r.ask_purge(&deletions, deleted, false).await,
             StatusCode::ACCEPTED
         );
         r.replay(&purging).await;
@@ -610,4 +807,230 @@ async fn an_expired_session_that_goes_on_adds_to_the_usage_its_expiry_kept() {
     r.write_call("a", before, 42).await;
     r.settle_call_lines("a").await;
     assert_eq!(r.counted_output("a").await, 47);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn dropped_usage_that_a_restored_backup_brings_back_is_dropped_again() {
+    let r = Replaying::new("deletions-dropped").await;
+    let harness = events_harness(1);
+    let (_, deletions) = following();
+    r.insert(&["a:1:x"]).await;
+    r.normalize(&harness).await;
+    r.write_call("a", event_id(), 42).await;
+    let purging = runner(&harness).with_deletions(&deletions);
+    r.ask_purge(&deletions, "a", false).await;
+    r.replay(&purging).await;
+    assert_eq!(r.counted_output("a").await, 42);
+
+    // The stores as a backup from before the usage was dropped holds them, and the list, which no
+    // backup replaces.
+    let (list, newer) = following();
+    list.add(deleted("a", false)).expect("lists");
+    newer.sweep(&r.stores, r.tenant_id()).await.expect("sweeps");
+    assert_eq!(r.pending_purges().await, 1);
+    assert_eq!(
+        r.ask_purge(&newer, "a", true).await,
+        StatusCode::ACCEPTED,
+        "as long as any of it counts"
+    );
+    r.replay(&runner(&harness).with_deletions(&newer)).await;
+    assert_eq!(r.counted_output("a").await, 0);
+    newer.sweep(&r.stores, r.tenant_id()).await.expect("sweeps");
+    assert_eq!(r.pending_purges().await, 0);
+    assert_eq!(r.ask_purge(&newer, "a", true).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_lost_list_is_filled_with_the_usage_each_deletion_kept() {
+    let r = Replaying::new("deletions-lost").await;
+    let harness = events_harness(1);
+    let (_, lost) = following();
+    r.insert(&["kept:1:x", "dropped:1:y"]).await;
+    r.normalize(&harness).await;
+    for (native, drop_usage) in [("kept", false), ("dropped", true)] {
+        r.write_call(native, event_id(), 7).await;
+        r.ask_purge(&lost, native, drop_usage).await;
+    }
+    r.replay(&runner(&harness).with_deletions(&lost)).await;
+
+    let (list, deletions) = following();
+    deletions
+        .seed(&r.stores, r.tenant_id())
+        .await
+        .expect("fills the list");
+    for (native, keeps_usage) in [("kept", true), ("dropped", false)] {
+        let listed = list.listed().get(EventsHarness::session(native)).cloned();
+        assert_eq!(
+            listed.map(|deleted| deleted.keeps_usage),
+            Some(keeps_usage),
+            "{native}"
+        );
+    }
+}
+
+// A connector's record can hold a session's text too, as T3 Code's thread title, and name several
+// sessions.
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_connectors_records_go_with_the_last_session_they_name() {
+    let r = Replaying::new("deletions-connector").await;
+    let harness = events_harness(1);
+    let (_, deletions) = following();
+    let (gone, kept) = (planted(), planted());
+    r.insert(&["a:1:x", "b:1:z"]).await;
+    r.insert_on(
+        &EventsConnector::stream(),
+        &[
+            (r.tenant, &*format!("a:9:{gone}")),
+            (r.tenant, &*format!("b:9:{kept}")),
+        ],
+    )
+    .await;
+    r.normalize_following(&harness, &deletions).await;
+    // Read again, so its row names one of the two copies alone.
+    r.insert_on(
+        &EventsConnector::stream(),
+        &[(r.tenant, &*format!("a:9:{gone}"))],
+    )
+    .await;
+    assert_eq!(
+        r.ask_purge(&deletions, "a", false).await,
+        StatusCode::ACCEPTED
+    );
+    let purging = Runner::new(
+        &[Arc::clone(&harness)],
+        &[Box::new(EventsConnector::new(1))],
+        &replay_config(),
+    )
+    .with_deletions(&deletions);
+    r.replay(&purging).await;
+    assert_eq!(r.tables_holding(&gone).await, Vec::<String>::new());
+    assert_eq!(
+        r.titles("b").await,
+        [format!("v1:{kept}"), "v1:z".to_owned()]
+    );
+    assert!(
+        r.tables_holding(&kept)
+            .await
+            .contains(&"raw_otel_logs".to_owned())
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn the_sessions_a_backup_brings_back_go_a_batch_at_a_time() {
+    let r = Replaying::new("deletions-batches").await;
+    let harness = events_harness(1);
+    let (list, deletions) = following();
+    let natives: Vec<String> = (0..=BATCH_SESSIONS).map(|n| format!("s{n}")).collect();
+    let records: Vec<String> = natives
+        .iter()
+        .map(|native| format!("{native}:1:x"))
+        .collect();
+    r.insert(&records.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    r.normalize(&harness).await;
+    for native in &natives {
+        list.add(deleted(native, true)).expect("lists");
+    }
+    for (progress, pending) in [
+        (Progress::Behind(Duration::from_mins(1)), BATCH_SESSIONS),
+        (Progress::Idle, BATCH_SESSIONS + 1),
+    ] {
+        let swept = deletions
+            .sweep(&r.stores, r.tenant_id())
+            .await
+            .expect("sweeps");
+        assert_eq!((swept, r.pending_purges().await), (progress, pending));
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_start_waits_until_the_sessions_a_backup_brought_back_are_gone() {
+    let r = Replaying::new("deletions-start").await;
+    let harness = events_harness(1);
+    let (list, deletions) = following();
+    r.insert(&["a:1:x", "b:1:y", "kept:1:z"]).await;
+    r.normalize(&harness).await;
+    for native in ["a", "b"] {
+        list.add(deleted(native, true)).expect("lists");
+    }
+    let purging = runner(&harness).with_deletions(&deletions);
+    let running = async {
+        loop {
+            purging.pass(&r.stores).await.expect("passes");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        () = running => {}
+        cleared = deletions.clear_returned(&r.stores, r.tenant_id()) => cleared.expect("clears"),
+    }
+    for (native, titles) in [("a", vec![]), ("b", vec![]), ("kept", vec!["v1:z"])] {
+        assert_eq!(r.titles(native).await, titles, "{native}");
+    }
+
+    // One whose purge fails doesn't hold up the start.
+    r.insert(&["a:2:again"]).await;
+    r.normalize(&harness).await;
+    deletions
+        .sweep(&r.stores, r.tenant_id())
+        .await
+        .expect("sweeps");
+    execute_as_owner(
+        &r.stores.postgres,
+        "UPDATE replays SET stall_kind = 'failing', stalled_since = now(), \
+           stall_reason = 'a synthetic failure' WHERE ended_at IS NULL",
+    )
+    .await;
+    deletions
+        .clear_returned(&r.stores, r.tenant_id())
+        .await
+        .expect("goes on");
+    assert_eq!(r.pending_purges().await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_session_a_backup_brings_back_is_kept_once_it_has_gone_on_unless_a_person_deleted_it() {
+    let r = Replaying::new("deletions-back").await;
+    let harness = events_harness(1);
+    let (list, deletions) = following();
+    r.insert(&["a:1:x"]).await;
+    r.normalize(&harness).await;
+    list.add(DeletedSession {
+        cause: DeletionCause::Expired,
+        ..deleted("a", true)
+    })
+    .expect("lists");
+    deletions
+        .sweep(&r.stores, r.tenant_id())
+        .await
+        .expect("sweeps");
+    let after = link::now() + TimeDelta::hours(1);
+    r.insert_from(Path::new(""), "a:2:y", after).await;
+    r.normalize(&harness).await;
+    let purging = runner(&harness).with_deletions(&deletions);
+    r.replay(&purging).await;
+    assert_eq!(r.titles("a").await, ["v1:x", "v1:y"]);
+    assert!(list.listed().is_empty(), "it is in use again");
+
+    // One a person deleted goes, whoever queued its purge.
+    list.add(deleted("a", true)).expect("lists");
+    r.stores
+        .postgres
+        .start_session_purge(
+            r.tenant_id(),
+            &EventsHarness::kind(),
+            EventsHarness::session("a"),
+            "expiry",
+        )
+        .await
+        .expect("starts the purge");
+    r.replay(&purging).await;
+    assert_eq!(r.titles("a").await, Vec::<String>::new());
+    assert!(!list.listed().is_empty());
 }

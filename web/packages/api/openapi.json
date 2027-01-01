@@ -9083,7 +9083,7 @@
           },
           "requested_by": {
             "type": "string",
-            "description": "Who asked: `local` for the install's one person, or `expiry` for a session deleted because\n`delete_sessions_after_days` had passed since its last activity."
+            "description": "Who asked: `local` for the install's one person, `expiry` for a session deleted because\n`delete_sessions_after_days` had passed since its last activity, or `returned` for one a\nperson had deleted that came back, as with a restored backup."
           },
           "stall": {
             "oneOf": [
@@ -10387,9 +10387,9 @@
         "description": "The session to purge.",
         "required": ["session_id"],
         "properties": {
-          "keep_usage": {
+          "drop_usage": {
             "type": "boolean",
-            "description": "Whether its tokens and cost stay in the totals, without any of its text. A session deleted\nbefore can be purged again without it, to drop what its deletion kept."
+            "description": "Whether its tokens and cost go too, which otherwise stay in the totals, without any of its\ntext. A session deleted before can be purged again with it, to drop what its deletion kept."
           },
           "session_id": {
             "type": "string",

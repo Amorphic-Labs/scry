@@ -83,6 +83,7 @@ use crate::scan::Scan;
 pub use crate::api::pipeline_health::{HarnessInstall, HarnessList, HarnessStatus, SettingsEdit};
 pub use crate::api::usage_cost::{HostPerson, record_host_person};
 pub use crate::deletions::FollowDeletionsError;
+pub use crate::expiry::ExpiryError;
 pub use crate::features::migration_sets;
 pub use crate::health::PROBE_TIMEOUT as HEALTH_PROBE_TIMEOUT;
 pub use crate::link::StoreBulkError;
@@ -539,6 +540,9 @@ pub enum ServerError {
     /// brought back, failed.
     #[error("cannot follow the list of deleted sessions")]
     ListDeletions(#[source] FollowDeletionsError),
+    /// The restored raw records couldn't be checked for deleted sessions.
+    #[error("cannot rebuild the session index before checking for deleted sessions")]
+    IndexDeletions(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Reloading the price dictionaries after seeding them failed.
     #[error("cannot reload the price dictionaries")]
     ReloadPrices(#[source] ClickHouseError),
@@ -626,6 +630,8 @@ pub struct Listeners {
     pub open_feeds: watch::Sender<usize>,
     /// The deleted sessions, which the agent leaves out of what it sends.
     pub deleted_sessions: Arc<DeletedSessions>,
+    /// A restore still has both previous stores set aside for undo.
+    pub restore_pending: bool,
 }
 
 /// The roles the server runs: their normalizers and linkers, each harness's detection for
@@ -738,10 +744,7 @@ pub async fn run(
     let running = Arc::clone(&loops.running);
     start_scans(&stores, &harnesses, &connectors).await?;
     expiry::withdraw_queued(&stores).await?;
-    let returned_count = deletions
-        .start(&stores, local)
-        .await
-        .map_err(ServerError::ListDeletions)?;
+    prepare_deletions(&stores, local, &deletions, &loops.runner).await?;
 
     // Prepare the link tables before any enqueue.
     link::prepare(&stores, &consumers, &running).await?;
@@ -775,6 +778,9 @@ pub async fn run(
         backtests: Semaphore::new(1),
         activity: crate::api::sessions::activity::Reads::default(),
     });
+    // Before the sweep and expiry, which would queue the same purges, and the monitors, which would
+    // match what is about to go.
+    clear_returned(&app, local, listeners.restore_pending, &tracker, &cancel).await?;
     reprice::spawn(&app, &live, &tracker, &cancel);
     deletions::spawn(&app, local, &tracker, &cancel);
     expiry::spawn(&app, &config, local, &tracker, &cancel);
@@ -782,12 +788,54 @@ pub async fn run(
     report::spawn(&app, &config, &tracker, &cancel);
     tracker.close();
 
-    deletions::wait_until_gone(&app.stores, local, returned_count, &cancel)
-        .await
-        .map_err(ServerError::ListDeletions)?;
     let served = serve(app, listeners, live, &cancel).await;
     tracker.wait().await;
     served
+}
+
+/// Deletes what a restored backup brought back of `tenant`'s deleted sessions, until `cancel`
+/// ([`Deletions::clear_returned`]). A failure first ends the loops on `tracker`.
+async fn clear_returned(
+    app: &App,
+    tenant: TenantId,
+    restore_pending: bool,
+    tracker: &TaskTracker,
+    cancel: &CancellationToken,
+) -> Result<(), ServerError> {
+    let cleared = cancel
+        .run_until_cancelled(async {
+            app.deletions.clear_returned(&app.stores, tenant).await?;
+            app.deletions
+                .check_remaining(&app.stores, tenant, restore_pending)
+                .await
+        })
+        .await;
+    if let Some(Err(error)) = cleared {
+        cancel.cancel();
+        tracker.close();
+        tracker.wait().await;
+        return Err(ServerError::ListDeletions(error));
+    }
+    Ok(())
+}
+
+async fn prepare_deletions(
+    stores: &Stores,
+    local: TenantId,
+    deletions: &Deletions,
+    runner: &Runner,
+) -> Result<(), ServerError> {
+    // Until a previous version's index is rebuilt, a restored title may have no owner.
+    if !deletions.listed().is_empty() {
+        runner
+            .ensure_indexes(stores)
+            .await
+            .map_err(|error| ServerError::IndexDeletions(Box::new(error)))?;
+    }
+    deletions
+        .seed(stores, local)
+        .await
+        .map_err(ServerError::ListDeletions)
 }
 
 async fn prepare_prices(stores: &Stores, local: TenantId) -> Result<(), ServerError> {
@@ -1166,6 +1214,7 @@ async fn serve(
         delivery_notice: _,
         open_feeds: _,
         deleted_sessions: _,
+        restore_pending: _,
     } = listeners;
     let (shutdown, admin_shutdown) = (cancel.clone(), cancel.clone());
     let api_router = sign_in::api_behind_sign_in(router(Arc::clone(&app)), &sign_in_key);

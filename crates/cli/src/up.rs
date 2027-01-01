@@ -704,6 +704,7 @@ async fn serve(
         states: Arc::clone(agent.states()),
         open_feeds: agent.open_feeds().clone(),
         deleted_sessions,
+        restore_pending: false,
     };
     let host = host_context(
         site,

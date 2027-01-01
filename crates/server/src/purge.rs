@@ -42,8 +42,9 @@ pub struct Purge {
     /// The purge, the same id as its run in the pipeline lag's `replays`.
     #[schema(value_type = String, format = Uuid)]
     pub id: ReplayKey,
-    /// Who asked: `local` for the install's one person, or `expiry` for a session deleted because
-    /// `delete_sessions_after_days` had passed since its last activity.
+    /// Who asked: `local` for the install's one person, `expiry` for a session deleted because
+    /// `delete_sessions_after_days` had passed since its last activity, or `returned` for one a
+    /// person had deleted that came back, as with a restored backup.
     pub(crate) requested_by: String,
     /// When.
     pub(crate) requested_at: DateTime<Utc>,
@@ -177,10 +178,10 @@ pub struct SessionPurgeRequest {
     /// The session, by the id the API and the web app show.
     #[schema(value_type = String, example = "0123456789abcdef0123456789abcdef")]
     pub session_id: SessionId,
-    /// Whether its tokens and cost stay in the totals, without any of its text. A session deleted
-    /// before can be purged again without it, to drop what its deletion kept.
+    /// Whether its tokens and cost go too, which otherwise stay in the totals, without any of its
+    /// text. A session deleted before can be purged again with it, to drop what its deletion kept.
     #[serde(default)]
-    pub keep_usage: bool,
+    pub drop_usage: bool,
 }
 
 impl SessionPurgeRequest {
@@ -245,7 +246,7 @@ pub(crate) async fn purge_session(
     let tenant = app.tenant(caller).await?;
     let SessionPurgeRequest {
         session_id,
-        keep_usage,
+        drop_usage,
     } = request;
     let Stores {
         clickhouse,
@@ -255,23 +256,29 @@ pub(crate) async fn purge_session(
         .find_indexed_session(tenant, session_id, SESSION_INDEX_VERSION)
         .await
         .map_err(Problem::internal)?;
-    // A deleted session has no record left, so its usage is found by the list.
-    let harness = indexed
-        .or_else(|| {
-            let deleted = app.deletions.get(session_id)?;
-            (deleted.keeps_usage && !keep_usage).then_some(deleted.harness)
-        })
-        .ok_or_else(|| {
-            Problem::detailed(
-                ProblemKind::NotFound,
-                format!("the session index holds no record of session {session_id}"),
-            )
-        })?;
+    let harness = match (indexed, app.deletions.get(session_id)) {
+        (Some(harness), _) => Some(harness),
+        // A deleted session has no record left, so its usage is found by the list.
+        (None, Some(deleted)) if drop_usage => {
+            let counted = clickhouse
+                .read_sessions_with_call_lines(tenant, &[session_id])
+                .await
+                .map_err(Problem::internal)?;
+            (!counted.is_empty()).then_some(deleted.harness)
+        }
+        (None, _) => None,
+    }
+    .ok_or_else(|| {
+        Problem::detailed(
+            ProblemKind::NotFound,
+            format!("the session index holds no record of session {session_id}"),
+        )
+    })?;
     // Listed first, so what the harness sends while the purge waits for its turn stays out.
-    let usage = if keep_usage {
-        StoredUsage::Kept
-    } else {
+    let usage = if drop_usage {
         StoredUsage::Deleted
+    } else {
+        StoredUsage::Kept
     };
     app.deletions
         .add(session_id, harness.clone(), DeletionCause::Asked, usage)
