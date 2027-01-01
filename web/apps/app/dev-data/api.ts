@@ -19,6 +19,7 @@ import type {
   RouteHint,
   SessionCost,
   SessionListItem,
+  LiveSession,
   SettleLoopHealth,
   Tightness,
   UsageFigure,
@@ -232,6 +233,38 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
     },
   ],
   ["GET", /^\/api\/v0\/sessions$/, sessionPage],
+  [
+    "GET",
+    /^\/api\/v0\/sessions\/states$/,
+    ({ world }) => {
+      const sessions = new Map<string, LiveSession>();
+      for (const { summary } of world.sessions.values()) {
+        if (!summary.is_running) continue;
+        sessions.set(summary.id, {
+          harness: summary.harness,
+          native_id: summary.id,
+          root: summary.root_session_id,
+          state: {
+            kind: "working",
+            since: summary.start,
+            can_see_approvals: true,
+            label: "Working",
+            short: "Working",
+            icon: "live_dot",
+            tone: "running",
+            needs_person: false,
+          },
+        });
+      }
+      return {
+        body: {
+          number: 1,
+          last_event_id: "0000000000000001.0",
+          sessions: Object.fromEntries(sessions),
+        },
+      };
+    },
+  ],
   ["GET", new RegExp(`^/api/v0/sessions/${ID}$`), sessionDetail],
   [
     "GET",

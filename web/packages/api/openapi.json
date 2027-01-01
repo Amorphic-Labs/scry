@@ -3685,6 +3685,45 @@
         }
       }
     },
+    "/api/v0/sessions/states": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "Reads the current session states without waiting for delivery or storage.",
+        "operationId": "session_states",
+        "responses": {
+          "200": {
+            "description": "The latest table of session states",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStateTable"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The caller's tenant wasn't resolved",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/sessions/{session_id}": {
       "get": {
         "tags": ["sessions"],
@@ -6036,6 +6075,35 @@
         },
         "additionalProperties": false
       },
+      "DisplayState": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SessionState"
+          },
+          {
+            "type": "object",
+            "required": ["label", "short", "icon", "tone", "needs_person"],
+            "properties": {
+              "icon": {
+                "$ref": "#/components/schemas/StateIcon"
+              },
+              "label": {
+                "type": "string"
+              },
+              "needs_person": {
+                "type": "boolean"
+              },
+              "short": {
+                "type": "string"
+              },
+              "tone": {
+                "$ref": "#/components/schemas/StateTone"
+              }
+            }
+          }
+        ],
+        "description": "One state and the presentation shared by all views of it."
+      },
       "EmptyBucket": {
         "type": "string",
         "description": "What a value is in a bucket with no samples, by the kind of value it is, whether or not it\nadds up.",
@@ -6968,6 +7036,43 @@
           },
           {
             "type": "object",
+            "description": "A live session changed state, before the collector necessarily took the record.",
+            "required": ["number", "session_id", "root_id", "state", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["state_changed"]
+              },
+              "number": {
+                "type": "integer",
+                "format": "int64",
+                "description": "All changes to the same snapshot share its number.",
+                "minimum": 0
+              },
+              "root_id": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/DisplayState"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A heartbeat sent every two seconds without an id or replay entry.",
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["tick"]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Read everything again: the feed lost events this subscriber didn't receive, or a re-price\nchanged stored costs.",
             "required": ["kind"],
             "properties": {
@@ -6979,6 +7084,24 @@
           }
         ],
         "description": "One live event. Each SSE event's data is one of these; `kind` names the variant."
+      },
+      "LiveSession": {
+        "type": "object",
+        "required": ["harness", "native_id", "root", "state"],
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "native_id": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DisplayState"
+          }
+        }
       },
       "Message": {
         "type": "object",
@@ -8599,6 +8722,31 @@
         "type": "string",
         "description": "Where a price or alias row came from.",
         "enum": ["seed", "user"]
+      },
+      "OwnWork": {
+        "type": "object",
+        "description": "One task that can restart the agent loop.",
+        "required": ["kind", "name", "since"],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/OwnWorkKind",
+            "description": "The source of the next turn."
+          },
+          "name": {
+            "type": ["string", "null"],
+            "description": "A description when the harness provides one."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the task began."
+          }
+        }
+      },
+      "OwnWorkKind": {
+        "type": "string",
+        "description": "What the harness is waiting for.",
+        "enum": ["command", "monitor", "subagent", "workflow", "wake_up"]
       },
       "PartStatus": {
         "type": "string",
@@ -10267,6 +10415,240 @@
         "description": "Whether a session's replay step waits or runs.",
         "enum": ["pending", "replaying"]
       },
+      "SessionState": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Needs approval.",
+            "required": ["since", "in_subagent", "kind"],
+            "properties": {
+              "in_subagent": {
+                "type": ["string", "null"],
+                "description": "The descendant waiting on a person, if any."
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["needs_approval"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Asked a question.",
+            "required": ["since", "in_subagent", "kind"],
+            "properties": {
+              "in_subagent": {
+                "type": ["string", "null"],
+                "description": "The descendant waiting on a person, if any."
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["asked_question"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Hit a limit.",
+            "required": ["since", "resets_at", "continues_at", "kind"],
+            "properties": {
+              "continues_at": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "description": "When the harness expects to resume on its own."
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["hit_limit"]
+              },
+              "resets_at": {
+                "type": ["string", "null"],
+                "format": "date-time",
+                "description": "When the quota resets, if known."
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Went on without your answer.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["went_on"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Failed.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["failed"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Cancelled.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["cancelled"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Stopped without finishing.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["stopped"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Working.",
+            "required": ["since", "can_see_approvals", "kind"],
+            "properties": {
+              "can_see_approvals": {
+                "type": "boolean",
+                "description": "Whether a reader or hook can report approval prompts."
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["working"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Waiting for its own work.",
+            "required": ["since", "work", "more", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["own_work"]
+              },
+              "more": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Additional outstanding tasks.",
+                "minimum": 0
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              },
+              "work": {
+                "$ref": "#/components/schemas/OwnWork",
+                "description": "The oldest outstanding task."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Finished.",
+            "required": ["since", "kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["finished"]
+              },
+              "since": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When this state began."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "No end recorded.",
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["unknown"]
+              }
+            }
+          }
+        ],
+        "description": "What a session is doing, or how it was left."
+      },
+      "SessionStateTable": {
+        "type": "object",
+        "description": "The last state reported for each recent or running session, keyed by session id.",
+        "required": ["number", "last_event_id", "sessions"],
+        "properties": {
+          "last_event_id": {
+            "type": "string",
+            "description": "Pass as `last_event_id` to the live feed. Ignore changes at or below this snapshot's number."
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Snapshot number within this run. Zero before the first pass.",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LiveSession"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "SessionSummary": {
         "type": "object",
         "description": "One session: what it is, and its own counts, tokens and cost, its child sessions' apart.",
@@ -10945,6 +11327,28 @@
             "description": "The columns its rows are sorted by, which a filter reads fastest; empty for a view."
           }
         }
+      },
+      "StateIcon": {
+        "type": "string",
+        "description": "Symbol paired with a state label.",
+        "enum": [
+          "hand",
+          "question",
+          "gauge",
+          "forward",
+          "cross",
+          "ban",
+          "stop",
+          "live_dot",
+          "hourglass",
+          "check",
+          "dashed_circle"
+        ]
+      },
+      "StateTone": {
+        "type": "string",
+        "description": "How prominently to show the state.",
+        "enum": ["your_turn", "running", "failed", "over"]
       },
       "StepDetail": {
         "oneOf": [

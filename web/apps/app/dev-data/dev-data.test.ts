@@ -38,6 +38,7 @@ import {
   SearchPage,
   SessionDetail,
   SessionPage,
+  SessionStateTable,
   SessionTurnCosts,
   SharedAccounts,
   SqlSchema,
@@ -115,6 +116,7 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
   });
   return [
     ["/api/v0/health", Health],
+    ["/api/v0/sessions/states", SessionStateTable],
     ["/api/v0/metrics", MetricList],
     ...metricReads,
     ["/api/v0/schema", SqlSchema],
