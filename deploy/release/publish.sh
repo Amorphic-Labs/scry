@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # publish.sh <folder>: publishes the signed files in <folder> as v$VERSION. Run again after a
 # failure it goes on where the last run stopped: it uploads what is missing and replaces nothing.
-# With a reason in EXPEDITED, the release notes give it, and an issue asks for the review that the
-# shorter wait left no time for.
 set -euo pipefail
 folder="$1" tag="v$VERSION"
 (cd "$folder" && sha256sum --quiet -c SHA256SUMS)
@@ -19,11 +17,7 @@ if [ "$state" != false ] && [ -n "${GITHUB_ACTIONS:-}" ] && [ "$(workflows "$GIT
     exit 1
 fi
 if [ -z "$state" ]; then
-    notes=""
-    if [ -n "$EXPEDITED" ]; then
-        notes="**Expedited:** this release waited one hour instead of a day, because $EXPEDITED. Every check still ran."
-    fi
-    gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --notes "$notes" --generate-notes
+    gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --generate-notes
 fi
 if [ "$state" != false ]; then
     commit="$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)"
@@ -32,12 +26,3 @@ if [ "$state" != false ]; then
 fi
 [ "$(uploaded)" = "$built" ] || { echo "::error::$tag holds other files than this run built: if it is a draft, delete it and rerun this job"; exit 1; }
 if [ "$state" != false ]; then gh release edit "$tag" --draft=false --latest; fi
-
-if [ -n "$EXPEDITED" ]; then
-    title="Review the expedited release $tag"
-    asked="$(gh issue list --state all --limit 1000 --json title --jq '.[].title')"
-    grep -qxF "$title" <<<"$asked" ||
-        gh issue create --title "$title" --body "$tag was published after one hour instead of a day, because $EXPEDITED.
-
-Read what changed since the release before it, and say here whether anything should have waited."
-fi

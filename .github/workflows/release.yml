@@ -6,9 +6,9 @@ name: Release
 # stands in the way. deploy/release/RUNBOOK.md is how a maintainer uses it.
 #
 # The jobs that build hold no right but to read this repository. The one that signs starts only once
-# the `release` environment lets it: after a day's wait and a maintainer's approval, or an hour's for
-# an expedited release. The one that publishes checks every signature first. The jobs that decide,
-# sign or publish run on GitHub's own runners, as does the build that is published.
+# a maintainer approves it in the `release` environment. The one that publishes checks every signature
+# first. The jobs that decide, sign or publish run on GitHub's own runners, as does the build that is
+# published.
 #
 # The release isn't marked as a pre-release, even for an alpha: GitHub leaves pre-releases out of the
 # `releases/latest/download/` links the README's install commands use.
@@ -19,10 +19,6 @@ on:
         description: Publish the release. Without this it is a dry run.
         type: boolean
         default: false
-      expedited:
-        description: Only for a wrong total, or leaked or lost records - why it can't wait a day. Published after an hour instead.
-        type: string
-        default: ""
   schedule:
     - cron: "17 15 * * 2"
 
@@ -35,7 +31,6 @@ concurrency:
 
 env:
   PUBLISH: ${{ inputs.publish || false }}
-  EXPEDITED: ${{ inputs.expedited }}
 
 jobs:
   ready:
@@ -48,8 +43,6 @@ jobs:
       actions: read
     outputs:
       version: ${{ steps.ready.outputs.version }}
-      environment: ${{ steps.ready.outputs.environment }}
-      wait: ${{ steps.ready.outputs.wait }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -217,11 +210,9 @@ jobs:
       - name: Say what happens next
         env:
           VERSION: ${{ needs.ready.outputs.version }}
-          ENVIRONMENT: ${{ needs.ready.outputs.environment }}
-          WAIT: ${{ needs.ready.outputs.wait }}
         run: |
-          next="Next: wait $WAIT minutes and for an approval in the environment \`$ENVIRONMENT\`, sign these files, and publish them."
-          if [ "$PUBLISH" != true ]; then next="A dry run: nothing is signed or published. With \`publish\` ticked it would wait $WAIT minutes and for an approval in the environment \`$ENVIRONMENT\`, sign these files and publish them. What stands in the way is a warning on the \`ready\` job."; fi
+          next="Next: wait for a maintainer's approval, sign these files, and publish them."
+          if [ "$PUBLISH" != true ]; then next="A dry run: nothing is signed or published. With \`publish\` ticked it would wait for a maintainer's approval, sign these files and publish them. What stands in the way is a warning on the \`ready\` job."; fi
           {
             echo "## v$VERSION from $GITHUB_SHA"
             echo "Both kinds of runner built the same bytes."
@@ -234,18 +225,18 @@ jobs:
         with:
           name: release
           path: release
-          # As long as the environment waits for its approval.
+          # As long as the environment waits for an approval.
           retention-days: 30
           if-no-files-found: error
 
   # The signature says which commit and workflow run a file comes from, and it can be made only on
   # main, in this job, behind the environment.
   sign:
-    needs: [ready, advisories, compare]
+    needs: [advisories, compare]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: ${{ needs.ready.outputs.environment }}
+    environment: release
     permissions:
       id-token: write
       attestations: write
@@ -258,8 +249,8 @@ jobs:
         with:
           subject-checksums: files
 
-  # A job of its own, so one that failed halfway runs again without another wait: it uploads what is
-  # missing and replaces nothing.
+  # A job of its own, so one that failed halfway runs again without another approval: it uploads what
+  # is missing and replaces nothing.
   publish:
     needs: [ready, sign]
     runs-on: ubuntu-24.04
@@ -268,8 +259,6 @@ jobs:
       contents: write
       # To check the signatures.
       attestations: read
-      # An expedited release asks for its review in an issue.
-      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
