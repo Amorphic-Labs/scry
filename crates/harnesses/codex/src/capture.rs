@@ -119,7 +119,7 @@ pub(crate) fn def() -> &'static HarnessDef {
 }
 
 /// Codex's home folder on this site.
-fn home(roots: &Roots) -> PathBuf {
+pub(crate) fn home(roots: &Roots) -> PathBuf {
     roots.resolve(&(&HarnessKind::Codex).into(), &root())
 }
 

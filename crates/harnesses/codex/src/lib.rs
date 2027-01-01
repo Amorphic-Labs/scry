@@ -4,6 +4,7 @@
 mod capture;
 mod fixture;
 mod link;
+mod live;
 mod normalize;
 #[cfg(test)]
 mod test_rows;
@@ -68,6 +69,10 @@ impl Harness for Codex {
 
     fn ids(&self, raw: &RawRecord) -> NativeIds {
         capture::ids(raw)
+    }
+
+    fn live_readers(&self, roots: &Roots) -> Vec<Box<dyn scry_pipeline::LiveReader>> {
+        vec![Box::new(live::Locks(capture::home(roots)))]
     }
 
     fn sources(&self, roots: &Roots) -> Vec<Box<dyn Source>> {
