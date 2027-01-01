@@ -430,25 +430,26 @@ impl Histories<'_> {
             self.choose(&versions, output);
             return;
         }
-        // A repeated total counts once at the first file offset. Its id is
-        // scoped to the thread and cannot stand in for a provider request.
+        // Offsets order readings only within a holder. Choose the owner
+        // among the first readings, even when only copies remain.
         let mut billing = Attribution::default();
-        if let Some(mut first) = versions
+        let mut totals: Vec<_> = versions
             .extract_if(.., |v| v.row.total_offset(v.detail).is_some())
             .inspect(|v| billing = billing.join(v.attribution))
-            .min_by_key(|v| {
+            .collect();
+        if !totals.is_empty() {
+            totals.sort_unstable_by_key(|v| {
                 (
-                    // Offsets order readings within a file, never across a copy and its original.
+                    v.holder.index,
                     v.holder.copied,
                     v.row.total_offset(v.detail),
                     v.row.at(),
-                    v.holder.index,
                     v.row,
                 )
-            })
-        {
-            first.attribution = billing;
-            self.choose(&[first], output);
+            });
+            totals.dedup_by_key(|v| v.holder.index);
+            totals[0].attribution = billing;
+            self.choose(&totals, output);
         }
         // A seed lacks a message id. Prefer a matching holder or explicit
         // copy over the first unrelated message with the same request id.
