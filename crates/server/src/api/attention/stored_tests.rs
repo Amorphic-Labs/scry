@@ -2,11 +2,51 @@
 //! reads as the site's readers do, so each test reads as the site's tenant in a database of its
 //! own.
 
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn the_inbox_lists_a_limit_that_needs_a_person_and_a_child_wait_only_once() {
+    let (_database, mut app) = installed_app("attention-child").await;
+    let since = super::clock();
+    let child = "000000000000000000000000000000a3";
+    crate::stored_tests::set_states(
+        &mut app,
+        &[
+            (
+                SESSION,
+                SessionState::HitLimit {
+                    since,
+                    resets_at: None,
+                    continues_at: None,
+                },
+            ),
+            (
+                OTHER_SESSION,
+                SessionState::NeedsApproval {
+                    since,
+                    in_subagent: Some(child.parse().unwrap()),
+                },
+            ),
+            (
+                child,
+                SessionState::NeedsApproval {
+                    since,
+                    in_subagent: None,
+                },
+            ),
+        ],
+    );
+    let (_, _, body) = send(&app, "GET", "/api/v0/alerts", None).await;
+    let waits = body["waits"].as_array().unwrap();
+    assert_eq!(waits.len(), 2);
+    assert_eq!(waits[0]["wait_kind"], "hit_limit");
+    assert_eq!(waits[1]["session_id"], child);
+}
+
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use chrono::{DateTime, TimeDelta, Utc};
-use scry_schema::TenantId;
+use scry_schema::{SessionState, TenantId};
 use scry_store::test_util::{
     DedicatedDatabase, TestStores, add_tenant, execute_as_owner, site_tenant,
 };
@@ -15,6 +55,209 @@ use serde_json::{Value, json};
 use crate::features::migration_sets;
 use crate::stored_tests::{app_with, client_on, rfc3339, send};
 use crate::{App, Stores};
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_tool_mute_cannot_republish_a_withheld_permission_prompt() {
+    let (_database, app) = installed_app("attention-tool").await;
+    for subject in [
+        json!({"kind":"tool", "id":"claude-code/private-tool"}),
+        json!({"kind":"session","id":SESSION}),
+    ] {
+        let body = json!({"subject":subject, "muted_until":null});
+        assert_eq!(
+            send(&app, "POST", MUTES, Some(&body.to_string())).await.0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let denied = Err(crate::Problem::new(crate::ProblemKind::SignedOut));
+    let visible = super::fetch_mutes(&app, site_tenant(), super::clock(), denied)
+        .await
+        .unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible.values().next().unwrap().subject.id, SESSION);
+    assert_eq!(
+        send(&app, "GET", MUTES, None).await.2["mutes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn the_click_covers_only_the_question_opened_even_when_clocks_disagree() {
+    let (_database, mut app) = installed_app("attention-clocks").await;
+    let now = super::clock();
+    let uri = inbox_uri(now);
+    let list = |since| SessionState::AskedQuestion {
+        since,
+        in_subagent: None,
+    };
+    let first = now - TimeDelta::minutes(5);
+    for since in [
+        first,
+        first + TimeDelta::nanoseconds(1),
+        now + TimeDelta::minutes(5),
+    ] {
+        crate::stored_tests::set_states(&mut app, &[(SESSION, list(since))]);
+        let (_, _, inbox) = send(&app, "GET", &uri, None).await;
+        assert_eq!(inbox["items"].as_array().unwrap().len(), 1, "{since}");
+        let looked = format!(
+            "/api/v0/sessions/{SESSION}/looked?since={}",
+            inbox["items"][0]["opened_at"].as_str().unwrap()
+        );
+        assert_eq!(
+            send(&app, "POST", &looked, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        // A fresh server sees the same wait in its first snapshot.
+        app = app_with(
+            Arc::clone(&app.stores),
+            site_tenant(),
+            crate::features::registry().unwrap(),
+        );
+        crate::stored_tests::set_states(&mut app, &[(SESSION, list(since))]);
+        assert_eq!(
+            send(&app, "GET", "/api/v0/alerts", None).await.2["waits"],
+            json!([])
+        );
+        assert_eq!(send(&app, "GET", &uri, None).await.2["items"], json!([]));
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_click_during_restart_cannot_hide_a_second_call_at_the_same_time() {
+    let (_database, mut app) = installed_app("attention-restart").await;
+    let now = super::clock();
+    let uri = inbox_uri(now);
+    let ask = |app: &mut Arc<App>, byte| {
+        let state = SessionState::AskedQuestion {
+            since: now,
+            in_subagent: None,
+        };
+        crate::stored_tests::set_states(app, &[(SESSION, state)]);
+        let mut sessions = app.state_table(site_tenant()).sessions.clone();
+        let session = sessions.values_mut().next().unwrap();
+        session.wait_id = Some(scry_schema::EventId::from_bytes([byte; 16]));
+        session.wait_detail = Some("Which file?".into());
+        let table = scry_agent::StateTable {
+            number: 1,
+            sessions,
+        };
+        Arc::get_mut(app).unwrap().states.tables =
+            tokio::sync::watch::Sender::new(Arc::new(table)).subscribe();
+    };
+    ask(&mut app, 1);
+    let (_, _, inbox) = send(&app, "GET", &uri, None).await;
+    let item = &inbox["items"][0];
+    let looked = format!(
+        "/api/v0/sessions/{SESSION}/looked?episode={}&since={}",
+        item["id"].as_str().unwrap(),
+        item["opened_at"].as_str().unwrap()
+    );
+    app = app_with(
+        Arc::clone(&app.stores),
+        site_tenant(),
+        crate::features::registry().unwrap(),
+    );
+    assert_eq!(
+        send(&app, "POST", &looked, None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    ask(&mut app, 1);
+    assert_eq!(
+        send(&app, "POST", &looked, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(send(&app, "GET", &uri, None).await.2["items"], json!([]));
+    crate::stored_tests::set_states(&mut app, &[]);
+    assert_eq!(
+        send(&app, "POST", &looked, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    ask(&mut app, 2);
+    assert_eq!(
+        send(&app, "POST", &looked, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, _, next) = send(&app, "GET", &uri, None).await;
+    assert_eq!(next["items"][0]["detail"]["question"], "Which file?");
+    assert_ne!(next["items"][0]["id"], item["id"]);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn acknowledging_a_wait_by_fingerprint_can_be_undone() {
+    let (_database, mut app) = installed_app("attention-undo").await;
+    let now = super::clock();
+    let state = SessionState::AskedQuestion {
+        since: now - TimeDelta::minutes(1),
+        in_subagent: None,
+    };
+    crate::stored_tests::set_states(&mut app, &[(SESSION, state)]);
+    let fingerprint = format!("attention.wait:{SESSION}");
+    let body = json!({"fingerprint": fingerprint}).to_string();
+    assert_eq!(
+        send(&app, "POST", ACKNOWLEDGEMENTS, Some(&body)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(&app, "GET", "/api/v0/alerts", None).await.2["waits"],
+        json!([])
+    );
+    let undo = format!("{ACKNOWLEDGEMENTS}?fingerprint={fingerprint}");
+    assert_eq!(
+        send(&app, "DELETE", &undo, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(&app, "GET", "/api/v0/alerts", None).await.2["waits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn polling_live_waits_reads_no_session_history() {
+    use scry_store::test_util::{OwnQueries, query_log};
+    let (database, mut app) = installed_app("attention-poll").await;
+    let tenant = site_tenant();
+    let now = super::clock();
+    let client = client_on(&database);
+    client.query("INSERT INTO core_session (tenant_id, event_id, ts, stream, native_id, harness) \
+        SELECT toUUID(?), unhex(leftPad(hex(number + 1), 32, '0')), now(), 'codex.rollout', toString(number), 'codex' FROM numbers(28000)")
+        .bind(tenant.to_string())
+        .execute().await.unwrap();
+    let ids: Vec<_> = (1..=50).map(|n| format!("{n:032x}")).collect();
+    let sessions: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            (
+                id.as_str(),
+                SessionState::AskedQuestion {
+                    since: now,
+                    in_subagent: None,
+                },
+            )
+        })
+        .collect();
+    crate::stored_tests::set_states(&mut app, &sessions);
+    let uri = inbox_uri(now);
+    let (_, _, inbox) = send(&app, "GET", &uri, None).await;
+    assert_eq!(inbox["items"].as_array().unwrap().len(), 50);
+    let (_, _, alerts) = send(&app, "GET", "/api/v0/alerts", None).await;
+    assert_eq!(alerts["waits"].as_array().unwrap().len(), 50);
+    let reads = query_log(&client, OwnQueries::InDatabase(&database), "count()",
+        "type = 'QueryFinish' AND query_kind = 'Select' AND (query LIKE '%core_session%' OR query LIKE '%core_wait%' OR query LIKE '%core_message%')")
+        .await.fetch_one::<u64>().await.unwrap();
+    assert_eq!(reads, 0);
+}
 
 /// The built-in "Agent stuck" match monitor, which every tenant is seeded with.
 const STUCK: &str = "00000000-0000-4000-8000-00000000001a";
@@ -164,17 +407,27 @@ async fn installed_app(label: &str) -> (DedicatedDatabase, Arc<App>) {
 /// Writes the inbox's fixture, at `now`: an open wait in `SESSION`, a labelled session, the
 /// stuck monitor's alerts 1 to 6, the second acknowledged before it fired, and an open alert of a
 /// `resource` monitor.
-async fn write_inbox(app: &App, now: DateTime<Utc>) {
+async fn write_inbox(app: &mut Arc<App>, now: DateTime<Utc>) {
     let tenant = site_tenant();
     let minutes_ago = |minutes: i64| now - TimeDelta::minutes(minutes);
-    // An open wait in `SESSION`, a labelled session.
+    crate::stored_tests::set_states(
+        app,
+        &[(
+            SESSION,
+            SessionState::NeedsApproval {
+                since: minutes_ago(5),
+                in_subagent: None,
+            },
+        )],
+    );
+    // A stale stored wait in a different session must never create an inbox item.
     let client = client_on(app.stores.clickhouse.database());
     let ts = minutes_ago(5).format("%Y-%m-%d %H:%M:%S%.9f");
     for statement in [
         format!(
             "INSERT INTO core_wait (tenant_id, event_id, ts, start_time, stream, session_id, \
              turn_id, kind) VALUES ('{tenant}', unhex('{:032x}'), '{ts}', '{ts}', \
-             'claude-code.hook', unhex('{SESSION}'), unhex('{:032x}'), 'permission')",
+             'claude-code.hook', unhex('{OTHER_SESSION}'), unhex('{:032x}'), 'permission')",
             0xb1, 0xc1,
         ),
         format!(
@@ -233,9 +486,9 @@ async fn write_inbox(app: &App, now: DateTime<Utc>) {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn the_inbox_lists_open_waits_and_fired_alerts_with_their_acknowledgements_and_mutes() {
-    let (_database, app) = installed_app("attention-inbox").await;
+    let (_database, mut app) = installed_app("attention-inbox").await;
     let now = super::clock();
-    write_inbox(&app, now).await;
+    write_inbox(&mut app, now).await;
     // Alert 1 is acknowledged twice, which only moves its time; `SESSION` is muted for good, and
     // the stuck monitor for an hour.
     let session_subject = json!({ "kind": "session", "id": SESSION });
@@ -289,8 +542,7 @@ async fn the_inbox_lists_open_waits_and_fired_alerts_with_their_acknowledgements
         summary,
         [
             format!(
-                r#"attention.wait:{:032x} "wait" urgent=true acknowledged=false resolved=false mute=session:{SESSION}"#,
-                0xb1
+                r#"attention.wait:{SESSION} "wait" urgent=true acknowledged=false resolved=false mute=session:{SESSION}"#
             ),
             format!(
                 r#"{} "alert" urgent=true acknowledged=false resolved=false mute=monitor:{STUCK}"#,
@@ -496,10 +748,74 @@ async fn the_inbox_lists_every_open_alert_and_the_most_recently_resolved_up_to_i
 
 #[tokio::test]
 #[ignore = "needs the services"]
-async fn a_mute_that_ended_mutes_nothing() {
-    let (_database, app) = installed_app("attention-ended-mute").await;
+async fn looked_clears_the_same_live_wait_in_the_inbox_and_alerts_until_it_reopens() {
+    let (_database, mut app) = installed_app("attention-looked").await;
     let now = super::clock();
-    write_inbox(&app, now).await;
+    let uri = inbox_uri(now);
+    let looked = format!("/api/v0/sessions/{SESSION}/looked");
+    let (_, _, starting) = send(&app, "GET", &uri, None).await;
+    assert!(
+        starting["wait_coverage"]
+            .as_str()
+            .unwrap()
+            .contains("starting")
+    );
+    let since = now - TimeDelta::minutes(1);
+    crate::stored_tests::set_states(
+        &mut app,
+        &[
+            (SESSION, SessionState::WentOn { since }),
+            (
+                OTHER_SESSION,
+                SessionState::HitLimit {
+                    since,
+                    resets_at: None,
+                    continues_at: Some(now),
+                },
+            ),
+        ],
+    );
+    let (_, _, first) = send(&app, "GET", &uri, None).await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["detail"]["wait_kind"], "went_on");
+    let (_, _, alerts) = send(&app, "GET", "/api/v0/alerts", None).await;
+    assert_eq!(alerts["waits"][0]["since"], first["items"][0]["opened_at"]);
+    assert_eq!(alerts["waits"][0]["session_id"], SESSION);
+    assert_eq!(
+        send(&app, "POST", &looked, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(send(&app, "GET", &uri, None).await.2["items"], json!([]));
+    assert_eq!(
+        send(&app, "GET", "/api/v0/alerts", None).await.2["waits"],
+        json!([])
+    );
+    crate::stored_tests::set_states(
+        &mut app,
+        &[(
+            SESSION,
+            SessionState::AskedQuestion {
+                since: super::clock() + TimeDelta::seconds(1),
+                in_subagent: None,
+            },
+        )],
+    );
+    let stale = format!("{looked}?since={}", rfc3339(since));
+    assert_eq!(
+        send(&app, "POST", &stale, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, _, reopened) = send(&app, "GET", &uri, None).await;
+    assert_eq!(reopened["items"][0]["detail"]["wait_kind"], "user_input");
+    assert_ne!(reopened["items"][0]["id"], first["items"][0]["id"]);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_mute_that_ended_mutes_nothing() {
+    let (_database, mut app) = installed_app("attention-ended-mute").await;
+    let now = super::clock();
+    write_inbox(&mut app, now).await;
     execute_as_owner(
         &app.stores.postgres,
         &format!(
@@ -579,9 +895,9 @@ async fn the_mutes_list_holds_each_mute_in_force_until_it_ends_or_is_lifted() {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_tenants_acknowledgements_and_mutes_are_its_own() {
-    let (_database, app) = installed_app("attention-tenants").await;
+    let (_database, mut app) = installed_app("attention-tenants").await;
     let now = super::clock();
-    write_inbox(&app, now).await;
+    write_inbox(&mut app, now).await;
     let other_tenant = TenantId::from_uuid(uuid::Uuid::from_u128(0x0e));
     add_tenant(&app.stores.postgres, other_tenant).await;
     let registry = crate::features::registry().expect("unique ids");
@@ -636,7 +952,18 @@ async fn a_tenants_acknowledgements_and_mutes_are_its_own() {
     assert_eq!(
         marks,
         [
-            format!("{:032x} acknowledged=false mute=none", 0xb1),
+            format!(
+                "{} acknowledged=false mute=none",
+                scry_schema::EventId::derive_in(
+                    scry_schema::CoreTable::Wait,
+                    scry_schema::Owner::Harness(&scry_schema::HarnessKind::ClaudeCode),
+                    &[
+                        &format!("{SESSION}:{}", (now - TimeDelta::minutes(5)).to_rfc3339())
+                            .parse()
+                            .unwrap()
+                    ]
+                )
+            ),
             format!("{} acknowledged=false mute=monitor:{STUCK}", alert(2)),
             format!("{} acknowledged=false mute=monitor:{STUCK}", alert(6)),
             format!("{} acknowledged=true mute=monitor:{STUCK}", alert(1)),
@@ -664,9 +991,9 @@ async fn a_tenants_acknowledgements_and_mutes_are_its_own() {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn an_item_names_an_untitled_session_by_its_first_prompt() {
-    let (_database, app) = installed_app("attention-first-prompt").await;
+    let (_database, mut app) = installed_app("attention-first-prompt").await;
     let now = super::clock();
-    write_inbox(&app, now).await;
+    write_inbox(&mut app, now).await;
     let client = client_on(app.stores.clickhouse.database());
     let row = format!(
         "'{}', unhex('{:032x}'), '2026-11-01 10:00:00', 'claude-code.transcript', unhex('{SESSION}')",

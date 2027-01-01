@@ -155,6 +155,7 @@ use crate::sign_in::SignInScheme;
         api::tools::error_groups,
         api::changes::change_markers,
         api::attention::inbox,
+        api::attention::looked,
         api::attention::acknowledge,
         api::attention::withdraw_acknowledgement,
         api::attention::mute,
@@ -1158,7 +1159,7 @@ async fn serve(
 /// What the API handlers share.
 pub(crate) struct App {
     /// The local agent's tenant and latest in-memory snapshot.
-    states: (TenantId, watch::Receiver<Arc<scry_agent::StateTable>>),
+    states: states::LocalStates,
     pub(crate) stores: Arc<Stores>,
     tenants: Arc<dyn TenantResolver>,
     pub(crate) registry: Registry,
@@ -1344,6 +1345,10 @@ fn api_routes() -> Router<Arc<App>> {
 /// attention's routes: the inbox, and a person's acknowledgements and mutes.
 fn attention_routes() -> Router<Arc<App>> {
     Router::new()
+        .route(
+            "/api/v0/sessions/{session_id}/looked",
+            post(api::attention::looked),
+        )
         .route("/api/v0/attention/inbox", get(api::attention::inbox))
         .route(
             "/api/v0/attention/acknowledgements",

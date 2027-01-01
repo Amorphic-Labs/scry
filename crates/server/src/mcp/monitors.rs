@@ -88,7 +88,8 @@ pub(super) fn list_alerts_tool(_registry: &Registry, _time_zones: &TimeZones) ->
         LIST_ALERTS,
         "Lists every monitor's state: one per open alert, firing first, then pending and \
          resolved, and one for each other monitor, ok, waiting, snoozed or disabled. Each names \
-         its monitor, its group's dimension values and the value that crossed."
+         its monitor, its group's dimension values and the value that crossed. Also lists live \
+         waits separately. Check wait_coverage before interpreting an empty list."
             .to_owned(),
         no_arguments(),
         output_schema::<AlertList>(),
@@ -262,9 +263,9 @@ pub(super) fn update_monitor_tool(_registry: &Registry, _time_zones: &TimeZones)
         UPDATE_MONITOR,
         format!(
             "Replaces a monitor with `monitor`, every field of it: to change one field, pass the \
-             monitor as `{LIST_MONITORS}` lists it, without its `id` and `origin` (the id goes \
-             in `monitor_id`), with that field changed. A built-in monitor keeps its query and \
-             may change only its thresholds, schedule and whether it runs."
+             monitor as `{LIST_MONITORS}` lists it, without `id`, `origin` and `requires_state` \
+             (the id goes in `monitor_id`), with that field changed. A built-in monitor keeps \
+             its query and may change only its thresholds, schedule and whether it runs."
         ),
         self_contained_schema(json!(UpdateArguments::schema())),
         output_schema::<Monitor>(),
@@ -395,7 +396,7 @@ pub(super) mod tests {
             .keys()
             .filter(|field| new_monitor.get(field.as_str()).is_none() && !answer.contains(field))
             .collect();
-        assert_eq!(refused, ["id", "origin"]);
+        assert_eq!(refused, ["id", "origin", "requires_state"]);
         for field in refused {
             assert!(
                 description.contains(&format!("`{field}`")),

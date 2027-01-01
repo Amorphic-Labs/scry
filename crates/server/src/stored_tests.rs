@@ -1693,6 +1693,31 @@ fn app_on(stores: Arc<Stores>, tenant: TenantId) -> Arc<App> {
     )
 }
 
+/// Replaces the local agent's snapshot with the sessions a test observes.
+pub(crate) fn set_states(app: &mut Arc<App>, sessions: &[(&str, scry_schema::SessionState)]) {
+    let table = scry_agent::StateTable {
+        number: 1,
+        sessions: sessions
+            .iter()
+            .map(|(id, state)| {
+                let id = id.parse().expect("session id");
+                (
+                    id,
+                    scry_agent::LiveSession {
+                        wait_id: None,
+                        wait_detail: None,
+                        harness: scry_schema::HarnessKind::ClaudeCode,
+                        native_id: "session".parse().unwrap(),
+                        root: id,
+                        state: state.clone(),
+                    },
+                )
+            })
+            .collect(),
+    };
+    Arc::get_mut(app).unwrap().states.tables = watch::Sender::new(Arc::new(table)).subscribe();
+}
+
 /// The API's state on `stores`, running no cursors, as `tenant`, with `registry`.
 pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry) -> Arc<App> {
     Arc::new(App {
@@ -1706,7 +1731,11 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         failures: Arc::default(),
         freshness: Freshness::default(),
         live: live::record(broadcast::channel(1).1, 1).0,
-        states: (tenant, watch::Sender::default().subscribe()),
+        states: crate::states::LocalStates {
+            tenant,
+            tables: watch::Sender::default().subscribe(),
+            agent: Arc::default(),
+        },
         open_feeds: watch::Sender::default(),
         harnesses: Vec::new().into(),
         connectors: Vec::new().into(),
