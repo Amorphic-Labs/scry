@@ -2489,6 +2489,7 @@ dependencies = [
  "chrono",
  "insta",
  "proptest",
+ "regex",
  "scry-schema",
  "scry-store",
  "serde",

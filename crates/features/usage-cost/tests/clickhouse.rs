@@ -761,13 +761,13 @@ fn the_idle_gaps_view_counts_the_calls_llm_calls_counts() {
     assert_eq!(calls("llm_call_idle_gaps"), counted);
 }
 
-/// An id two models' rules match: the supplement's `claude-opus-5-5` by `starts_with`, and
-/// genai-prices' `moderation`, later in catalog order, by `contains`.
+/// An id that holds two models' names: it starts with the supplement's `claude-opus-5-5`, and holds
+/// genai-prices' `moderation`. Only a day may follow a name, so it is neither model.
 const OVERLAP: &str = "claude-opus-5-5-moderation";
 
-// The seeded rules resolve a model id as the price catalog does: each catalog model's own id, an
-// id each of its rules matches, and an id none does. A catalog model's own id is priced as
-// itself, since prices hold its rows.
+// The seeded rules resolve a model id as the price catalog does: each catalog model's own id, the
+// name each of its rules gives, a name as a provider spells it, and an id none names. A catalog
+// model's own id is priced as itself, since prices hold its rows.
 #[test]
 #[ignore = "needs the services"]
 fn the_seeded_rules_price_a_model_as_the_catalog_resolves_it() {
@@ -791,6 +791,17 @@ fn the_seeded_rules_price_a_model_as_the_catalog_resolves_it() {
                 "claude-sonnet-4-5-20250929",
                 "claude-opus-4-5-20251101",
                 "claude-haiku-4-5-20251001",
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "claude-opus-4-6@default",
+                "claude-opus-5-5-20261001[1m]",
+                "ft:gpt-4o-2024-08-06:org:task:id",
+                "ft:gpt-4o-mini-2024-07-18:org::id",
+                "ft:gpt-3.5-turbo-0125:org:task:id",
+                "gpt-4o-mini-2024-07-18.ft-example",
+                "anthropic.gpt-4o",
+                "gpt-4o@latest",
+                // A name genai-prices gives `claude-haiku-4-5`, whose own id it isn't.
+                "claude-4.5-haiku-20251001",
                 // It extends `claude-opus-5`'s `equals` pattern, which mustn't match it.
                 "claude-opus-5-x",
                 OVERLAP,
@@ -840,18 +851,18 @@ fn the_seeded_rules_price_a_model_as_the_catalog_resolves_it() {
     );
     assert_eq!(priced, expected);
 
-    // Two models' rules match `OVERLAP`, and the first in catalog order prices it.
-    let later = catalog
-        .models()
-        .iter()
-        .find(|model| model.id() == "moderation")
-        .expect("genai-prices has it");
-    assert!(
-        later
-            .rules()
-            .contains(&MatchRule::Contains("moderation".into()))
-    );
-    assert!(priced.contains(&format!("{OVERLAP}\tclaude-opus-5-5")));
+    for (model, priced_model) in [
+        (
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "claude-sonnet-4-5",
+        ),
+        ("claude-opus-4-6@default", "claude-opus-4-6"),
+        ("claude-opus-5-5-20261001[1m]", "claude-opus-5-5"),
+        ("claude-4.5-haiku-20251001", "claude-haiku-4-5"),
+        (OVERLAP, OVERLAP),
+    ] {
+        assert!(priced.contains(&format!("{model}\t{priced_model}")));
+    }
 }
 
 /// The calls [`write_figure_calls`] writes: (`event_id`, `ts`, `stream`, session, then served and
