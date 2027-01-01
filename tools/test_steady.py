@@ -1,9 +1,14 @@
-"""Exercise the hook without contacting GitHub."""
+"""Exercise the hook and both issue paths without contacting GitHub."""
 
+import json
+import os
 from pathlib import Path
+import tomllib
 import unittest
 from unittest.mock import patch
 
+import steady
+import test_issues
 import test_policy
 
 
@@ -73,6 +78,90 @@ const text = 'test.skip("example")';
 #[ignore]
 """
         self.assertEqual([n for n, _ in test_policy.violations(Path("tests/a.rs"), source)], [2, 4])
+
+
+class Scheduling(unittest.TestCase):
+    def test_each_test_gets_one_priority(self):
+        names = ["tests::a", "tests::b", "tests::c"]
+        config = steady.shuffled_config(names, 42)
+        self.assertEqual(config, steady.shuffled_config(reversed(names), 42))
+        overrides = tomllib.loads(config)["profile"]["ci"]["overrides"]
+        self.assertEqual({entry["priority"] for entry in overrides}, {0, 1, 2})
+        self.assertEqual({entry["filter"] for entry in overrides}, {f"test(/^({name})$/)" for name in names})
+
+
+    @patch.dict(os.environ, START="2028-02-29 12:00:00")
+    @patch("steady.subprocess.check_output", return_value='{"rust-suites": {}}')
+    @patch("steady.subprocess.run")
+    def test_first_round_and_stores_get_the_clock_and_an_early_failure_sticks(self, run, _):
+        run.side_effect = [steady.subprocess.CompletedProcess([], code) for code in [1] + [0] * 10]
+        self.assertTrue(steady.main())
+        self.assertEqual(len(run.call_args_list), 11)
+        for index, call in enumerate(run.call_args_list):
+            env = call.kwargs["env"]
+            self.assertEqual("TEST_CLOCK" in env, index in {0, 10})
+            self.assertEqual(env.get("LD_PRELOAD") == steady.LIBRARY, index == 1)
+
+
+class Issues(unittest.TestCase):
+    def test_runner_summaries(self):
+        log = """
+2028-12-31T23:59:00Z    FAIL [  0.002s] (  1/120) scry-store tests::one
+     TIMEOUT [ 60.000s] scry-store tests::two
+     SIGSEGV [  0.004s] scry-agent tests::three
+\x1b[31m FAIL \x1b[0m app/file.test.tsx > suite > name
+  1) [dark] › browser/file.browser.ts:52:1 › back ─────
+"""
+        self.assertEqual(list(test_issues.failures(log)), [
+            "scry-store tests::one", "scry-store tests::two", "scry-agent tests::three",
+            "app/file.test.tsx > suite > name",
+            "[dark] › browser/file.browser.ts › back"])
+
+    @patch("test_issues.pages")
+    def test_partial_rerun_after_two_failures(self, pages):
+        failed = {"name": "rust", "conclusion": "failure"}
+        passed = dict(failed, conclusion="success")
+        pages.side_effect = [[passed], [failed], [failed, dict(failed, name="old name")]]
+        self.assertEqual(list(test_issues.failed_jobs("jobs", 3, False)), [(2, failed, 3), (1, failed, 3)])
+        pages.side_effect = [[passed], [], [failed]]
+        self.assertEqual(list(test_issues.failed_jobs("jobs", 3, False)), [(1, failed, 3)])
+        pages.side_effect = [[], [passed, dict(failed, name="reruns")], [failed]]
+        self.assertEqual(list(test_issues.failed_jobs("jobs", 3, False)), [(1, failed, 2)])
+        pages.side_effect = [[passed], [passed], [failed]]
+        self.assertEqual(list(test_issues.failed_jobs("jobs", 3, False)), [])
+
+    @patch("test_issues.pages")
+    def test_only_jobs_that_recovered_are_reported(self, pages):
+        jobs = [{"name": name, "conclusion": "failure"} for name in ("rust", "web", "before")]
+        pages.side_effect = [[{"name": name, "conclusion": "success"} for name in ("rust", "web", "after")], jobs]
+        self.assertEqual(list(test_issues.failed_jobs("jobs", 2, False)), [(1, jobs[0], 2), (1, jobs[1], 2)])
+
+    @patch.dict(os.environ, GITHUB_REPOSITORY="org/repo", GITHUB_SERVER_URL="https://example.org",
+                GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
+    def test_weekly_and_rerun_share_an_issue(self):
+        jobs = [{"id": n, "name": str(n), "conclusion": "failure"} for n in (1, 2)]
+        writes = []
+
+        def github(*args):
+            if args[0] == "issue":
+                writes.append(args)
+            elif "/issues?" in args[1]:
+                return json.dumps([[{"title": writes[0][3], "number": 42}]] if writes else [[]])
+            elif args[1].endswith("/logs"):
+                return "FAIL [ 0.01s] crate tests::one\n" * 20
+            else:
+                if writes and "/attempts/2/" in args[1]:
+                    return json.dumps([{"jobs": [dict(job, conclusion="success") for job in jobs]}])
+                return json.dumps([{"jobs": jobs}])
+
+        with patch("test_issues.gh", side_effect=github):
+            test_issues.report(True)
+            test_issues.report(False)
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[0][:4], ("issue", "create", "--title", "Unsteady test: crate tests::one"))
+        self.assertEqual(writes[1][:3], ("issue", "comment", "42"))
+        for attempt in (1, 2):
+            self.assertIn(f"/runs/123/attempts/{attempt}", writes[1][-1])
 
 
 if __name__ == "__main__":
