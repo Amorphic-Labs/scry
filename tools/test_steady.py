@@ -136,6 +136,12 @@ class Mistakes(unittest.TestCase):
         log = "\n".join(c.args[0] for c in output.call_args_list)
         self.assertEqual(list(test_issues.failures(log)), [])
 
+    def test_every_patch_applies(self, output):
+        # A change to the lines a mistake is put into changes its patch too.
+        for patch_file in Path("ci/mistakes").glob("*.patch"):
+            with self.subTest(patch_file.name):
+                subprocess.run(["git", "apply", "--check", patch_file], check=True)
+
     @patch("mistakes.subprocess.check_output", return_value=b"")
     @patch("mistakes.subprocess.run")
     @patch("mistakes.run")
