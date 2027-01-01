@@ -1,0 +1,30 @@
+name: Set up
+description: Installs pinned tools, each checked against a hash in this repository.
+
+inputs:
+  tools:
+    description: The tools of .config/mise.toml to install, checked against .config/mise.lock.
+    required: true
+  web:
+    description: Whether to install web/'s packages too, and with them Vite+ and Node, as web/pnpm-lock.yaml pins them.
+    default: "false"
+  cache:
+    description: Whether to keep the tools for the next run. A release keeps none, so only what the lock names reaches it.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+      with:
+        version: 2026.10.21
+        sha256: ${{ runner.arch == 'ARM64' && 'a7c96627e56c075543fe1c1aafeb289d2588d6ddfd4d705fce4ae140c57e190c' || 'ccfe12d7a62c6fb9def2a20db1f210f13a51de881f21fd8c85db4b6312405d07' }}
+        install_args: ${{ inputs.tools }} ${{ inputs.web == 'true' && 'pnpm' || '' }}
+        cache: ${{ inputs.cache }}
+    - if: inputs.web == 'true'
+      shell: bash
+      working-directory: web
+      # The path added is the checkout's own, so nobody outside chooses it.
+      run: | # zizmor: ignore[github-env]
+        pnpm install --frozen-lockfile
+        echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
