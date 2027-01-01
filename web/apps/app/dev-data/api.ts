@@ -19,8 +19,11 @@ import type {
   RouteHint,
   SessionCost,
   SessionListItem,
+  LiveSession,
   SettleLoopHealth,
   Tightness,
+  UncountedRecord,
+  UnreadPath,
   UsageFigure,
   WorkCost,
   WorkGroup,
@@ -232,6 +235,38 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
     },
   ],
   ["GET", /^\/api\/v0\/sessions$/, sessionPage],
+  [
+    "GET",
+    /^\/api\/v0\/sessions\/states$/,
+    ({ world }) => {
+      const sessions = new Map<string, LiveSession>();
+      for (const { summary } of world.sessions.values()) {
+        if (!summary.is_running) continue;
+        sessions.set(summary.id, {
+          harness: summary.harness,
+          native_id: summary.id,
+          root: summary.root_session_id,
+          state: {
+            kind: "working",
+            since: summary.start,
+            can_see_approvals: true,
+            label: "Working",
+            short: "Working",
+            icon: "live_dot",
+            tone: "running",
+            needs_person: false,
+          },
+        });
+      }
+      return {
+        body: {
+          number: 1,
+          last_event_id: "0000000000000001.0",
+          sessions: Object.fromEntries(sessions),
+        },
+      };
+    },
+  ],
   ["GET", new RegExp(`^/api/v0/sessions/${ID}$`), sessionDetail],
   [
     "GET",
@@ -296,6 +331,7 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   ["PUT", new RegExp(`^/api/v0/people/${ID}$`), replacePerson],
   ["DELETE", new RegExp(`^/api/v0/people/${ID}$`), deletePerson],
   ["GET", /^\/api\/v0\/harnesses$/, ({ world }) => ({ body: { harnesses: harnesses(world) } })],
+  ["GET", /^\/api\/v0\/uncounted$/, uncounted],
   ["GET", /^\/api\/v0\/pipeline\/lag$/, pipelineLag],
   [
     "GET",
@@ -1212,6 +1248,7 @@ const FIGURE_METRICS = [
   "usage.calls",
   "usage.sessions",
   "usage.cache_read_share",
+  "usage.unpriced_tokens",
 ] as const;
 
 /** `metric` as the server's catalog declares it. */
@@ -2096,6 +2133,92 @@ function replaceSharedAccounts({ edits, body }: RouteInput): HandlerResult {
     accounts.filter((account): account is string => typeof account === "string"),
   );
   return { body: { accounts: edits.sharedAccounts } };
+}
+
+/** What no total counts: two lines of one session, and in the rough set a line of every reason in
+ * the newest sessions, with files the agent can't read. */
+function uncounted({ world, url }: RouteInput): { body: unknown } {
+  const { fromMs, toMs } = rangeOf(url, world);
+  const sessionId = url.searchParams.get("session_id");
+  const ofKind = (
+    record_kind: string | null,
+    reason: UncountedRecord["reason"],
+    may_be_reply: boolean,
+  ) => ({ record_kind, reason, may_be_reply });
+  const kinds = world.profile.isRough
+    ? [
+        ofKind("assistant", "implausible_tokens", true),
+        ofKind(null, "damaged", true),
+        ofKind("assistant", "damaged", true),
+        ofKind("cost-ledger", "unknown_kind", false),
+        ofKind(null, "too_large", true),
+      ]
+    : [ofKind(null, "damaged", true), ofKind("assistant", "implausible_tokens", true)];
+  const roots = [...world.sessions.values()].filter(
+    (session) => session.summary.parent_session_id === null,
+  );
+  const sessions = world.profile.isRough ? roots.slice(-4).toReversed() : roots.slice(-3, -2);
+  const records = (world.dataset === "new-install" ? [] : sessions)
+    .flatMap(({ summary, startMs, endMs }, session) =>
+      kinds.map((kind, index): UncountedRecord => {
+        const file =
+          summary.harness === "codex"
+            ? `/root/.codex/sessions/rollout-${summary.id}.jsonl`
+            : `/root/.claude/projects/-root-work-checkout/${summary.id}.jsonl`;
+        const line = 212 * (session + 1) + 37 * index;
+        return {
+          id: (session * 16 + index).toString(16).padStart(32, "0"),
+          at: iso(startMs + ((endMs - startMs) * (index + 1)) / (kinds.length + 1)),
+          harness: summary.harness,
+          session_id: summary.id,
+          ...kind,
+          // Codex names its replies' records otherwise.
+          record_kind:
+            kind.record_kind === "assistant" && summary.harness === "codex"
+              ? "event_msg/token_count"
+              : kind.record_kind,
+          file,
+          line,
+          offset: line * 1_843,
+        };
+      }),
+    )
+    .filter(
+      (record) =>
+        Date.parse(record.at) >= fromMs &&
+        Date.parse(record.at) < toMs &&
+        (sessionId === null || record.session_id === sessionId),
+    )
+    .toSorted((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const paths: UnreadPath[] =
+    world.profile.isRough && sessionId === null
+      ? [
+          {
+            path: "/root/.claude/projects/-root-work-payments-gateway/archive",
+            harness: "claude-code",
+            reason: "link_outside",
+          },
+          {
+            path: "/root/.codex/sessions/2026/11/02/rollout-locked.jsonl",
+            harness: "codex",
+            reason: "unreadable",
+          },
+        ]
+      : [];
+  const { items, next_page_token } = page(url, records, 100);
+  const replies = records.filter((record) => record.may_be_reply);
+  return {
+    body: {
+      reply_count: replies.length,
+      own_reply_count: replies.filter(
+        (record) => sessionId === null || record.session_id === sessionId,
+      ).length,
+      next_page_token,
+      record_count: records.length,
+      records: items,
+      paths,
+    },
+  };
 }
 
 function harnesses(world: World): HarnessStatus[] {

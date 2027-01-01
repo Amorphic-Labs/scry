@@ -21,12 +21,14 @@ use scry_query::{
     CALL_LINES_CONSUMER, CALL_LINES_READS, CALL_LINES_VERSION, SAMPLE_REACH_DAYS,
     SESSION_STEPS_CONSUMER, SESSION_STEPS_READS, SESSION_STEPS_VERSION, SESSIONS_PARAM_SQL,
     SLOW_THRESHOLD_WINDOW_DAYS, SLOW_THRESHOLDS_CONSUMER, SLOW_THRESHOLDS_VERSION,
-    call_lines_insert_sql, has_calls_sql, session_steps_insert_sql, stale_session_steps_sql,
+    call_lines_insert_sql, has_calls_sql, kept_call_lines_insert_sql, session_steps_insert_sql,
+    stale_session_steps_sql,
 };
 use scry_schema::{
-    CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE, CoreRow, CoreTable, EventId, ExtId, HarnessKind, Link,
-    LinkerId, MarkKind, MessageRole, MessageRow, RawRef, RawTable, SESSION_FACTS_CONSUMER,
-    SESSION_FACTS_VERSION, SessionId, StreamName, TenantId, TraceId, TurnId, Unit, UnitKind,
+    CLAUDE_CODE_SESSION_TOKENS_METRIC, CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE, CoreRow, CoreTable,
+    EventId, ExtId, HarnessKind, Link, LinkerId, MarkKind, MessageRole, MessageRow, RawRef,
+    RawTable, SESSION_FACTS_CONSUMER, SESSION_FACTS_VERSION, SessionId, StreamName, TenantId,
+    TraceId, TurnId, UncountedReason, Unit, UnitKind,
 };
 use scry_store::server::purge::PurgedTable;
 use scry_store::{
@@ -340,6 +342,15 @@ static CALL_LINES_STORAGE: SessionStorage = SessionStorage {
     bulk: None,
 };
 
+/// How the call lines of a session about to be deleted are stored when its usage stays: as
+/// [`CALL_LINES_STORAGE`] does, each marked as kept.
+static KEPT_CALL_LINES_STORAGE: SessionStorage = SessionStorage {
+    sql: LazyLock::new(|| kept_call_lines_insert_sql(SESSIONS_PARAM_SQL)),
+    source: Some(LazyLock::new(|| has_calls_sql(SESSIONS_PARAM_SQL))),
+    superseded: Some(PurgedTable::CallLine),
+    bulk: None,
+};
+
 /// How the session facts are stored: one row per session, which a merge replaces by generation,
 /// and in bulk, at startup and after a price edit, 400 sessions a statement, since 480 peaked at
 /// 162 MiB.
@@ -493,7 +504,17 @@ impl LinkConsumer {
     fn reads(&self) -> &[CoreTable] {
         match self {
             Self::Linker { linker, .. } => linker.reads(),
-            Self::CallLines(_) => &CALL_LINES_READS,
+            Self::CallLines(_) => {
+                // The scalar lookup of missing subagents runs before the main query. A tool
+                // result can arrive after the running total that includes the agent's calls.
+                static READS: LazyLock<Vec<CoreTable>> = LazyLock::new(|| {
+                    CALL_LINES_READS
+                        .into_iter()
+                        .chain([CoreTable::ToolCallEnd])
+                        .collect()
+                });
+                &READS
+            }
             Self::SessionFacts(_) => &SESSION_FACTS_READS,
             Self::SessionSteps(_) => &SESSION_STEPS_READS,
             Self::SlowThresholds(_) => &[],
@@ -756,8 +777,7 @@ impl LinkConsumer {
     /// What the session facts and steps wait behind: they price the session's call lines and read
     /// its linkers' batches, which queue them again when they land, so each session is stored
     /// once, after them. A call lines entry holds them back once due by the call lines' own rule.
-    fn session_inputs(config: &ServerConfig) -> SessionInputs {
-        let (source_idle, source_wait_max) = Self::call_lines_waits(config);
+    fn session_inputs(source_idle: Duration, source_wait_max: Duration) -> SessionInputs {
         SessionInputs {
             source: &CALL_LINES_ID,
             source_idle,
@@ -766,14 +786,25 @@ impl LinkConsumer {
         }
     }
 
-    /// The call lines' idle time and longest wait, as (idle, longest wait): their own entries'
-    /// rule, and when one of them is due for the session facts and steps that wait behind it.
-    const fn call_lines_waits(config: &ServerConfig) -> (Duration, Duration) {
-        (config.call_lines_idle, config.call_lines_wait_max)
-    }
-
     /// When the consumer's entries are due, and the most it settles in one pass.
-    fn settle_rule(&self, config: &ServerConfig) -> (SettleRule, usize) {
+    fn settle_rule(&self, config: &ServerConfig, is_watched: bool) -> (SettleRule, usize) {
+        // Opening a page can make a whole backlog due. Bound even the per-unit linkers,
+        // and keep the daily thresholds on their own schedule.
+        if is_watched && !matches!(self, Self::SlowThresholds(_)) {
+            let idle = Duration::from_secs(3);
+            let wait_max = Duration::from_secs(6);
+            let rule = if self.follows_call_lines() {
+                SettleRule::AfterInputs {
+                    idle,
+                    wait_max,
+                    inputs: Self::session_inputs(idle, wait_max),
+                }
+            } else {
+                SettleRule::IdleCapped { idle, wait_max }
+            };
+            return (rule, SESSIONS_PER_PASS);
+        }
+        let (idle, wait_max) = (config.call_lines_idle, config.call_lines_wait_max);
         match self {
             Self::Linker { linker, .. } => {
                 let idle = config.idle;
@@ -790,15 +821,12 @@ impl LinkConsumer {
                 };
                 (rule, usize::MAX)
             }
-            Self::CallLines(_) => {
-                let (idle, wait_max) = Self::call_lines_waits(config);
-                (SettleRule::IdleCapped { idle, wait_max }, SESSIONS_PER_PASS)
-            }
+            Self::CallLines(_) => (SettleRule::IdleCapped { idle, wait_max }, SESSIONS_PER_PASS),
             Self::SessionFacts(_) => (
                 SettleRule::AfterInputs {
                     idle: config.session_facts_idle,
                     wait_max: config.session_facts_wait_max,
-                    inputs: Self::session_inputs(config),
+                    inputs: Self::session_inputs(idle, wait_max),
                 },
                 SESSIONS_PER_PASS,
             ),
@@ -806,7 +834,7 @@ impl LinkConsumer {
                 SettleRule::AfterInputs {
                     idle: config.session_steps_idle,
                     wait_max: config.session_steps_wait_max,
-                    inputs: Self::session_inputs(config),
+                    inputs: Self::session_inputs(idle, wait_max),
                 },
                 SESSIONS_PER_PASS,
             ),
@@ -820,7 +848,17 @@ impl LinkConsumer {
         }
     }
 
-    /// Links every due entry still queued and of no session a replay is rewriting, live ones
+    /// Runs a single pass under the configured background rules.
+    #[cfg(test)]
+    pub(crate) async fn settle(
+        self: &Arc<Self>,
+        stores: &Arc<Stores>,
+        config: &ServerConfig,
+    ) -> Result<Progress, PassError> {
+        self.settle_pass(stores, config, false).await
+    }
+
+    /// Links due entries still queued and of no session a replay is rewriting, live ones
     /// first and at most `backfill_limit` backfill ones; the consumers that store sessions' rows
     /// settle at most [`SESSIONS_PER_PASS`] entries ([`Self::settle_sessions`]). A failed or
     /// panicked entry stays queued for the next pass and fails this pass once the rest are
@@ -828,12 +866,13 @@ impl LinkConsumer {
     /// thresholds store their due days instead ([`Self::settle_days`]). A linker's pass is idle
     /// afterwards, so its backfill drains at its cap per poll; one that stored as many sessions
     /// or days as it may is behind, and the next follows after a quarter of `session_poll`.
-    pub(crate) async fn settle(
+    pub(crate) async fn settle_pass(
         self: &Arc<Self>,
         stores: &Arc<Stores>,
         config: &ServerConfig,
+        is_watched: bool,
     ) -> Result<Progress, PassError> {
-        let (rule, limit) = self.settle_rule(config);
+        let (rule, limit) = self.settle_rule(config, is_watched);
         let progress_after = |settled_count: usize| {
             if settled_count >= limit.min(config.backfill_limit.get()) {
                 Progress::Behind(config.session_poll / 4)
@@ -1634,6 +1673,7 @@ impl LinkConsumer {
         };
         rows.iter()
             .filter(|row| owner.is_none_or(|owner| owner.writes(&row.header().stream)))
+            .filter(|row| !matches!(self, Self::CallLines(_)) || !is_read_by_no_call_line(row))
             .filter_map(|row| {
                 Some(Enqueue {
                     tenant_id: row.header().tenant_id,
@@ -1694,9 +1734,9 @@ impl LinkConsumer {
 
     /// The units related to `rows` that this consumer queues besides their own: the sessions
     /// below a late ancestor for a linker that reads them, the sessions whose call lines a quota
-    /// sample, a call's other half or the turn their calls name changes, the sessions whose
-    /// last activity or steps a call's other half changes, or the sessions below one whose tool
-    /// call started a Claude Code Workflow run, whose agents' facts name that call.
+    /// sample, a call's other half, the turn their calls name or a subagent's call changes, the
+    /// sessions whose last activity or steps a call's other half changes, or the sessions below one
+    /// whose tool call started a Claude Code Workflow run, whose agents' facts name that call.
     async fn read_related(
         &self,
         clickhouse: &ClickHouse,
@@ -1728,6 +1768,16 @@ impl LinkConsumer {
                 let mut related = Self::read_sample_sessions(clickhouse, rows, seen_at).await?;
                 related.extend(Self::read_call_sessions(clickhouse, rows, seen_at).await?);
                 related.extend(Self::read_sessions_naming_turns(clickhouse, rows, seen_at).await?);
+                related.extend(totalling_sessions(rows, seen_at));
+                // A stop line, iteration or refusal can arrive in a different batch from the
+                // call itself. Those rows carry the subagent's session but lack its root.
+                for (tenant_id, sessions) in possible_subagents(rows) {
+                    let roots = clickhouse
+                        .read_subagent_roots(tenant_id, &sessions)
+                        .await
+                        .map_err(|source| PassError::ReadCallSessions { tenant_id, source })?;
+                    related.extend(related_sessions(tenant_id, roots, seen_at));
+                }
                 Ok(related)
             }
             Self::SessionFacts(_) => {
@@ -1965,6 +2015,71 @@ fn related_sessions(
         seen_at,
         ended: false,
     })
+}
+
+/// The root sessions of the Claude Code calls in `rows` that a subagent made: what the root's running
+/// total holds past its tree's listed calls is a line of its own, which each of them changes.
+fn totalling_sessions(
+    rows: &[CoreRow],
+    seen_at: DateTime<Utc>,
+) -> impl Iterator<Item = Enqueue> + '_ {
+    let claude_code = ExtId::from(&HarnessKind::ClaudeCode);
+    let roots: BTreeSet<(TenantId, SessionId)> = rows
+        .iter()
+        .filter_map(|row| match row {
+            CoreRow::LlmCall(call) if claude_code.writes(&call.header.stream) => {
+                Some((call.header.tenant_id, call.step.root_session_id?))
+            }
+            // A session can arrive after its calls. Only now does the tree include them.
+            CoreRow::Session(session)
+                if session.relation == Some(scry_schema::Relation::Subagent)
+                    && claude_code.writes(&session.header.stream) =>
+            {
+                Some((session.header.tenant_id, session.root_session_id?))
+            }
+            _ => None,
+        })
+        .collect();
+    roots
+        .into_iter()
+        .flat_map(move |(tenant_id, root)| related_sessions(tenant_id, [root], seen_at))
+}
+
+/// Sessions whose rows can change a root's remainder without naming the root.
+fn possible_subagents(rows: &[CoreRow]) -> BTreeMap<TenantId, BTreeSet<SessionId>> {
+    let claude = ExtId::from(&HarnessKind::ClaudeCode);
+    let mut sessions = BTreeMap::<_, BTreeSet<_>>::new();
+    for row in rows {
+        if matches!(
+            row,
+            CoreRow::ClaudeCodeLlmCallEnd(_)
+                | CoreRow::ClaudeCodeLlmCallIteration(_)
+                | CoreRow::ToolCallEnd(_)
+                | CoreRow::UncountedRecord(_)
+                | CoreRow::LlmCallOtel(_)
+        ) && claude.writes(&row.header().stream)
+            && !is_read_by_no_call_line(row)
+            && let Some(session) = row.session_id()
+        {
+            sessions
+                .entry(row.header().tenant_id)
+                .or_default()
+                .insert(session);
+        }
+    }
+    sessions
+}
+
+/// Whether no call line reads `row`, though lines read others of its table: a point of a metric other
+/// than Claude Code's running total, such as the time a session was worked in, which arrives every
+/// minute, or a record that isn't a reply left out for its counts.
+fn is_read_by_no_call_line(row: &CoreRow) -> bool {
+    match row {
+        CoreRow::SessionMetric(point) => point.metric.as_str() != CLAUDE_CODE_SESSION_TOKENS_METRIC,
+        CoreRow::ToolCallEnd(end) => end.spawned_session_id.is_none(),
+        CoreRow::UncountedRecord(record) => record.reason != UncountedReason::ImplausibleTokens,
+        _ => false,
+    }
 }
 
 /// One tenant's due day `entries` in day order, cut into runs that each span under
@@ -2588,6 +2703,31 @@ fn newer_linkers(
         .collect()
 }
 
+/// Stores the call lines of `tenant`'s `session` from its rows as they are now, marked as kept, for
+/// a purge that leaves them. The caller keeps the session out of every settle pass.
+pub(crate) async fn store_kept_call_lines(
+    stores: &Stores,
+    tenant: TenantId,
+    session: SessionId,
+) -> Result<(), StoreCallLinesError> {
+    LinkConsumer::call_lines()
+        .store_bulk_statement(stores, &KEPT_CALL_LINES_STORAGE, tenant, &[session])
+        .await
+        .map_err(StoreCallLinesError::Queue)?
+        .map_err(StoreCallLinesError::Store)
+}
+
+/// Storing one session's call lines failed, at the step the variant names.
+#[derive(Debug, Error)]
+pub(crate) enum StoreCallLinesError {
+    /// Drawing the batch's generation or dequeuing the session's older entries failed.
+    #[error("cannot begin the session's batch of call lines")]
+    Queue(#[source] StoreBulkError),
+    /// The batch's statement failed.
+    #[error("cannot store the session's call lines")]
+    Store(#[source] StoreSessionsError),
+}
+
 /// The server's clock for link queue entries' `seen_at` and for settling; no row's content
 /// depends on it.
 #[expect(
@@ -2602,7 +2742,10 @@ pub(crate) fn now() -> DateTime<Utc> {
 mod tests {
     use scry_pipeline::RawRecord;
     use scry_pipeline::envelope::OFFSET;
-    use scry_schema::{EventId, SessionId, StepStatus, TenantId, TokenBuckets, TurnEndRow, TurnId};
+    use scry_schema::{
+        EventId, MetricPoint, PointValue, SessionId, SessionMetricRow, StepStatus, TenantId,
+        TokenBuckets, TurnEndRow, TurnId, UncountedRecordRow,
+    };
 
     use super::*;
     use crate::fixtures::{RowOrigin, SessionLinker, transcript_record};
@@ -2688,8 +2831,110 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_first_page_wakes_the_loop_and_the_last_restores_the_background_rule() {
+        use crate::repeat::{IdleWait, repeat};
+        use tokio::time::sleep;
+        use tokio_util::sync::CancellationToken;
+
+        let config = ServerConfig::default();
+        let consumer = LinkConsumer::call_lines();
+        let background = SettleRule::IdleCapped {
+            idle: Duration::from_mins(1),
+            wait_max: Duration::from_mins(4),
+        };
+        let watched = SettleRule::IdleCapped {
+            idle: Duration::from_secs(3),
+            wait_max: Duration::from_secs(6),
+        };
+        let cancel = CancellationToken::new();
+        let (pages, open_pages) = tokio::sync::watch::channel(0);
+        let count = pages.subscribe();
+        let (send, mut passes) = tokio::sync::mpsc::channel(1);
+        let looped = tokio::spawn(repeat(
+            cancel.clone(),
+            consumer.poll_interval(&config),
+            IdleWait::Settle {
+                open_pages,
+                after: None,
+            },
+            move || {
+                let (rule, _) = consumer.settle_rule(&config, *count.borrow() > 0);
+                send.try_send(rule).expect("one pass at a time");
+                async { Ok::<_, PassError>(Progress::Idle) }
+            },
+            |_| (),
+        ));
+        sleep(Duration::from_secs(59)).await;
+        assert_eq!(passes.try_recv(), Ok(background));
+        sleep(Duration::from_millis(1200)).await;
+        assert_eq!(passes.try_recv(), Ok(background));
+
+        pages.send_replace(1);
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(passes.try_recv(), Ok(watched), "interrupts even a new wait");
+        pages.send_replace(2);
+        sleep(Duration::from_secs(1)).await;
+        pages.send_replace(1);
+        sleep(Duration::from_secs(1)).await;
+        assert!(passes.is_empty());
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(passes.try_recv(), Ok(watched));
+
+        pages.send_replace(0);
+        sleep(Duration::from_secs(1)).await;
+        pages.send_replace(1);
+        sleep(Duration::from_secs(1)).await;
+        assert!(passes.is_empty(), "a reconnect doesn't buy an extra pass");
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(passes.try_recv(), Ok(watched));
+        pages.send_replace(0);
+        sleep(Duration::from_secs(59)).await;
+        assert!(passes.is_empty());
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(passes.try_recv(), Ok(background));
+        cancel.cancel();
+        looped.await.expect("stops");
+    }
+
     #[test]
-    fn only_a_linker_of_codex_span_traces_caps_its_wait() {
+    fn a_page_caps_linkers_and_session_batches_and_keeps_their_input_order() {
+        let config = ServerConfig::default();
+        let idle = Duration::from_secs(3);
+        let wait_max = Duration::from_secs(6);
+        let capped = (SettleRule::IdleCapped { idle, wait_max }, SESSIONS_PER_PASS);
+        assert_eq!(consumer().settle_rule(&config, true), capped);
+        assert_eq!(
+            LinkConsumer::call_lines().settle_rule(&config, true),
+            capped
+        );
+        for consumer in [LinkConsumer::session_facts(), LinkConsumer::session_steps()] {
+            assert_eq!(
+                consumer.settle_rule(&config, true),
+                (
+                    SettleRule::AfterInputs {
+                        idle,
+                        wait_max,
+                        inputs: SessionInputs {
+                            source: &CALL_LINES_ID,
+                            source_idle: idle,
+                            source_wait_max: wait_max,
+                            exempt: &CORE_CONSUMER_IDS,
+                        },
+                    },
+                    SESSIONS_PER_PASS
+                ),
+            );
+        }
+        let days = LinkConsumer::slow_thresholds();
+        assert_eq!(
+            days.settle_rule(&config, true),
+            days.settle_rule(&config, false)
+        );
+    }
+
+    #[test]
+    fn only_a_linker_of_codex_span_traces_caps_its_wait_in_the_background() {
         let config = ServerConfig::default();
         let idle = SettleRule::Idle(config.idle);
         let capped = SettleRule::IdleCapped {
@@ -2709,7 +2954,7 @@ mod tests {
                 owner: "synthetic".parse().expect("valid id"),
             };
             assert_eq!(
-                consumer.settle_rule(&config),
+                consumer.settle_rule(&config, false),
                 (rule, usize::MAX),
                 "{related:?}"
             );
@@ -2762,7 +3007,12 @@ mod tests {
                 (capped(7, 8), DAYS_PER_PASS),
             ),
         ] {
-            assert_eq!(consumer.settle_rule(&config), rule, "{}", consumer.id());
+            assert_eq!(
+                consumer.settle_rule(&config, false),
+                rule,
+                "{}",
+                consumer.id()
+            );
         }
         let exempt: Vec<&LinkerId> = CORE_CONSUMER_IDS.iter().collect();
         assert_eq!(
@@ -2806,6 +3056,97 @@ mod tests {
                 row.table()
             );
         }
+    }
+
+    #[test]
+    fn a_late_tool_result_can_identify_a_missing_subagent() {
+        assert!(
+            LinkConsumer::call_lines()
+                .reads()
+                .contains(&CoreTable::ToolCallEnd)
+        );
+    }
+
+    #[test]
+    fn a_late_subagent_session_changes_which_calls_the_root_subtracts() {
+        let mut row = origin("claude-code").session(session_id(3), Some(session_id(2)));
+        if let CoreRow::Session(session) = &mut row {
+            session.root_session_id = Some(session_id(2));
+            session.relation = Some(scry_schema::Relation::Subagent);
+        }
+        let roots: Vec<_> = totalling_sessions(&[row], DateTime::UNIX_EPOCH)
+            .map(|entry| entry.unit)
+            .collect();
+        assert_eq!(roots, [Unit::Session(session_id(2))]);
+    }
+
+    #[test]
+    fn a_claude_code_subagents_call_queues_the_root_whose_running_total_counts_it() {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        let call = |harness: &str, root: Option<u8>| {
+            let mut row = origin(harness).llm_call(
+                EventId::from_bytes([1; 16]),
+                session_id(1),
+                None,
+                TokenBuckets::default(),
+            );
+            if let CoreRow::LlmCall(call) = &mut row {
+                call.step.root_session_id = root.map(session_id);
+            }
+            row
+        };
+        let rows = [
+            call("claude-code", Some(2)),
+            call("claude-code", Some(2)),
+            call("claude-code", None),
+            call("codex", Some(3)),
+        ];
+        let roots: Vec<Unit> = totalling_sessions(&rows, at)
+            .map(|entry| entry.unit)
+            .collect();
+        assert_eq!(roots, [Unit::Session(session_id(2))]);
+    }
+
+    #[test]
+    fn a_running_totals_point_and_a_refused_reply_queue_their_sessions_call_lines() {
+        let claude_code = origin("claude-code");
+        let uncounted = |reason| {
+            CoreRow::UncountedRecord(Box::new(UncountedRecordRow {
+                header: claude_code.header(EventId::from_bytes([1; 16])),
+                session_id: Some(session_id(1)),
+                record_kind: None,
+                llm_call_id: None,
+                reason,
+                file: None,
+                line: None,
+                source_offset: None,
+            }))
+        };
+        let point = |metric: &str| {
+            CoreRow::SessionMetric(Box::new(SessionMetricRow {
+                header: claude_code.header(EventId::from_bytes([1; 16])),
+                session_id: session_id(1),
+                metric: metric.parse().expect("a valid name"),
+                point: MetricPoint::Gauge,
+                value: PointValue(1.0),
+                metric_attributes: BTreeMap::new(),
+            }))
+        };
+        let queued = |row: CoreRow| {
+            LinkConsumer::call_lines()
+                .enqueues(&[row], DateTime::UNIX_EPOCH)
+                .len()
+        };
+        assert_eq!(queued(point(CLAUDE_CODE_SESSION_TOKENS_METRIC)), 1);
+        assert_eq!(queued(point("claude_code.active_time.total")), 0);
+        assert_eq!(queued(uncounted(UncountedReason::ImplausibleTokens)), 1);
+        assert_eq!(queued(uncounted(UncountedReason::Damaged)), 0);
+        let children = possible_subagents(&[uncounted(UncountedReason::ImplausibleTokens)]);
+        assert_eq!(
+            children.values().flatten().copied().collect::<Vec<_>>(),
+            [session_id(1)]
+        );
+        assert!(possible_subagents(&[uncounted(UncountedReason::Damaged)]).is_empty());
     }
 
     #[test]

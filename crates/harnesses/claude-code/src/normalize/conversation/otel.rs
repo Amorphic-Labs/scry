@@ -17,11 +17,13 @@ use scry_pipeline::{
     MapOutcome, MappedRows, NativeIds, Normalizer, RawInput, RawLog, RawRecord, RawSignal,
     RowContext, RuleName, SkipRule, SkippedRecord, message_template,
 };
+use scry_query::call_tokens_max;
 use scry_schema::{
-    CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE, ClaudeCodeAttribution, CoreRow, CoreTable, ErrorRow,
-    EventId, FallibleRow, GIT_REPOSITORY_URL_EVENT_KIND, LlmCallOtelRow, LlmCallRow, ModelId,
-    NativeId, NormalizerId, OtelPrompt, PromptText, ReasoningEffort, SessionEventRow, SessionId,
-    Speed, StepHeader, StepStatus, TokenBuckets, TokenCheck, Withheld,
+    CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE, CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE,
+    ClaudeCodeAttribution, CoreRow, CoreTable, ErrorRow, EventId, FallibleRow,
+    GIT_REPOSITORY_URL_EVENT_KIND, LlmCallOtelRow, LlmCallRow, ModelId, NativeId, NormalizerId,
+    OtelPrompt, PromptText, ReasoningEffort, SessionEventRow, SessionId, Speed, StepHeader,
+    StepStatus, TokenBuckets, TokenCheck, UncountedReason, Withheld,
 };
 
 use super::{CacheWrites, KIND, call_id, ended_step, owner, session_id, turn_id};
@@ -72,7 +74,7 @@ impl Normalizer for OtelNormalizer {
     }
 
     fn version(&self) -> u32 {
-        16
+        17
     }
 
     fn inputs(&self) -> &[RawInput] {
@@ -114,11 +116,7 @@ impl Normalizer for OtelNormalizer {
         let (Some(place), Some(event)) = (Place::of(record.raw()), ApiRequest::parse(log)) else {
             return MapOutcome::Unmapped;
         };
-        let Some(CallKey {
-            event_id,
-            native_id,
-        }) = event.call_key(&place)
-        else {
+        let Some(key) = event.call_key(&place) else {
             return MapOutcome::Unmapped;
         };
         let session = place.session;
@@ -130,10 +128,16 @@ impl Normalizer for OtelNormalizer {
             cache_write_1h,
             output,
         } = event.tokens;
+        // pipeline.compactions_without_otel_call reads every Claude Code call from OTel as a
+        // compaction's, so a call row for another `query_source` changes that metric too.
+        let compaction = event
+            .is_compaction
+            .then(|| CoreRow::LlmCall(Box::new(event.compaction_call(record, log, &place, &key))));
+        let has_implausible_tokens = event.has_implausible_tokens;
         // A side request no transcript line records counts through its facet, so the facet keeps
         // what the request asked for and its tokens. No event counts reasoning apart.
         let mut rows = vec![CoreRow::LlmCallOtel(Box::new(LlmCallOtelRow {
-            header: record.header(event_id.into(), log.timestamp, event.facet_attributes()),
+            header: record.header(key.event_id.into(), log.timestamp, event.facet_attributes()),
             session_id: session,
             turn_id: turn,
             duration_ms: event.duration_ms,
@@ -159,31 +163,14 @@ impl Normalizer for OtelNormalizer {
                 output,
             },
         }))];
-        // pipeline.compactions_without_otel_call reads every Claude Code call from OTel as a
-        // compaction's, so a call row for another `query_source` changes that metric too.
-        if event.is_compaction {
-            rows.push(CoreRow::LlmCall(Box::new(LlmCallRow {
-                header: record.header(event_id.into(), log.timestamp, BTreeMap::new()),
-                step: StepHeader {
-                    root_session_id: place.root,
-                    status: event.status,
-                    ..ended_step(session, turn, log.timestamp, event.duration_ms)
-                },
-                request_id: native_id,
-                claude_code_api_request_id: None,
-                claude_code_agent_id: place.agent,
-                claude_code_agent_name: None,
-                source_offset: None,
-                requested_model: event.model,
-                served_model: None,
-                reasoning_effort: event.effort,
-                output_reasoning: None,
-                tokens: event.tokens,
-                service_tier: None,
-                claude_code_inference_geo: None,
-                speed: None,
-                requested_speed: event.requested_speed,
-            })));
+        rows.extend(compaction);
+        if has_implausible_tokens {
+            rows.push(record.uncounted(
+                Some(session),
+                ReadEvent::ApiRequest.as_str().parse().ok(),
+                Some(key.event_id),
+                UncountedReason::ImplausibleTokens,
+            ));
         }
         MapOutcome::Mapped(MappedRows::new(rows).expect("the facet row is always there"))
     }
@@ -420,7 +407,9 @@ struct ApiRequest {
     sequence: Option<NativeId>,
     model: Option<ModelId>,
     effort: Option<ReasoningEffort>,
+    /// None known when it names a count its model can't have, so that no total takes one.
     tokens: TokenBuckets,
+    has_implausible_tokens: bool,
     duration_ms: Option<u64>,
     ttft_ms: Option<u64>,
     cost_nano_usd: Option<u64>,
@@ -432,21 +421,32 @@ struct ApiRequest {
     user_id: Option<Box<str>>,
     attribution: ClaudeCodeAttribution,
     is_compaction: bool,
+    /// Whether a transcript line holds the reply too.
+    is_transcript_call: bool,
     status: StepStatus,
 }
 
 impl ApiRequest {
-    /// The facet's attributes: the status of a reply that ended early.
+    /// The facet's attributes: the status of a reply that ended early, and the mark of a reply whose
+    /// transcript line can't share the facet's key, since its response had no request id.
     fn facet_attributes(&self) -> BTreeMap<String, String> {
-        let key = CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE.to_owned();
-        (self.status != StepStatus::Ok)
-            .then(|| (key, self.status.as_str().to_owned()))
+        let status = (self.status != StepStatus::Ok).then(|| {
+            (
+                CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE,
+                self.status.as_str().to_owned(),
+            )
+        });
+        let is_unkeyed = self.request_id.is_none() && self.is_transcript_call;
+        let unkeyed = is_unkeyed.then(|| (CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE, "true".to_owned()));
+        status
             .into_iter()
+            .chain(unkeyed)
+            .map(|(key, value)| (key.to_owned(), value))
             .collect()
     }
 
-    /// The call's key; `None` when nothing keys it. A call the API gave no request id has no
-    /// transcript call either, so its event keys it.
+    /// The call's key; `None` when nothing keys it. Its event keys a call the API gave no request
+    /// id, whose transcript line is keyed on the message the event doesn't name.
     fn call_key(&self, place: &Place) -> Option<CallKey> {
         if let Some(request_id) = &self.request_id {
             return Some(CallKey {
@@ -461,16 +461,65 @@ impl ApiRequest {
         })
     }
 
+    /// The call row of a compaction's summary request, in `place` under `key`, which only the event
+    /// `log` records.
+    fn compaction_call(
+        &self,
+        record: RowContext<'_>,
+        log: &RawLog,
+        place: &Place,
+        key: &CallKey,
+    ) -> LlmCallRow {
+        let turn = self.prompt.as_ref().map(turn_id);
+        LlmCallRow {
+            header: record.header(key.event_id.into(), log.timestamp, BTreeMap::new()),
+            step: StepHeader {
+                root_session_id: place.root,
+                status: self.status,
+                ..ended_step(place.session, turn, log.timestamp, self.duration_ms)
+            },
+            request_id: key.native_id.clone(),
+            claude_code_api_request_id: None,
+            claude_code_agent_id: place.agent.clone(),
+            claude_code_agent_name: None,
+            source_offset: None,
+            requested_model: self.model.clone(),
+            served_model: None,
+            reasoning_effort: self.effort.clone(),
+            output_reasoning: None,
+            tokens: self.tokens,
+            service_tier: None,
+            claude_code_inference_geo: None,
+            speed: None,
+            requested_speed: self.requested_speed,
+        }
+    }
+
     /// The event, or `None` when a number doesn't parse.
     fn parse(log: &RawLog) -> Option<Self> {
         let text = |key: &str| log.attributes.get(key).map(String::as_str);
         let id = |key: &str| text(key)?.parse::<NativeId>().ok();
         let count = |key: &str| text(key).map(str::parse::<u64>).transpose();
-        let cache_writes = CacheWrites::split(
-            count("cache_creation_tokens").ok()?,
-            count("cache_creation_5m_tokens").ok()?,
-            count("cache_creation_1h_tokens").ok()?,
-        );
+        // Check the reported parts before splitting. An overflowing sum or a clamped part can
+        // hide an impossible count, leaving only the smaller numbers on the facet.
+        let tokens = |key: &str| {
+            let mut number = serde_json::Deserializer::from_str(text(key)?);
+            let tokens = scry_pipeline::token_count(&mut number).ok().flatten();
+            Some(tokens.filter(|_| number.end().is_ok()).unwrap_or(u64::MAX))
+        };
+        let counts = [
+            tokens("input_tokens"),
+            tokens("cache_read_tokens"),
+            tokens("cache_creation_tokens"),
+            tokens("cache_creation_5m_tokens"),
+            tokens("cache_creation_1h_tokens"),
+            tokens("output_tokens"),
+        ];
+        let tokens_max = call_tokens_max(text("model"));
+        let has_implausible_tokens = counts.into_iter().flatten().any(|count| count > tokens_max);
+        let [input_uncached, cache_read, total, five, one, output] =
+            counts.map(|count| count.filter(|_| !has_implausible_tokens));
+        let cache_writes = CacheWrites::split(total, five, one);
         Some(Self {
             prompt: id("prompt.id"),
             request_id: id("request_id"),
@@ -479,12 +528,13 @@ impl ApiRequest {
             model: text("model").and_then(|model| model.parse().ok()),
             effort: text("effort").and_then(|effort| effort.parse().ok()),
             tokens: TokenBuckets {
-                input_uncached: count("input_tokens").ok()?,
-                cache_read: count("cache_read_tokens").ok()?,
+                input_uncached,
+                cache_read,
                 cache_write_5m: cache_writes.five_minutes,
                 cache_write_1h: cache_writes.one_hour,
-                output: count("output_tokens").ok()?,
+                output,
             },
+            has_implausible_tokens,
             duration_ms: count("duration_ms").ok()?,
             ttft_ms: count("ttft_ms").ok()?,
             cost_nano_usd: match text("cost_usd") {
@@ -504,6 +554,7 @@ impl ApiRequest {
                 plugin: text("plugin.name").map(Box::from),
             },
             is_compaction: text("query_source") == Some(COMPACT),
+            is_transcript_call: text("query_source").is_some_and(is_transcript_query),
             status: step_status(text(REQUEST_STATUS).filter(|status| !status.is_empty())),
         })
     }

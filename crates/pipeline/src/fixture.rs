@@ -34,10 +34,16 @@ impl SessionFile<'_> {
         let mut context = FileContext::default();
         let mut offset = 0;
         let mut records = Vec::new();
-        for line in self.text.split_inclusive('\n') {
+        let mut lines = self.text.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
             let body = line.trim_end_matches('\n');
             if !body.trim().is_empty() {
                 harness.file_context(self.surface, body.as_bytes(), &mut context);
+                if let Some(finish) = harness.following_line(&context)
+                    && let Some(next) = lines.peek()
+                {
+                    finish(&mut context, next.as_bytes());
+                }
                 records.push(self.record(body, offset, &context));
             }
             offset += line.len();

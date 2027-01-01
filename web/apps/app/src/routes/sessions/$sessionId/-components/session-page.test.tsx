@@ -52,6 +52,7 @@ import {
   vi,
 } from "vite-plus/test";
 import { mountChart } from "#/components/charts/echarts-engine";
+import { holdAnswer } from "#/hold-answer";
 import { setAppearance } from "#/lib/appearance";
 import { BILLING_UNKNOWN_REASON } from "#/lib/billing";
 import { NO_VALUE } from "#/components/charts/format";
@@ -161,6 +162,7 @@ const READ_WINDOW_MS = 300;
 /** Waits until any read the page started would have arrived. */
 async function waitPastAnyRead() {
   await new Promise((resolve) => {
+    // test-wait: observe a quiet window for unexpected refetches.
     setTimeout(resolve, READ_WINDOW_MS);
   });
 }
@@ -2063,15 +2065,6 @@ test(
     ).toBeDefined();
   },
 );
-
-/** A pause a test ends with `release`, for holding a page's answer back. */
-function holdAnswer() {
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { held, release };
-}
 
 test(
   "the conversation draws its first page before the next answers, then appends each page in order",
@@ -4085,9 +4078,7 @@ test.each([
 
     refocus();
     // A refetch that wasn't due would have arrived by now.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 200);
-    });
+    await waitPastAnyRead();
     expect(timelineReads).toBe(1);
   },
 );
@@ -4192,19 +4183,17 @@ test(
         return messagePage([]);
       }),
     );
-    renderPage(`/sessions/${SESSION_ID}?tab=timeline`);
+    const router = renderPage(`/sessions/${SESSION_ID}?tab=timeline`);
     await screen.findByRole("tree", { name: "Steps" });
     await waitFor(() => {
       expect([timelineReads, messagesReads]).toEqual([1, 1]);
+      expect(router.options.context.queryClient.isFetching()).toBe(0);
     });
 
-    // A settle, in facts that answer after the steps and messages already have.
+    // Focus rereads only the facts. Their new settle triggers both list reads.
     let factsAnswered = false;
     server.use(
-      getGetSessionMockHandler(async () => {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 200);
-        });
+      getGetSessionMockHandler(() => {
         factsAnswered = true;
         return running(activeAtMs + 10_000);
       }),
@@ -4212,11 +4201,10 @@ test(
     refocus();
     await waitFor(() => {
       expect(factsAnswered).toBe(true);
+      expect([timelineReads, messagesReads]).toEqual([2, 2]);
     });
     // A second read the new facts started would have arrived by now.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 200);
-    });
+    await waitPastAnyRead();
     expect([timelineReads, messagesReads]).toEqual([2, 2]);
   },
 );
@@ -4262,8 +4250,8 @@ test(
     let factsAnswered = false;
     server.use(
       getGetSessionMockHandler(async () => {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 200);
+        await waitFor(() => {
+          expect([timelineReads, messagesReads]).toEqual([3, 3]);
         });
         factsAnswered = true;
         return finished("2026-11-01T01:29:00Z");
@@ -4280,9 +4268,7 @@ test(
         expect(factsAnswered).toBe(true);
       });
       // A second read the new facts started would have arrived by now.
-      await new Promise((resolve) => {
-        setTimeout(resolve, 200);
-      });
+      await waitPastAnyRead();
       expect([timelineReads, messagesReads]).toEqual([3, 3]);
     } finally {
       vi.useRealTimers();
@@ -6834,9 +6820,7 @@ function logReads() {
 /** Gives a read the last action started time to arrive, so a read it shouldn't cause shows. */
 async function settle() {
   await act(async () => {
-    await new Promise((resolve) => {
-      setTimeout(resolve, 300);
-    });
+    await waitPastAnyRead();
   });
 }
 

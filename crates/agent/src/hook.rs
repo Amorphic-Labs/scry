@@ -26,6 +26,7 @@ use rustc_hash::FxHashMap;
 use scry_pipeline::{Harness, SurfaceSpec};
 use scry_schema::{HarnessKind, HookId, StreamName};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
@@ -53,17 +54,28 @@ pub const HOOK_PAYLOAD_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) async fn serve(
     listener: TcpListener,
     streams: FxHashMap<HarnessKind, StreamName>,
+    harnesses: Arc<[Arc<dyn Harness>]>,
+    states: Arc<crate::SessionStates>,
     spool: Spool,
     cancel: CancellationToken,
 ) -> Result<(), AgentError> {
     let port = listener.local_addr().map_or(0, |address| address.port());
-    axum::serve(listener, router(Receiver::new(streams, spool)))
-        .with_graceful_shutdown(cancel.cancelled_owned())
-        .await
-        .map_err(|source| AgentError::Serve {
-            port,
-            source: source.into(),
-        })
+    axum::serve(
+        listener,
+        router(Receiver {
+            streams: Arc::new(streams),
+            harnesses,
+            states,
+            capacity: Arc::new(Semaphore::new(32)),
+            spool,
+        }),
+    )
+    .with_graceful_shutdown(cancel.cancelled_owned())
+    .await
+    .map_err(|source| AgentError::Serve {
+        port,
+        source: source.into(),
+    })
 }
 
 /// Each harness kind's declared hook stream (its [`SurfaceSpec::Hook`]).
@@ -91,12 +103,19 @@ struct Receiver {
     /// Each harness kind's declared hook stream.
     streams: Arc<FxHashMap<HarnessKind, StreamName>>,
     spool: Spool,
+    harnesses: Arc<[Arc<dyn Harness>]>,
+    states: Arc<crate::SessionStates>,
+    capacity: Arc<Semaphore>,
 }
 
+#[cfg(test)]
 impl Receiver {
     fn new(streams: FxHashMap<HarnessKind, StreamName>, spool: Spool) -> Self {
         Self {
             streams: Arc::new(streams),
+            harnesses: Arc::default(),
+            states: Arc::default(),
+            capacity: Arc::new(Semaphore::new(32)),
             spool,
         }
     }
@@ -148,10 +167,40 @@ async fn receive(
             return status;
         }
     };
+    // A harness may create its file only after the response. Start the relist
+    // delay after the disk sync, which can itself outlast that delay.
     let written = receiver
         .spool
-        .write_hook(kind.clone(), hook_id, received_unix_nanos, body)
+        .write_hook(
+            kind.clone(),
+            hook_id.clone(),
+            received_unix_nanos,
+            body.clone(),
+        )
         .await;
+    if let Some(harness) = receiver.harnesses.iter().find(|h| h.def().kind == kind)
+        && let Ok(nanos) = i64::try_from(received_unix_nanos)
+    {
+        // Charge one slot per MiB (at least one). Live evidence is best effort:
+        // parsing it must never hold up spooling or the harness's response.
+        let slots = u32::try_from(body.len().div_ceil(1024 * 1024).max(1))
+            .expect("the hook body limit fits in u32");
+        if let Ok(permit) = Arc::clone(&receiver.capacity).try_acquire_many_owned(slots) {
+            let states = Arc::clone(&receiver.states);
+            let harness = Arc::clone(harness);
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                states.hook(
+                    harness.as_ref(),
+                    &body,
+                    &hook_id,
+                    chrono::DateTime::from_timestamp_nanos(nanos),
+                );
+            });
+        } else {
+            tracing::warn!(%kind, "live hook capacity exhausted, skipping state update");
+        }
+    }
     match written {
         Ok(()) => StatusCode::ACCEPTED,
         Err(reason) => {
@@ -220,7 +269,14 @@ pub(crate) mod tests {
         let (sink, queue) = mpsc::channel(4);
         let reader = spool.reader_without_resend(streams(), sink);
         tokio::spawn(reader.run(cancel.clone()));
-        tokio::spawn(serve(listener, streams(), spool, cancel.clone()));
+        tokio::spawn(serve(
+            listener,
+            streams(),
+            Arc::default(),
+            Arc::default(),
+            spool,
+            cancel.clone(),
+        ));
         (address, queue, cancel)
     }
 
@@ -291,6 +347,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn exhausted_state_capacity_still_spools_and_answers() {
+        let spool = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        let (mut receiver, mut queue) = receiver(spool.path(), streams(), &cancel);
+        receiver.harnesses = Arc::new([
+            Arc::new(scry_harness_claude_code::ClaudeCode::default()) as Arc<dyn Harness>
+        ]);
+        receiver.capacity = Arc::new(Semaphore::new(0));
+        let wake = receiver.states.relist.subscribe();
+        let payload = r#"{"hook_event_name":"Stop","session_id":"one"}"#;
+        let request = Request::post("/v1/hooks/claude-code")
+            .header(HOOK_ID_HEADER, "h-1")
+            .header(RECEIVED_AT_HEADER, "7")
+            .body(Body::from(payload))
+            .unwrap();
+        let response = router(receiver.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            &*read_spooled(&mut queue).await.record.body,
+            payload.as_bytes()
+        );
+        assert!(!wake.has_changed().unwrap());
+        cancel.cancel();
+    }
+
+    #[tokio::test]
     async fn a_web_pages_payload_is_refused_and_not_spooled() {
         let spool = tempfile::tempdir().expect("tempdir");
         let (address, _queue, cancel) = start(spool.path()).await;
@@ -323,12 +405,18 @@ pub(crate) mod tests {
             .body(Body::from("{}"))
             .expect("a request");
 
-        #[expect(clippy::disallowed_methods, reason = "times the answer")]
+        // One poll rules out an async wait. Time just that poll to catch blocking I/O too.
+        let mut answer = std::pin::pin!(router(receiver).oneshot(request));
+        #[expect(clippy::disallowed_methods, reason = "times the synchronous refusal")]
         let started = std::time::Instant::now();
-        let answer = router(receiver).oneshot(request).await.expect("an answer");
-
-        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let std::task::Poll::Ready(Ok(answer)) = answer
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        else {
+            panic!("the low disk must refuse synchronously");
+        };
         assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(file_count(spool.path()), 0);
         assert_eq!(
             counts.dropped(),

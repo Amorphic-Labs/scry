@@ -4,10 +4,10 @@
 use std::fmt;
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use scry_server::{HarnessInstall, HarnessList, HarnessStatus, SettingsEdit, SignInKey};
 
-use crate::loopback::{exchange, get, parse_response, refusal, unreachable};
+use crate::loopback::fetch;
 use crate::print;
 use crate::terminal::PrintableJson;
 
@@ -15,7 +15,7 @@ use crate::terminal::PrintableJson;
 /// 5 s each.
 const DETECTION_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How `scry harnesses` prints the server's answer.
+/// How a command prints the server's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
     /// For a person to read.
@@ -24,30 +24,29 @@ pub(crate) enum Format {
     Json,
 }
 
+impl Format {
+    /// The format a command prints in with or without `--json`.
+    pub(crate) const fn of(json: bool) -> Self {
+        if json { Self::Json } else { Self::Text }
+    }
+}
+
 /// Prints what the server on `port` found of each harness, and the text to add to its settings.
 /// Fails when the server doesn't answer, naming how to start it.
 pub(crate) async fn harnesses(port: u16, key: &SignInKey, format: Format) -> anyhow::Result<()> {
-    let request = get("/api/v0/harnesses", Some(key));
-    let response = tokio::time::timeout(DETECTION_TIMEOUT, exchange(port, request.as_bytes()))
-        .await
-        .with_context(|| {
-            format!(
-                "the server didn't answer within {} s",
-                DETECTION_TIMEOUT.as_secs()
-            )
-        })?
-        .with_context(|| unreachable(port))?;
-    let Some((status, body)) = parse_response(&response) else {
-        bail!("the server's answer isn't an HTTP response");
-    };
-    if status != 200 {
-        let next = "`scry harnesses --help` shows how to run it";
-        return Err(refusal("harness check", status, body, next));
-    }
+    let body = fetch(
+        port,
+        "/api/v0/harnesses",
+        key,
+        DETECTION_TIMEOUT,
+        "harness check",
+        "`scry harnesses --help` shows how to run it",
+    )
+    .await?;
     match format {
-        Format::Json => print(format_args!("{}\n", PrintableJson(body))),
+        Format::Json => print(format_args!("{}\n", PrintableJson(&body))),
         Format::Text => {
-            let list = serde_json::from_str(body).context("the server's harnesses don't parse")?;
+            let list = serde_json::from_str(&body).context("the server's harnesses don't parse")?;
             print(listing(&list))
         }
     }

@@ -1,4 +1,4 @@
-//! Tagging secrets before a record leaves the host. The local profile adds one `scry.secret.*`
+//! Leaving out deleted sessions' records and tagging secrets before a record leaves the host. The local profile adds one `scry.secret.*`
 //! attribute per match, beside the attributes it names, and never alters what is stored of the
 //! record. A sanitized request carries the values it tagged and those it left untagged because
 //! config ignores them, which the agent counts once the collector takes the request.
@@ -20,12 +20,14 @@ use tracing::instrument;
 use crate::envelope::string_attribute;
 use crate::report::{Counts, UncountedValues};
 use crate::stored_text::stored_text;
+use crate::withheld::Withheld;
 
 /// The sanitize policy and the thread that scans with it, which the receivers and the delivery
 /// share.
 #[derive(Clone, Debug)]
 pub(crate) struct Sanitizer {
     policy: Arc<Policy>,
+    withheld: Withheld,
     /// One thread runs every scan, in turn, for as long as the sanitizer lasts. For each thread
     /// that ever scans, the rules' regexes keep about 10 MiB of matching state, and the blocking
     /// pool, whose threads come and go, made them keep up to nine copies. One thread reads about
@@ -68,18 +70,28 @@ impl Sanitizer {
                 let _ = catch_unwind(AssertUnwindSafe(scan));
             }
         });
-        Self { policy, scans }
+        Self {
+            policy,
+            withheld: Withheld::default(),
+            scans,
+        }
     }
 
-    /// Tags the secrets in every resource's attributes and every log's body and attributes, off
-    /// the async runtime.
+    /// The sanitizer, leaving out of every request what belongs to a session `withheld` lists.
+    pub(crate) fn withholding(self, withheld: Withheld) -> Self {
+        Self { withheld, ..self }
+    }
+
+    /// Leaves out deleted sessions' logs and tags the secrets in every resource's attributes and
+    /// every other log's body and attributes, off the async runtime.
     #[instrument(name = "sanitize", skip_all, fields(signal = "logs"))]
     pub(crate) async fn logs(
         &self,
         mut request: ExportLogsServiceRequest,
     ) -> Sanitized<ExportLogsServiceRequest> {
-        let policy = Arc::clone(&self.policy);
+        let (policy, withheld) = (Arc::clone(&self.policy), self.withheld.clone());
         self.scan(move || {
+            withheld.leave_out_logs(&mut request);
             let mut values = UncountedValues::default();
             for resource_logs in &mut request.resource_logs {
                 tag_resource(&policy, resource_logs.resource.as_mut(), &mut values);
@@ -99,15 +111,16 @@ impl Sanitizer {
         .await
     }
 
-    /// Tags the secrets in the attributes of every resource, span and span event, off the async
-    /// runtime.
+    /// Leaves out deleted sessions' spans and tags the secrets in the attributes of every resource,
+    /// other span and span event, off the async runtime.
     #[instrument(name = "sanitize", skip_all, fields(signal = "traces"))]
     pub(crate) async fn traces(
         &self,
         mut request: ExportTraceServiceRequest,
     ) -> Sanitized<ExportTraceServiceRequest> {
-        let policy = Arc::clone(&self.policy);
+        let (policy, withheld) = (Arc::clone(&self.policy), self.withheld.clone());
         self.scan(move || {
+            withheld.leave_out_spans(&mut request);
             let mut values = UncountedValues::default();
             for resource_spans in &mut request.resource_spans {
                 tag_resource(&policy, resource_spans.resource.as_mut(), &mut values);
@@ -127,15 +140,16 @@ impl Sanitizer {
         .await
     }
 
-    /// Tags the secrets in every resource's attributes, off the async runtime, and none in a data
-    /// point: a new attribute would change the point's series.
+    /// Leaves out deleted sessions' points and tags the secrets in every resource's attributes, off
+    /// the async runtime, and none in a data point: a new attribute would change the point's series.
     #[instrument(name = "sanitize", skip_all, fields(signal = "metrics"))]
     pub(crate) async fn metrics(
         &self,
         mut request: ExportMetricsServiceRequest,
     ) -> Sanitized<ExportMetricsServiceRequest> {
-        let policy = Arc::clone(&self.policy);
+        let (policy, withheld) = (Arc::clone(&self.policy), self.withheld.clone());
         self.scan(move || {
+            withheld.leave_out_points(&mut request);
             let mut values = UncountedValues::default();
             for resource_metrics in &mut request.resource_metrics {
                 tag_resource(&policy, resource_metrics.resource.as_mut(), &mut values);

@@ -1682,7 +1682,7 @@ fn refused_page_token() -> Problem {
 }
 
 /// The cursor a page token names; refused when this API didn't write it.
-fn parse_page_token(token: &str) -> Result<Cursor, Problem> {
+pub(super) fn parse_page_token(token: &str) -> Result<Cursor, Problem> {
     let (ns, id) = token.split_once('.').ok_or_else(refused_page_token)?;
     Ok(Cursor {
         at: DateTime::from_timestamp_nanos(ns.parse().map_err(|_| refused_page_token())?),
@@ -4136,7 +4136,13 @@ pub(crate) mod tests {
                     })
                 })
                 .collect();
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !app.stores.clickhouse.shared_readers_full() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("four shared reads started");
             for read in ["?include_tree=true", "/timeline", "/messages"] {
                 let (status, body) =
                     get(&app, &format!("/api/v0/sessions/{}{read}", fixture.child)).await;

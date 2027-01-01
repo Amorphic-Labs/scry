@@ -10,15 +10,20 @@ import {
 } from '@faker-js/faker';
 
 import {
-  StreamRole
+  StreamRole,
+  UncountedReason,
+  UnreadPathReason
 } from '../../model';
 import type {
   HarnessList,
-  InstalledVersion
+  InstalledVersion,
+  UncountedList
 } from '../../model';
 
 
 export const getHarnessesResponseInstalledVersionMock = (overrideResponse: Partial<InstalledVersion> = {}): InstalledVersion => ({...{is_untested: faker.datatype.boolean(), text: faker.string.alpha({length: {min: 10, max: 20}})}, ...overrideResponse});
 
 export const getHarnessesResponseMock = (overrideResponse: Partial<Extract<HarnessList, object>> = {}): HarnessList => ({harnesses: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({harness: faker.string.alpha({length: {min: 10, max: 20}}), install: faker.helpers.arrayElement([{kind: faker.helpers.arrayElement(['absent'] as const)},{binary: faker.string.alpha({length: {min: 10, max: 20}}), kind: faker.helpers.arrayElement(['found'] as const), version: faker.helpers.arrayElement([{...getHarnessesResponseInstalledVersionMock()},null,])},]), plan: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({file: faker.string.alpha({length: {min: 10, max: 20}}), text: faker.string.alpha({length: {min: 10, max: 20}})})), settings: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({is_on: faker.datatype.boolean(), key: faker.string.alpha({length: {min: 10, max: 20}})})), streams: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({role: faker.helpers.arrayElement(Object.values(StreamRole)), stream: faker.string.alpha({length: {min: 10, max: 20}})}))})), ...overrideResponse})
+
+export const getUncountedResponseMock = (overrideResponse: Partial<Extract<UncountedList, object>> = {}): UncountedList => ({next_page_token: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), own_reply_count: faker.number.int({min: 0}), paths: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({harness: faker.string.alpha({length: {min: 10, max: 20}}), path: faker.string.alpha({length: {min: 10, max: 20}}), reason: faker.helpers.arrayElement(Object.values(UnreadPathReason))})), record_count: faker.number.int({min: 0}), records: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({at: faker.date.past().toISOString().slice(0, 19) + 'Z', file: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), harness: faker.string.alpha({length: {min: 10, max: 20}}), id: faker.string.alpha({length: {min: 10, max: 20}}), line: faker.helpers.arrayElement([faker.number.int({min: 0}), null]), may_be_reply: faker.datatype.boolean(), offset: faker.helpers.arrayElement([faker.number.int({min: 0}), null]), reason: faker.helpers.arrayElement(Object.values(UncountedReason)), record_kind: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), session_id: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null])})), reply_count: faker.number.int({min: 0}), ...overrideResponse})
 

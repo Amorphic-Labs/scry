@@ -1,6 +1,11 @@
 //! Tailing JSONL surfaces by polling: list the files under a root every few seconds, check the
 //! open ones more often, and read each from its offset to its last complete line. No inotify,
-//! whose per-user limits scry must not change.
+//! whose per-user limits scry must not change. A last line that lacks its newline is complete once it
+//! is a whole JSON object, which nothing written after it can change: a harness that was killed
+//! leaves one.
+//!
+//! A link is followed while it stays inside the root, as when a folder of transcripts was moved
+//! within it. Its target may be listed under its own name too, which the file is then read under.
 //!
 //! Files are tracked by device, inode and birth time, so a file renamed to another matching
 //! name keeps its offset, across a restart too where the file system keeps birth times, and a
@@ -22,6 +27,8 @@
 //! replaces a plain file is another file, read from 0: its lines repeat the plain file's, and
 //! their rows collapse onto the ones already written.
 
+mod live;
+
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::io::{self, SeekFrom};
@@ -35,9 +42,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use rustix::fs::{AtFlags, CWD, StatxFlags, makedev, statx};
 use scry_pipeline::{
     FileContext, FileCursor, FileFingerprint, Harness, JsonlTail, Roots, SessionExpiry,
-    SinkClosedError, SurfaceSpec, is_compressed,
+    SinkClosedError, SurfaceSpec, UnreadPath, UnreadPathReason, UnreadPaths, is_compressed,
+    repaired_line,
 };
 use scry_schema::{ExtId, StreamName};
+use serde::de::IgnoredAny;
 use thiserror::Error;
 use tokio::fs::File;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
@@ -46,9 +55,9 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tracing::{Span, debug, instrument};
 
-use crate::AgentError;
 use crate::deliver::Held;
 use crate::state::SavedCursors;
+use crate::{AgentError, SessionStates};
 
 /// How often each root is listed and every file checked for growth. A listing reads the metadata
 /// of every transcript ever kept, so its cost grows with history, not with activity.
@@ -56,10 +65,10 @@ pub(crate) const POLL: Duration = Duration::from_secs(5);
 
 /// Between listings, how often every open file is checked for new lines, so a session that pauses
 /// between prompts doesn't wait for the next listing.
-const OPEN_POLL: Duration = Duration::from_secs(1);
+const OPEN_POLL: Duration = Duration::from_millis(500);
 
 /// Between listings, how often an open file written in the last minute is checked for new lines.
-const ACTIVE_POLL: Duration = Duration::from_millis(100);
+const ACTIVE_POLL: Duration = Duration::from_millis(50);
 const ACTIVE_FOR: Duration = Duration::from_mins(1);
 
 /// The most handles all tailers keep open between polls.
@@ -116,9 +125,12 @@ pub(crate) struct Line {
     pub(crate) stream: StreamName,
     pub(crate) path: PathBuf,
     pub(crate) fingerprint: FileFingerprint,
+    /// Its number in the file, from 1, blank lines counted.
+    pub(crate) number: u64,
     /// The line's first byte.
     pub(crate) start: u64,
-    /// The byte after its newline, where the next read resumes.
+    /// The byte after its newline, or after the line when it has none yet, where the next read
+    /// resumes.
     pub(crate) end: u64,
     /// The line without its newline.
     pub(crate) body: Vec<u8>,
@@ -140,8 +152,16 @@ impl Line {
     }
 }
 
+pub(crate) struct Options {
+    pub(crate) open_files: usize,
+    pub(crate) expiry: Option<SessionExpiry>,
+    pub(crate) states: Arc<SessionStates>,
+}
+
 /// The tailer of one JSONL surface.
 pub(crate) struct Tailer {
+    initial: Option<tokio_util::task::task_tracker::TaskTrackerToken>,
+    states: Arc<SessionStates>,
     harness: Arc<dyn Harness>,
     surface: JsonlTail,
     root: PathBuf,
@@ -156,12 +176,19 @@ pub(crate) struct Tailer {
     held: watch::Receiver<Held>,
     /// When sessions expire; `None` reads files of any age.
     expiry: Option<SessionExpiry>,
+    /// Where each listing puts the paths it couldn't read.
+    unread: UnreadPaths,
 }
 
 /// A file being read: its current name and how far it has been read.
 struct Tracked {
+    // History outside the live window needs only the delivery cursor.
+    session: Option<watch::Sender<live::Write>>,
     path: PathBuf,
     offset: u64,
+    /// The newlines before `offset`; `None` until the first read from a cursor, which holds none,
+    /// counts them.
+    newlines: Option<u64>,
     /// End of any unfinished line seen at EOF. Only checks between listings use it.
     partial_end: u64,
     context: FileContext,
@@ -171,12 +198,15 @@ struct Tracked {
     file: Option<File>,
     /// A compressed file read to its end, or one whose data doesn't decode, which never changes.
     is_finished: bool,
+    /// The last attempt to open or read this file failed, even if its metadata was readable.
+    read_failed: bool,
 }
 
 impl Tracked {
     /// Starts the file over from its first line, with none of its lines' context.
     fn rewind(&mut self) {
         self.offset = 0;
+        self.newlines = Some(0);
         self.partial_end = 0;
         self.context = FileContext::default();
     }
@@ -209,8 +239,7 @@ impl Tailer {
         cursors: &watch::Receiver<SavedCursors>,
         sink: &mpsc::Sender<Line>,
         held: &watch::Receiver<Held>,
-        open_files: usize,
-        expiry: Option<SessionExpiry>,
+        options: &Options,
     ) -> Vec<Self> {
         let surfaces: Vec<(&Arc<dyn Harness>, &JsonlTail, PathBuf)> = harnesses
             .iter()
@@ -229,10 +258,17 @@ impl Tailer {
                     })
             })
             .collect();
-        let share = (open_files / surfaces.len().max(1)).max(1);
+        #[cfg(test)]
+        options.states.listings.send_modify(|counts| {
+            for (_, _, root) in &surfaces {
+                counts.insert(root.clone(), 0);
+            }
+        });
+        let share = (options.open_files / surfaces.len().max(1)).max(1);
         surfaces
             .iter()
             .map(|(harness, surface, root)| Self {
+                initial: Some(options.states.restoring.token()),
                 harness: Arc::clone(harness),
                 surface: (*surface).clone(),
                 root: root.clone(),
@@ -241,19 +277,41 @@ impl Tailer {
                 open_cap: share,
                 sink: sink.clone(),
                 held: held.clone(),
-                expiry,
+                expiry: options.expiry,
+                states: Arc::clone(&options.states),
+                unread: UnreadPaths::default(),
             })
             .collect()
     }
 
+    /// The tailer, telling `unread` what each of its listings can't read.
+    pub(crate) fn reporting_to(self, unread: UnreadPaths) -> Self {
+        Self { unread, ..self }
+    }
+
     /// Polls until cancelled or until the delivery stops taking lines.
     pub(crate) async fn run(mut self, cancel: CancellationToken) -> Result<(), AgentError> {
+        let mut relist = self.states.relist.subscribe();
+        let mut listing = tokio::time::interval(Duration::from_secs(1));
+        listing.set_missed_tick_behavior(MissedTickBehavior::Delay);
         while !cancel.is_cancelled() {
             if self.poll().await.is_err() {
                 return Ok(());
             }
+            #[cfg(test)]
+            self.states.listings.send_modify(|counts| {
+                *counts.entry(self.root.clone()).or_default() += 1;
+            });
+            self.initial = None;
             let mut files = std::mem::take(&mut self.files);
-            if self.follow_open(&mut files, &cancel).await.is_err() {
+            let wake = async {
+                let _ = relist.changed().await;
+                // A hook can precede the creation of the file by a few milliseconds.
+                tokio::time::sleep(ACTIVE_POLL).await;
+                listing.tick().await;
+                listing.reset();
+            };
+            if self.follow_open(&mut files, &cancel, wake).await.is_err() {
                 return Ok(());
             }
             self.files = files;
@@ -268,7 +326,9 @@ impl Tailer {
         &self,
         files: &mut FxHashMap<FileFingerprint, Tracked>,
         cancel: &CancellationToken,
+        wake: impl Future<Output = ()>,
     ) -> Result<(), SinkClosedError> {
+        tokio::pin!(wake);
         let next = tokio::time::sleep(POLL);
         tokio::pin!(next);
         let mut open: Vec<_> = files
@@ -290,6 +350,7 @@ impl Tailer {
                 biased;
                 () = cancel.cancelled() => return Ok(()),
                 () = &mut next => return Ok(()),
+                () = &mut wake => return Ok(()),
                 _ = open_poll.tick() => true,
                 () = tokio::time::sleep(ACTIVE_POLL), if has_active => false,
             };
@@ -307,6 +368,11 @@ impl Tailer {
                 // A rotated file drains under its new name at the next listing.
                 if metadata.fingerprint != **fingerprint {
                     continue;
+                }
+                let truncated = metadata.len < tracked.offset;
+                if truncated || tracked.modified != metadata.modified {
+                    tracked.modified = metadata.modified;
+                    self.observe(**fingerprint, tracked, metadata.len);
                 }
                 if self.is_held(**fingerprint) {
                     tracked.partial_end = 0;
@@ -337,24 +403,22 @@ impl Tailer {
     /// either. Fails only when the delivery stopped taking lines.
     #[instrument(name = "capture", skip_all, fields(stream = %self.surface.stream))]
     async fn poll(&mut self) -> Result<(), SinkClosedError> {
-        let Listing {
+        let Some(Listing {
             mut listed,
             present,
             unreadable,
-        } = match self.listing().await {
-            Ok(listing) => listing,
-            Err(error) => {
-                debug!(root = %self.root.display(), %error, "tailed files not listed this poll");
-                return Ok(());
-            }
+            unread,
+        }) = self.listing().await
+        else {
+            return Ok(());
         };
 
         // A file renamed to another listed name keeps its offset under the new name.
         let mut files = std::mem::take(&mut self.files);
-        for listed in &listed {
-            if let Some(tracked) = files.get_mut(&listed.fingerprint) {
-                tracked.modified = listed.modified;
-                tracked.path.clone_from(&listed.path);
+        for entry in &listed {
+            if let Some(tracked) = files.get_mut(&entry.fingerprint) {
+                tracked.modified = entry.modified;
+                tracked.path.clone_from(&entry.path);
             }
         }
 
@@ -403,13 +467,16 @@ impl Tailer {
                 Entry::Vacant(entry) => {
                     let (offset, context) = self.start_of(&listed.path, fingerprint, listed.len);
                     entry.insert(Tracked {
+                        session: None,
                         path: listed.path,
                         offset,
+                        newlines: (offset == 0).then_some(0),
                         partial_end: 0,
                         context,
                         modified: listed.modified,
                         file: None,
                         is_finished: false,
+                        read_failed: false,
                     })
                 }
             };
@@ -418,10 +485,12 @@ impl Tailer {
             }
             // A compressed file's offset counts decompressed bytes, so only its read finds its end.
             let idle = !is_compressed(&tracked.path) && listed.len == tracked.offset;
+            self.observe(fingerprint, tracked, listed.len);
             if (idle || held) && !can_take_slot {
                 continue;
             }
             let Some(mut file) = open_as(&tracked.path, fingerprint).await else {
+                tracked.read_failed = true;
                 continue;
             };
             let stop = if held {
@@ -446,7 +515,27 @@ impl Tailer {
             }
         }
         self.files = files;
+        self.report_unread(unread);
         Ok(())
+    }
+
+    /// Name failures from the directory walk and from opening or reading individual files.
+    fn report_unread(&self, mut unread: Vec<(PathBuf, UnreadPathReason)>) {
+        for tracked in self.files.values().filter(|file| file.read_failed) {
+            unread.push((tracked.path.clone(), UnreadPathReason::Unreadable));
+        }
+        let paths = unread
+            .into_iter()
+            .map(|(path, reason)| {
+                let unread = UnreadPath {
+                    stream: self.surface.stream.clone(),
+                    reason,
+                };
+                (path, unread)
+            })
+            .collect();
+        self.unread
+            .replace(&self.root, &self.surface.pattern, paths);
     }
 
     /// Reads each of `files` through its open handle, except a held one, and returns the files
@@ -478,13 +567,20 @@ impl Tailer {
     }
 
     /// The files to tail.
-    async fn listing(&self) -> io::Result<Listing> {
+    async fn listing(&self) -> Option<Listing> {
         // One blocking task: through `tokio::fs`, each folder read and each file's metadata
         // would wait its own turn in the blocking pool. The span keeps its logs on this stream.
         let (root, surface, span) = (self.root.clone(), self.surface.clone(), Span::current());
-        tokio::task::spawn_blocking(move || span.in_scope(|| Listing::read(&root, &surface)))
-            .await
-            .expect("a listing doesn't panic")
+        let read = move || span.in_scope(|| Listing::read(&root, &surface));
+        let listing = tokio::task::spawn_blocking(read).await;
+        match listing.expect("a listing doesn't panic") {
+            Ok(listing) => Some(listing),
+            Err(error) => {
+                self.report_unread(vec![(self.root.clone(), UnreadPathReason::Unreadable)]);
+                debug!(root = %self.root.display(), %error, "tailed files not listed this poll");
+                None
+            }
+        }
     }
 
     /// Where the newly listed file `fingerprint` at `path` starts: its acknowledged cursor
@@ -522,10 +618,12 @@ impl Tailer {
         fingerprint: FileFingerprint,
         tracked: &mut Tracked,
     ) -> Result<ReadStop, SinkClosedError> {
+        tracked.read_failed = false;
         match self.read_lines(file, fingerprint, tracked).await {
             Ok(stop) => Ok(stop),
             Err(ReadError::Sink(error)) => Err(error),
             Err(ReadError::Read(error)) => {
+                tracked.read_failed = true;
                 debug!(path = %tracked.path.display(), %error, "tailed file skipped this poll");
                 Ok(ReadStop::End)
             }
@@ -541,13 +639,21 @@ impl Tailer {
         if is_compressed(&tracked.path) {
             return self.read_compressed(file, fingerprint, tracked).await;
         }
-        let len = file.metadata().await?.len();
+        let metadata = file.metadata().await?;
+        let len = metadata.len();
+        tracked.modified = metadata.modified().ok();
         // shortcut: a file truncated and refilled past its old offset between two polls reads
         // on from that offset; fingerprint the first bytes, as filelog does, if a harness ever
         // truncates its files.
         tracked.observe_len(len);
+        self.observe(fingerprint, tracked, len);
         if len == tracked.offset {
             return Ok(ReadStop::End);
+        }
+        if tracked.newlines.is_none() {
+            file.seek(SeekFrom::Start(0)).await?;
+            let read = Skipped::read(&mut BufReader::new(&mut *file), tracked.offset).await?;
+            tracked.newlines = Some(read.newlines);
         }
         file.seek(SeekFrom::Start(tracked.offset)).await?;
         self.send_lines(BufReader::new(file), fingerprint, tracked)
@@ -568,6 +674,7 @@ impl Tailer {
             Err(ReadError::Read(error)) if is_undecodable(&error) => {
                 debug!(path = %tracked.path.display(), %error, "compressed tailed file left until the agent restarts");
                 tracked.is_finished = true;
+                tracked.read_failed = true;
                 Ok(ReadStop::End)
             }
             read => read,
@@ -587,15 +694,12 @@ impl Tailer {
         let mut decoder = ZstdDecoder::new(BufReader::new(file));
         decoder.multiple_members(true);
         let mut decoded = BufReader::new(decoder);
-        let skipped = tokio::io::copy(
-            &mut (&mut decoded).take(tracked.offset),
-            &mut tokio::io::sink(),
-        )
-        .await?;
-        if skipped < tracked.offset {
+        let skipped = Skipped::read(&mut decoded, tracked.offset).await?;
+        if skipped.bytes < tracked.offset {
             tracked.rewind();
             return Ok(ReadStop::End);
         }
+        tracked.newlines = Some(skipped.newlines);
         let stop = self.send_lines(decoded, fingerprint, tracked).await?;
         tracked.is_finished = matches!(stop, ReadStop::End);
         Ok(stop)
@@ -610,46 +714,150 @@ impl Tailer {
         tracked: &mut Tracked,
     ) -> Result<ReadStop, ReadError> {
         let read_at_unix_nanos = unix_nanos_now();
-        let mut buffer = Vec::new();
+        let mut next = Vec::new();
         loop {
-            buffer.clear();
-            let read = reader.read_until(b'\n', &mut buffer).await?;
-            // The offset stays after the last line sent, where the file resumes on release. A
-            // hold that came while the last line was sent stops the read too, so the file keeps
-            // its handle.
-            if self.is_held(fingerprint) {
-                return Ok(ReadStop::Hold);
-            }
-            if buffer.last() != Some(&b'\n') {
-                if read > 0 {
-                    tracked.partial_end = tracked.offset + read as u64;
+            let mut buffer = std::mem::take(&mut next);
+            if buffer.is_empty() && reader.read_until(b'\n', &mut buffer).await? == 0 {
+                if self.is_held(fingerprint) {
+                    return Ok(ReadStop::Hold);
                 }
                 return Ok(ReadStop::End);
             }
-            let start = tracked.offset;
-            let end = start + read as u64;
-            tracked.offset = end;
-            let body = &buffer[..buffer.len() - 1];
-            if body.is_empty() {
-                continue;
+            let mut from = 0;
+            for to in joined_lines(&buffer).into_iter().chain([buffer.len()]) {
+                let text = &buffer[from..to];
+                let whole = text.len() == buffer.len();
+                from = to;
+                // The offset stays after the last line sent, where the file resumes on release. A
+                // hold that came while the last line was sent stops the read too, so the file keeps
+                // its handle.
+                if self.is_held(fingerprint) {
+                    return Ok(ReadStop::Hold);
+                }
+                // Only the last object can still be growing. Earlier ones are ready even if
+                // the writer stopped halfway through the next.
+                if !text.ends_with(b"\n") && !is_json_object(text) {
+                    tracked.partial_end = tracked.offset + text.len() as u64;
+                    return Ok(ReadStop::End);
+                }
+                let start = tracked.offset;
+                let end = start + text.len() as u64;
+                tracked.offset = end;
+                let newlines = tracked.newlines.unwrap_or_default();
+                tracked.newlines = Some(newlines + u64::from(text.ends_with(b"\n")));
+                let body = text.strip_suffix(b"\n").unwrap_or(text);
+                if body.is_empty() {
+                    continue;
+                }
+                self.harness.file_context(
+                    &self.surface,
+                    repaired_line(body).as_bytes(),
+                    &mut tracked.context,
+                );
+                // A running total can precede the record naming its response. Read ahead only
+                // for a provisional line, without advancing the cursor over the next one.
+                let mut read = Ok(0);
+                if to == buffer.len()
+                    && let Some(finish) = self.harness.following_line(&tracked.context)
+                {
+                    read = reader.read_until(b'\n', &mut next).await;
+                    if read.is_ok() && !next.is_empty() {
+                        finish(&mut tracked.context, &next);
+                    }
+                }
+                // The common case is a line of its own. Hand its buffer to the sender so even
+                // a large transcript entry doesn't need a second copy.
+                let body = if whole {
+                    let len = body.len();
+                    buffer.truncate(len);
+                    std::mem::take(&mut buffer)
+                } else {
+                    body.to_vec()
+                };
+                let line = Line {
+                    stream: self.surface.stream.clone(),
+                    path: tracked.path.clone(),
+                    fingerprint,
+                    number: newlines + 1,
+                    start,
+                    end,
+                    body,
+                    // Each line carries its own context so its cursor needs nothing else; a
+                    // context is a version and a few short keys.
+                    context: tracked.context.clone(),
+                    read_at_unix_nanos,
+                };
+                self.sink.send(line).await.map_err(|_| SinkClosedError)?;
+                read?;
             }
-            self.harness
-                .file_context(&self.surface, body, &mut tracked.context);
-            let line = Line {
-                stream: self.surface.stream.clone(),
-                path: tracked.path.clone(),
-                fingerprint,
-                start,
-                end,
-                body: body.to_vec(),
-                // Each line carries its own context so its cursor needs nothing else; a
-                // context is a version and a few short keys.
-                context: tracked.context.clone(),
-                read_at_unix_nanos,
-            };
-            self.sink.send(line).await.map_err(|_| SinkClosedError)?;
         }
     }
+}
+
+/// The start of a file passed over before the first line of a read.
+struct Skipped {
+    /// Fewer than asked for when the file ends before them.
+    bytes: u64,
+    newlines: u64,
+}
+
+impl Skipped {
+    /// Reads the next `len` bytes of `reader`.
+    async fn read(reader: &mut (impl AsyncBufRead + Unpin), len: u64) -> io::Result<Self> {
+        let mut skipped = Self {
+            bytes: 0,
+            newlines: 0,
+        };
+        let mut reader = reader.take(len);
+        loop {
+            let read = reader.fill_buf().await?;
+            if read.is_empty() {
+                return Ok(skipped);
+            }
+            let len = read.len();
+            skipped.bytes += len as u64;
+            skipped.newlines += read.split(|&byte| byte == b'\n').skip(1).count() as u64;
+            reader.consume(len);
+        }
+    }
+}
+
+/// The byte offsets between JSON objects joined by a missing newline. A tailer that saw the
+/// first before the second arrived has sent it already ([`is_json_object`]).
+fn joined_lines(text: &[u8]) -> Vec<usize> {
+    // Don't copy the whole line to replace its newline. Look for a possible boundary before
+    // asking the JSON parser whether it's inside a string.
+    let body = text.strip_suffix(b"\n").unwrap_or(text);
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return Vec::new();
+    }
+    if let Ok(line) = str::from_utf8(body)
+        && !line
+            .match_indices('}')
+            .any(|(at, _)| line[at + 1..].trim_ascii_start().starts_with('{'))
+    {
+        return Vec::new();
+    }
+    let readable = repaired_line(body);
+    let mut objects = serde_json::Deserializer::from_str(&readable).into_iter::<IgnoredAny>();
+    let mut lines = Vec::new();
+    while let Some(Ok(_)) = objects.next() {
+        let end = objects.byte_offset();
+        if !text[end..].trim_ascii_start().starts_with(b"{") {
+            break;
+        }
+        lines.push(end);
+    }
+    lines
+}
+
+/// Whether `line`, a file's last, without a newline, is a whole JSON object, which no longer text
+/// starts with: what follows it is another line.
+fn is_json_object(line: &[u8]) -> bool {
+    let line = line.trim_ascii();
+    line.starts_with(b"{")
+        && line.ends_with(b"}")
+        && serde_json::from_str::<IgnoredAny>(&repaired_line(line)).is_ok()
 }
 
 /// Whether `error`, from decoding a compressed file, says its data doesn't decode. The file
@@ -665,7 +873,10 @@ fn is_undecodable(error: &io::Error) -> bool {
 async fn open_as(path: &Path, fingerprint: FileFingerprint) -> Option<File> {
     let path = path.to_owned();
     let opened = tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::open(path)?;
+        // A path replaced by a pipe after the listing mustn't block the whole surface.
+        let flags =
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC;
+        let file = std::fs::File::from(rustix::fs::open(path, flags, rustix::fs::Mode::empty())?);
         let metadata = FileMetadata::of_open(&file)?;
         io::Result::Ok((file, metadata))
     });
@@ -680,6 +891,8 @@ struct Listing {
     present: FxHashSet<FileFingerprint>,
     /// The folders and files under the root that couldn't be read this time.
     unreadable: Vec<PathBuf>,
+    /// Each path that isn't read, and why.
+    unread: Vec<(PathBuf, UnreadPathReason)>,
 }
 
 impl Listing {
@@ -688,6 +901,7 @@ impl Listing {
     fn read(root: &Path, surface: &JsonlTail) -> io::Result<Self> {
         let mut listed: Vec<Listed> = Vec::new();
         let mut present = FxHashSet::default();
+        let mut unread = Vec::new();
         let Matched {
             files,
             mut unreadable,
@@ -695,6 +909,7 @@ impl Listing {
         for path in files {
             if path.to_str().is_none() {
                 debug!(path = %path.display(), "tailed file skipped: its path isn't UTF-8");
+                unread.push((path, UnreadPathReason::NameNotUtf8));
                 continue;
             }
             let metadata = match found(FileMetadata::at(&path)) {
@@ -716,10 +931,20 @@ impl Listing {
                 });
             }
         }
+        unread.extend(unreadable.iter().map(|path| {
+            // A link that stays inside the root is followed, so one left here leads out of it.
+            let reason = if path.is_symlink() && path.exists() {
+                UnreadPathReason::LinkOutside
+            } else {
+                UnreadPathReason::Unreadable
+            };
+            (path.clone(), reason)
+        }));
         Ok(Self {
             listed,
             present,
             unreadable,
+            unread,
         })
     }
 }
@@ -821,8 +1046,17 @@ pub(crate) fn unix_nanos_now() -> u64 {
     clippy::disallowed_methods,
     reason = "the agent timestamps reads and compares file modification times to its clock"
 )]
-fn observed_time() -> SystemTime {
+pub(crate) fn observed_time() -> SystemTime {
     SystemTime::now()
+}
+
+fn is_recent(modified: Option<SystemTime>) -> bool {
+    modified.is_some_and(|at| {
+        observed_time()
+            .duration_since(at)
+            .unwrap_or_else(|e| e.duration())
+            < Duration::from_hours(24)
+    })
 }
 
 /// The paths a listing matched under a root.
@@ -831,31 +1065,50 @@ struct Matched {
     /// The files matching the pattern.
     files: Vec<PathBuf>,
     /// The folders under the root that couldn't be read, so the files under them don't look
-    /// removed.
+    /// removed, and the links that lead out of the root or can't be followed.
     unreadable: Vec<PathBuf>,
 }
 
 /// An entry of a listed folder that a surface wants.
-enum Wanted {
-    /// One of the surface's files.
-    File(PathBuf),
-    /// A folder that can hold some.
-    Folder(PathBuf),
+struct Wanted {
+    path: PathBuf,
+    kind: WantedKind,
+    /// Whether the entry is a link to its file or folder.
+    is_link: bool,
 }
 
-/// The files under `root` that `surface` matches. A missing folder holds no files; a root that
-/// can't be read fails the listing.
+enum WantedKind {
+    /// One of the surface's files.
+    File,
+    /// A folder that can hold some.
+    Folder,
+    /// A link that leads out of the root, or that can't be followed.
+    Unread,
+}
+
+/// The files under `root` that `surface` matches, those reached through a link last, so a file also
+/// listed without one keeps its own path. A missing folder holds no files; a root that can't be read
+/// fails the listing.
 fn list(root: &Path, surface: &JsonlTail) -> io::Result<Matched> {
     let mut files = Vec::new();
+    let mut linked_files = Vec::new();
     let mut unreadable = Vec::new();
-    let mut folders = vec![(root.to_owned(), 0)];
-    while let Some((folder, depth)) = folders.pop() {
-        match matching(&folder, depth, surface) {
+    let mut folders = vec![(root.to_owned(), 0, false)];
+    while let Some((folder, depth, is_linked)) = folders.pop() {
+        match matching(&folder, depth, surface, root) {
             Ok(entries) => {
-                for entry in entries {
-                    match entry {
-                        Wanted::File(path) => files.push(path),
-                        Wanted::Folder(path) => folders.push((path, depth + 1)),
+                for Wanted {
+                    path,
+                    kind,
+                    is_link,
+                } in entries
+                {
+                    let is_linked = is_linked || is_link;
+                    match kind {
+                        WantedKind::File if is_linked => linked_files.push(path),
+                        WantedKind::File => files.push(path),
+                        WantedKind::Folder => folders.push((path, depth + 1, is_linked)),
+                        WantedKind::Unread => unreadable.push(path),
                     }
                 }
             }
@@ -866,13 +1119,19 @@ fn list(root: &Path, surface: &JsonlTail) -> io::Result<Matched> {
             }
         }
     }
+    files.append(&mut linked_files);
     Ok(Matched { files, unreadable })
 }
 
-/// The entries of `folder`, `depth` folders below the root, that `surface` wants. A missing folder
+/// The entries of `folder`, `depth` folders below `root`, that `surface` wants. A missing folder
 /// holds none. A listing walks every transcript kept, so an entry's path is built only once its
 /// name matches.
-fn matching(folder: &Path, depth: usize, surface: &JsonlTail) -> io::Result<Vec<Wanted>> {
+fn matching(
+    folder: &Path,
+    depth: usize,
+    surface: &JsonlTail,
+    root: &Path,
+) -> io::Result<Vec<Wanted>> {
     let mut matches = Vec::new();
     let Some(entries) = found(std::fs::read_dir(folder))? else {
         return Ok(matches);
@@ -886,13 +1145,50 @@ fn matching(folder: &Path, depth: usize, surface: &JsonlTail) -> io::Result<Vec<
         let Some(file_type) = found(entry.file_type())? else {
             continue;
         };
-        if holds_files && file_type.is_file() {
-            matches.push(Wanted::File(entry.path()));
-        } else if !holds_files && file_type.is_dir() {
-            matches.push(Wanted::Folder(entry.path()));
-        }
+        let is_link = file_type.is_symlink();
+        let target = if is_link {
+            match found(link_target(&entry.path(), root)) {
+                Ok(Some(target)) => target,
+                // A link to nothing holds nothing.
+                Ok(None) => continue,
+                Err(_) => LinkTarget::Unreadable,
+            }
+        } else {
+            LinkTarget::Inside(file_type)
+        };
+        let kind = match target {
+            LinkTarget::Inside(file) if holds_files && file.is_file() => WantedKind::File,
+            LinkTarget::Inside(folder) if !holds_files && folder.is_dir() => WantedKind::Folder,
+            LinkTarget::Inside(_) => continue,
+            LinkTarget::Outside | LinkTarget::Unreadable => WantedKind::Unread,
+        };
+        matches.push(Wanted {
+            path: entry.path(),
+            kind,
+            is_link,
+        });
     }
     Ok(matches)
+}
+
+/// What a link leads to.
+enum LinkTarget {
+    /// A file or folder under the root.
+    Inside(std::fs::FileType),
+    /// One anywhere else.
+    Outside,
+    /// One that can't be found out.
+    Unreadable,
+}
+
+/// What the link at `path` leads to, past every link on the way.
+fn link_target(path: &Path, root: &Path) -> io::Result<LinkTarget> {
+    let target = path.canonicalize()?;
+    if !target.starts_with(root.canonicalize()?) {
+        return Ok(LinkTarget::Outside);
+    }
+    let file_type = std::fs::metadata(target)?.file_type();
+    Ok(LinkTarget::Inside(file_type))
 }
 
 /// The metadata of each of `files` still at its path, by the index beside it. All are read in one
@@ -980,10 +1276,20 @@ mod tests {
         let (sink, lines) = mpsc::channel(64);
         let (_cursor_sender, cursors) = watch::channel(cursors.clone());
         let roots = roots(home);
-        let tailer =
-            Tailer::for_harnesses(&harnesses, &roots, &cursors, &sink, held, open_files, None)
-                .pop()
-                .expect("one JSONL surface");
+        let tailer = Tailer::for_harnesses(
+            &harnesses,
+            &roots,
+            &cursors,
+            &sink,
+            held,
+            &Options {
+                open_files,
+                expiry: None,
+                states: Arc::default(),
+            },
+        )
+        .pop()
+        .expect("one JSONL surface");
         (tailer, lines)
     }
 
@@ -1303,7 +1609,18 @@ mod tests {
         let (_held_sender, held) = watch::channel(Held::default());
         let (_cursor_sender, cursors) = watch::channel(SavedCursors::from_iter([saved]));
         let roots = roots(home.path());
-        let tailers = Tailer::for_harnesses(&harnesses, &roots, &cursors, &sink, &held, 64, None);
+        let tailers = Tailer::for_harnesses(
+            &harnesses,
+            &roots,
+            &cursors,
+            &sink,
+            &held,
+            &Options {
+                open_files: 64,
+                expiry: None,
+                states: Arc::default(),
+            },
+        );
         let mut read = Vec::new();
         for mut tailer in tailers {
             read.extend(poll(&mut tailer, &mut lines).await);
@@ -1839,6 +2156,199 @@ mod tests {
             list(&root.path().join("missing"), &surface("*")).expect("lists"),
             nothing
         );
+    }
+
+    #[tokio::test]
+    async fn a_link_loop_and_a_pipe_cannot_block_the_next_transcript() {
+        use rustix::fs::{CWD, Mode, mkfifoat};
+        use std::os::unix::fs::symlink;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let folder = home.path().join("transcripts");
+        std::fs::create_dir_all(&folder).expect("creates");
+        let cycle = folder.join("loop.jsonl");
+        symlink(&cycle, &cycle).expect("links");
+        let pipe = folder.join("pipe");
+        mkfifoat(CWD, &pipe, Mode::RUSR).expect("makes a pipe");
+        symlink(&pipe, folder.join("linked.jsonl")).expect("links");
+        append(&folder.join("ok.jsonl"), "one\n");
+        let (mut tailer, mut read) = tailer(home.path());
+        assert_eq!(poll(&mut tailer, &mut read).await, lines_of(&[("one", 0)]));
+        assert_eq!(
+            tailer.unread.list().get(&cycle).map(|u| u.reason),
+            Some(UnreadPathReason::Unreadable)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_link_is_followed_inside_the_root_and_named_when_it_leads_out() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().expect("tempdir");
+        let root = home.path().join("transcripts");
+        let elsewhere = home.path().join("elsewhere");
+        for file in [root.join("a/real.jsonl"), root.join("moved/x/old.jsonl")] {
+            std::fs::create_dir_all(file.parent().expect("a parent")).expect("creates");
+            append(&file, "line\n");
+        }
+        std::fs::create_dir_all(&elsewhere).expect("creates");
+        append(&elsewhere.join("out.jsonl"), "line\n");
+        // A folder moved deeper, a file listed twice, a link out of the root and one to nothing.
+        symlink(root.join("moved/x"), root.join("b")).expect("links");
+        symlink(root.join("a/real.jsonl"), root.join("a/also.jsonl")).expect("links");
+        symlink(&elsewhere, root.join("out")).expect("links");
+        symlink(root.join("gone"), root.join("dangling")).expect("links");
+
+        let (tailer, mut read) = tailer(home.path());
+        let unread = UnreadPaths::default();
+        let mut tailer = tailer.reporting_to(unread.clone());
+        tailer.surface.pattern = "*/*.jsonl".into();
+        let mut paths: Vec<_> = poll_lines(&mut tailer, &mut read, |_| {})
+            .await
+            .into_iter()
+            .map(|line| line.path)
+            .collect();
+        paths.sort();
+        assert_eq!(paths, [root.join("a/real.jsonl"), root.join("b/old.jsonl")]);
+        let reasons: Vec<_> = unread
+            .list()
+            .into_iter()
+            .map(|(path, unread)| (path, unread.reason))
+            .collect();
+        assert_eq!(reasons, [(root.join("out"), UnreadPathReason::LinkOutside)]);
+
+        // The next listing finds the link gone, so nothing is left unread.
+        std::fs::remove_file(root.join("out")).expect("removes");
+        poll(&mut tailer, &mut read).await;
+        assert!(unread.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_last_line_without_a_newline_is_sent_once_it_is_whole() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let folder = home.path().join("transcripts");
+        std::fs::create_dir_all(&folder).expect("creates");
+        let file = folder.join("s-1.jsonl");
+        let (mut tailer, mut read) = tailer(home.path());
+        append(&file, r#"{"n":1,"text":"}"#);
+        assert_eq!(poll(&mut tailer, &mut read).await, lines_of(&[]));
+        append(&file, r#""}"#);
+        let whole = r#"{"n":1,"text":"}"}"#;
+        assert_eq!(poll(&mut tailer, &mut read).await, lines_of(&[(whole, 0)]));
+
+        // Its newline comes with the next line, or never comes: neither repeats or loses a line.
+        append(&file, "\n{\"n\":2}");
+        let next = whole.len() as u64 + 1;
+        assert_eq!(
+            poll(&mut tailer, &mut read).await,
+            lines_of(&[(r#"{"n":2}"#, next)])
+        );
+        append(&file, "{\"n\":3}\n");
+        assert_eq!(
+            poll(&mut tailer, &mut read).await,
+            lines_of(&[(r#"{"n":3}"#, next + 7)])
+        );
+    }
+
+    #[tokio::test]
+    async fn joined_objects_count_before_the_final_newline_and_a_cut_one_waits() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let folder = home.path().join("transcripts");
+        std::fs::create_dir_all(&folder).expect("creates");
+        let file = folder.join("s-1.jsonl");
+        let (mut tailer, mut read) = tailer(home.path());
+        append(&file, r#"{"n":1} {"n":2}{"n":"#);
+        assert_eq!(
+            poll(&mut tailer, &mut read).await,
+            lines_of(&[(r#"{"n":1}"#, 0), (r#" {"n":2}"#, 7)])
+        );
+        append(&file, "3}{}");
+        assert_eq!(
+            poll(&mut tailer, &mut read).await,
+            lines_of(&[(r#"{"n":3}"#, 15), ("{}", 22)])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_opened_is_named_until_it_can_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().expect("tempdir");
+        let folder = home.path().join("transcripts");
+        std::fs::create_dir_all(&folder).expect("creates");
+        let file = folder.join("s-1.jsonl");
+        append(&file, "one\n");
+        let (mut tailer, mut read) = tailer(home.path());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("locks");
+        let blocked = std::fs::File::open(&file).is_err();
+        let mut lines = poll(&mut tailer, &mut read).await;
+        let unread = tailer.unread.list();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("unlocks");
+        if blocked {
+            assert_eq!(
+                unread.get(&file).map(|u| u.reason),
+                Some(UnreadPathReason::Unreadable)
+            );
+        }
+        lines.extend(poll(&mut tailer, &mut read).await);
+        assert!(tailer.unread.list().is_empty());
+        assert_eq!(lines, lines_of(&[("one", 0)]));
+    }
+
+    #[tokio::test]
+    async fn lines_joined_by_a_lost_newline_are_read_apart_as_a_tailer_that_saw_the_first() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let folder = home.path().join("transcripts");
+        std::fs::create_dir_all(&folder).expect("creates");
+        let first = r#"{"text":"a}{b"}"#;
+        let second = r#"{"n":2}"#;
+        let cut = r#"{"n":3,"te"#;
+        append(
+            &folder.join("s-1.jsonl"),
+            &format!("{first}{second}{cut}\n{second}\n"),
+        );
+        let (mut tailer, mut read) = tailer(home.path());
+        let lines = poll_lines(&mut tailer, &mut read, |_| {}).await;
+        let third = (first.len() + second.len()) as u64;
+        let fourth = third + cut.len() as u64 + 1;
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| (
+                    str::from_utf8(&line.body).expect("text"),
+                    line.number,
+                    line.start
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (first, 1, 0),
+                (second, 1, first.len() as u64),
+                (cut, 1, third),
+                (second, 2, fourth),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_line_keeps_its_number_after_blank_lines_and_a_restart() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let folder = home.path().join("transcripts");
+        std::fs::create_dir_all(&folder).expect("creates");
+        let file = folder.join("s-1.jsonl");
+        append(&file, "one\n\ntwo\n");
+        let numbers = |lines: &[Line]| lines.iter().map(|line| line.number).collect::<Vec<_>>();
+        let (mut first, mut read) = tailer(home.path());
+        let lines = poll_lines(&mut first, &mut read, |_| {}).await;
+        assert_eq!(numbers(&lines), [1, 3]);
+
+        // A cursor keeps the offset alone.
+        let mut cursors = SavedCursors::default();
+        for line in lines {
+            cursors.insert(line.into_cursor());
+        }
+        append(&file, "three\n");
+        let (_held_sender, held) = watch::channel(Held::default());
+        let (mut second, mut read) = tailer_with(home.path(), &cursors, &held, 64);
+        let lines = poll_lines(&mut second, &mut read, |_| {}).await;
+        assert_eq!(numbers(&lines), [4]);
     }
 
     #[test]

@@ -51,6 +51,8 @@ const WITHOUT_A_PAGE: ReadonlyArray<{ readonly why: string; readonly reads: read
       "GET /api/v0/prices",
       "GET /api/v0/purges",
       "GET /api/v0/purges/{purge_id}",
+      "GET /api/v0/sessions/states",
+      "GET /api/v0/uncounted",
       "pipeline.agent_distinct_tagged_values",
       "pipeline.agent_held_records",
       "pipeline.agent_suppressed_values",
@@ -63,6 +65,7 @@ const WITHOUT_A_PAGE: ReadonlyArray<{ readonly why: string; readonly reads: read
       "tools.hook_events",
       "usage.context_growth",
       "usage.cost_reported",
+      "usage.unpriced_tokens",
     ],
   },
   {

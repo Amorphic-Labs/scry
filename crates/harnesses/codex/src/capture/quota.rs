@@ -555,6 +555,7 @@ mod tests {
         // beside the key, which Codex uses instead: about ten ticks each start nothing, since
         // the app-server would refuse them.
         let args = dir.path().join("args");
+        // test-wait: observe multiple poll intervals without starting the app server.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!args.exists(), "polled with no auth.json");
         for auth in [
@@ -562,6 +563,7 @@ mod tests {
             r#"{"OPENAI_API_KEY":"synthetic-api-key","tokens":{"account_id":"account-1"}}"#,
         ] {
             fs::write(home.join("auth.json"), auth).expect("writes");
+            // test-wait: observe multiple poll intervals with this login and no server.
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert!(!args.exists(), "polled {auth}");
         }

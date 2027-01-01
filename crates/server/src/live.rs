@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{Event, Sse};
 use scry_schema::{SessionId, TenantId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -47,6 +47,20 @@ pub(crate) enum LiveEvent {
     },
     /// Rows a session's page reads changed.
     SessionChanged(SessionChange),
+    /// A live session changed state, before the collector necessarily took the record.
+    StateChanged {
+        #[serde(skip)]
+        tenant_id: TenantId,
+        /// All changes to the same snapshot share its number.
+        number: u64,
+        #[schema(value_type = String)]
+        session_id: SessionId,
+        #[schema(value_type = String)]
+        root_id: SessionId,
+        state: crate::states::DisplayState,
+    },
+    /// A heartbeat sent every two seconds without an id or replay entry.
+    Tick,
     /// Read everything again: the feed lost events this subscriber didn't receive, or a re-price
     /// changed stored costs.
     Resync,
@@ -204,10 +218,31 @@ impl Recent {
 pub(crate) fn spawn_feed(
     capacity: usize,
     tracker: &TaskTracker,
+    cancel: &tokio_util::sync::CancellationToken,
+    deleted: &scry_pipeline::DeletedSessions,
 ) -> (broadcast::Sender<LiveEvent>, Arc<LiveFeed>) {
     let (sender, events) = broadcast::channel(capacity);
     let (feed, recorder) = record(events, capacity);
-    tracker.spawn(recorder);
+    let stop = cancel.clone();
+    let mut changes = deleted.subscribe();
+    let history = Arc::clone(&feed);
+    tracker.spawn(async move {
+        tokio::pin!(recorder);
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => break,
+                () = &mut recorder => break,
+                changed = changes.changed() => {
+                    if changed.is_err() { break; }
+                    // The retained state changes may include command text. Every client
+                    // can read the current snapshot again, including one reconnecting.
+                    history.lock().events.clear();
+                    history.push(LiveEvent::Resync);
+                }
+            }
+        }
+        history.lock().sender = None;
+    });
     (sender, feed)
 }
 
@@ -301,6 +336,10 @@ impl LiveFeed {
         tokio_stream::iter(kept.unwrap_or_default()).chain(next)
     }
 
+    pub(crate) fn latest_id(&self) -> FeedEventId {
+        self.id(self.lock().newest)
+    }
+
     /// The id of this run's event `seq`.
     const fn id(&self, seq: u64) -> FeedEventId {
         FeedEventId { run: self.run, seq }
@@ -351,7 +390,18 @@ impl LiveQuery {
                         || matches!(change.part, SessionPart::Facts { tree_id: Some(tree_id) }
                             if self.tree == Some(tree_id)))
             }
-            LiveEvent::Resync => true,
+            LiveEvent::Resync | LiveEvent::Tick => true,
+            LiveEvent::StateChanged {
+                tenant_id,
+                session_id,
+                root_id,
+                ..
+            } => {
+                *tenant_id == tenant
+                    && (!is_filtered
+                        || self.session == Some(*session_id)
+                        || self.tree == Some(*root_id))
+            }
             LiveEvent::Alert { tenant_id, .. } => *tenant_id == tenant && !is_filtered,
             LiveEvent::NormalizerProgress(_) => !is_filtered,
         }
@@ -399,10 +449,21 @@ pub(crate) async fn live(
     let last = last_event_id(&headers, query.last_event_id)?;
     let feed = Arc::clone(&app.live);
     let open = OpenFeed::count_in(&app.open_feeds);
+    let deletions = Arc::clone(&app.deletions);
     let events = feed
         .subscribe(last)
         .filter(move |stamped| query.shows(tenant, &stamped.event))
-        .map(move |Stamped { seq, event }| {
+        .filter(move |stamped| {
+            let listed = deletions.listed();
+            match &*stamped.event {
+                LiveEvent::StateChanged { session_id, root_id, state, .. } =>
+                    crate::states::visible(&listed, *session_id, *root_id, &state.state),
+                LiveEvent::SessionChanged(change) => listed.get(change.session_id).is_none()
+                    && !matches!(change.part, SessionPart::Facts { tree_id: Some(root) } if listed.get(root).is_some()),
+                LiveEvent::Alert { .. } | LiveEvent::Resync | LiveEvent::Tick | LiveEvent::NormalizerProgress(_) => true,
+            }
+        })
+        .map(move |Stamped { seq, mut event }| {
             // The feed is open for as long as its client reads this stream.
             let _open = &open;
             let sse = Event::default();
@@ -410,9 +471,32 @@ pub(crate) async fn live(
                 Some(seq) => sse.id(feed.id(seq).to_string()),
                 None => sse,
             };
+            if caller.require_content_permission().is_err()
+                && matches!(*event, LiveEvent::StateChanged { .. })
+                && let LiveEvent::StateChanged { state, .. } = Arc::make_mut(&mut event)
+            {
+                state.hide_content();
+            }
             sse.json_data(&*event)
         });
-    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(with_ticks(events)))
+}
+
+fn with_ticks(
+    events: impl Stream<Item = Result<Event, axum::Error>>,
+) -> impl Stream<Item = Result<Event, axum::Error>> {
+    let period = std::time::Duration::from_secs(2);
+    let mut timer = tokio::time::interval(period);
+    timer.reset();
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let ticks = tokio_stream::wrappers::IntervalStream::new(timer)
+        .map(|_| Some(Event::default().json_data(LiveEvent::Tick)));
+    // End the heartbeat with the feed so graceful shutdown can drain the connection.
+    events
+        .map(Some)
+        .chain(tokio_stream::once(None))
+        .merge(ticks)
+        .map_while(std::convert::identity)
 }
 
 #[cfg(test)]
@@ -440,6 +524,49 @@ mod tests {
 
     fn tenant(n: u128) -> TenantId {
         TenantId::from_uuid(Uuid::from_u128(n))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ticks_have_no_id_and_end_with_the_feed() {
+        use axum::response::IntoResponse as _;
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let stream = tokio_stream::wrappers::ReceiverStream::new(receiver);
+        let mut body = Sse::new(with_ticks(stream))
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1999), body.next())
+                .await
+                .is_err()
+        );
+        let tick = tokio::time::timeout(Duration::from_millis(2), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(tick.as_ref(), b"data: {\"kind\":\"tick\"}\n\n");
+        drop(sender);
+        assert!(body.next().await.is_none());
+    }
+
+    #[test]
+    fn a_state_change_reaches_the_session_and_tree_only_in_their_tenant() {
+        let event = LiveEvent::StateChanged {
+            number: 1,
+            tenant_id: tenant(1),
+            session_id: session(2),
+            root_id: session(3),
+            state: (&scry_schema::SessionState::Unknown).into(),
+        };
+        let mut query = LiveQuery::default();
+        assert!(query.shows(tenant(1), &event));
+        assert!(!query.shows(tenant(2), &event));
+        query.session = Some(session(1));
+        assert!(!query.shows(tenant(1), &event));
+        query.tree = Some(session(3));
+        assert!(query.shows(tenant(1), &event));
+        assert!(query.shows(tenant(1), &LiveEvent::Tick));
     }
 
     fn change(tenant_id: TenantId, session_id: SessionId, tree_id: Option<SessionId>) -> LiveEvent {
@@ -592,6 +719,40 @@ mod tests {
         drop(sender);
         recorder.await.expect("the recorder ends with its senders");
         feed
+    }
+
+    #[tokio::test]
+    async fn every_snapshot_reader_can_resume_across_a_change_before_connecting() {
+        let (sender, events) = broadcast::channel(4);
+        let (feed, recorder) = record(events, 4);
+        let last = feed.latest_id();
+        let subscribers: Vec<_> = (0..64).map(|_| feed.subscribe(Some(last))).collect();
+        sender
+            .send(LiveEvent::StateChanged {
+                tenant_id: tenant(1),
+                number: 7,
+                session_id: session(1),
+                root_id: session(1),
+                state: (&scry_schema::SessionState::Unknown).into(),
+            })
+            .unwrap();
+        drop(sender);
+        recorder.await;
+        for mut replay in subscribers.into_iter().chain([feed.subscribe(Some(last))]) {
+            let stamped = replay.next().await.unwrap();
+            assert_eq!(stamped.seq, Some(1));
+            assert!(matches!(
+                *stamped.event,
+                LiveEvent::StateChanged { number: 7, .. }
+            ));
+            assert!(replay.next().await.is_none());
+        }
+        assert!(
+            feed.subscribe(Some(feed.latest_id()))
+                .next()
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

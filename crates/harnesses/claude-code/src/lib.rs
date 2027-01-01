@@ -45,8 +45,7 @@ impl Harness for ClaudeCode {
     }
 
     fn file_session(&self, path: &std::path::Path) -> Option<scry_schema::NativeId> {
-        let stem = path.file_stem()?.to_str()?;
-        stem.strip_prefix("agent-").unwrap_or(stem).parse().ok()
+        capture::sessions_of(path).0
     }
 
     fn follow(&self, line: &[u8], fold: &mut scry_pipeline::TurnFold) {

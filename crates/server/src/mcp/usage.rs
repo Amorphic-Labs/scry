@@ -34,8 +34,8 @@ pub(super) fn get_usage_figures_tool(_registry: &Registry, _time_zones: &TimeZon
             "Reads the Usage page's headline figures over a range, and over a compared \
              range when `compared_from` and `compared_to` are given, in one read: estimated cost \
              by billing kind (each kind apart; their sum is the total at API prices, not money \
-             spent), tokens, model calls, sessions and the cache-read share, each as its \
-             totals, its series by `bucket` and its headline totals. Every series holds a \
+             spent), tokens, model calls, sessions, the cache-read share and the tokens of each \
+             model without a price, which the cost leaves out, each as its totals, its series by `bucket` and its headline totals. Every series holds a \
              point of about 60 bytes per bucket of the range, so keep the range to few \
              buckets: a week at `1h` is 168 points a series, and eight series of it fill the \
              {ANSWER_BYTES_MAX}-byte answer. An answer past it keeps the figures that fit, in \

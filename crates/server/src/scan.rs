@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 pub(crate) use self::blocks::PassBlocks;
 use self::blocks::{first_half_last, planned_hi, shrunk_hi};
+use crate::deletions::Deletions;
 use crate::heads::CachedHeads;
 use crate::live::{LiveEvent, NormalizerProgress, SessionChange, SessionPart};
 use crate::normalize::{
@@ -52,6 +53,8 @@ pub(crate) struct Scan {
     streams: Box<[StreamName]>,
     live: broadcast::Sender<LiveEvent>,
     blocks: PassBlocks,
+    /// The deleted sessions, none until [`Self::with_deletions`].
+    deletions: Arc<Deletions>,
 }
 
 impl Scan {
@@ -124,8 +127,17 @@ impl Scan {
                 streams,
                 live: live.clone(),
                 blocks: PassBlocks::new(blocks_max),
+                deletions: Arc::default(),
             })
             .collect()
+    }
+
+    /// The scan, storing no row of a session `deletions` lists.
+    pub(crate) fn with_deletions(self, deletions: &Arc<Deletions>) -> Self {
+        Self {
+            deletions: Arc::clone(deletions),
+            ..self
+        }
     }
 
     /// The cursor this scan runs.
@@ -192,13 +204,16 @@ impl Scan {
         };
         let range = plan.range();
 
-        // A session purge keeps a connector's raw records, so a connector's pass writes no row of
-        // a purged session from a record up to the block its purge reached, as a connector replay
-        // stages none. The purge stores its reach under this cursor's lock, so the read finds it.
-        let purge_reach = match &self.harness {
+        // A session purge keeps a connector's record that also names a session still stored, so a
+        // connector's pass writes no row of a purged session from a record up to the block its
+        // purge reached, as a connector replay stages none. The purge stores its reach under this
+        // cursor's lock, so the read finds it.
+        let tenants: BTreeSet<TenantId> = records.iter().map(|record| record.tenant_id).collect();
+        let mut purge_reach = match &self.harness {
             Some(_) => PurgeReach::default(),
-            None => fetch_purge_reach(postgres, self.table, plan.table_uuid(), &records).await?,
+            None => fetch_purge_reach(postgres, self.table, plan.table_uuid(), &tenants).await?,
         };
+        self.deletions.withhold(&mut purge_reach, tenants);
         let record_count = records.len();
         let MappedRange {
             tables,
@@ -215,6 +230,8 @@ impl Scan {
                 .insert_session_blocks(&session_blocks, &plan)
                 .await
                 .map_err(PassError::InsertSessionBlocks)?;
+            // The index names them from here on, so the purge the sweep queues finds them.
+            self.deletions.note_returned(&session_blocks);
         }
 
         // A session a replay is rewriting gets its rows and counts from the replay alone, which
@@ -382,16 +399,15 @@ fn first_messages(
     first
 }
 
-/// How far each tenant of `records` had its session purges reach in `table` at `table_uuid`.
+/// How far each of `tenants` had its session purges reach in `table` at `table_uuid`.
 async fn fetch_purge_reach(
     postgres: &Postgres,
     table: RawTable,
     table_uuid: Uuid,
-    records: &[RawRecord],
+    tenants: &BTreeSet<TenantId>,
 ) -> Result<PurgeReach, PassError> {
-    let tenants: BTreeSet<TenantId> = records.iter().map(|record| record.tenant_id).collect();
     let mut purge_reach = PurgeReach::default();
-    for tenant in tenants {
+    for &tenant in tenants {
         let reach = postgres
             .read_purge_reach(tenant, table, table_uuid)
             .await

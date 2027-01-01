@@ -440,9 +440,10 @@ impl Rollout {
             self.clock_ms += random.pause_ms();
             let turn = random.uuid(self.clock_ms);
             let usage = Usage::new(random);
-            let total = self.total;
+            let (total, last) = (self.total, self.last);
             self.reply(random, &turn, &mut Usage::default(), usage);
-            self.total = total;
+            // A later repeat of the total names the reply it ends with.
+            (self.total, self.last) = (total, last);
             let count = ["input_tokens", "cached_input_tokens", "output_tokens"][random.index(3)];
             let written = self.lines.len() - 2;
             self.lines[written].payload["usage"][count] = absurd.clone();

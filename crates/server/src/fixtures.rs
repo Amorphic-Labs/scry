@@ -942,7 +942,9 @@ pub(crate) fn session_changes(events: &mut broadcast::Receiver<LiveEvent>) -> Ve
     std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event {
             LiveEvent::SessionChanged(change) => Some(change),
-            LiveEvent::NormalizerProgress(_) => None,
+            LiveEvent::NormalizerProgress(_) | LiveEvent::StateChanged { .. } | LiveEvent::Tick => {
+                None
+            }
             LiveEvent::Alert { .. } | LiveEvent::Resync => {
                 panic!("only session changes and progress: {event:?}")
             }

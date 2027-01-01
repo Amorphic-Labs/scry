@@ -31,6 +31,9 @@ pub(crate) fn write(history: &mut History, random: &mut Random, troubles: &[Trou
         session.queue_prompt();
         session.clock_ms -= 2 * HOUR_MS;
     }
+    if has(Trouble::InteractiveForkWithoutRequester) {
+        session.bookkeeping("last-prompt", json!({"lastPrompt": "Rename the helper."}));
+    }
     let written = if has(Trouble::DecimalCounts) {
         decimal
     } else {
@@ -85,7 +88,7 @@ pub(crate) fn write(history: &mut History, random: &mut Random, troubles: &[Trou
         session.end_text_in_half_an_emoji();
     }
 
-    // Both kinds of fork copy the conversation so far, then go on alone.
+    // A fork copies the conversation so far, then goes on alone.
     let fork = has(Trouble::Fork).then(|| session.fork(random));
     let headless_fork = has(Trouble::HeadlessFork).then(|| session.headless_fork(random));
     let unmarked_fork = has(Trouble::UnmarkedFork).then(|| {
@@ -93,7 +96,9 @@ pub(crate) fn write(history: &mut History, random: &mut Random, troubles: &[Trou
         fork.lines.remove(0);
         fork
     });
-    let mut forks = [fork, headless_fork, unmarked_fork];
+    let interactive =
+        has(Trouble::InteractiveForkWithoutRequester).then(|| session.interactive_fork(random));
+    let mut forks = [fork, headless_fork, unmarked_fork, interactive];
     for fork in forks.iter_mut().flatten() {
         fork.turn(random, Model::Opus, written);
     }
@@ -376,6 +381,16 @@ impl Transcript {
             if line["type"] == "assistant" {
                 own["requestSessionId"] = json!(self.session);
             }
+            fork.lines.push(merged(line.clone(), own));
+        }
+        fork
+    }
+
+    /// Older interactive forks copy replies without the requesting session or the prompt marker.
+    fn interactive_fork(&self, random: &mut Random) -> Self {
+        let mut fork = self.forked(random);
+        for line in self.copied_lines() {
+            let own = json!({ "sessionId": fork.session });
             fork.lines.push(merged(line.clone(), own));
         }
         fork

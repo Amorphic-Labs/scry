@@ -24,6 +24,7 @@ import type {
   SearchPage,
   SessionDetail,
   SessionPage,
+  SessionStateTable,
   SessionTurnCosts,
   TimelinePage,
   ToolContent
@@ -38,13 +39,14 @@ import {
   getRepositoriesResponseMock,
   getRevealSecretsResponseMock,
   getSearchResponseMock,
+  getSessionStatesResponseMock,
   getSessionsResponseMock,
   getTimelineResponseMock,
   getToolContentResponseMock,
   getTurnCostsResponseMock
 } from './sessions.faker.ts';
 
-export { getBucketsResponseMock, getRepositoriesResponseMock, getSessionsResponseMock, getSearchResponseMock, getListSessionsResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock } from './sessions.faker.ts';
+export { getBucketsResponseMock, getRepositoriesResponseMock, getSessionsResponseMock, getSearchResponseMock, getListSessionsResponseMock, getSessionStatesResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock } from './sessions.faker.ts';
 
 
 export const getBucketsMockHandler = (overrideResponse?: ActivityBuckets | ((info: Parameters<HttpResponseResolver>[0]) => Promise<ActivityBuckets> | ActivityBuckets), options?: RequestHandlerOptions) => {
@@ -102,6 +104,18 @@ export const getListSessionsMockHandler = (overrideResponse?: SessionPage | ((in
     return HttpResponse.json(overrideResponse !== undefined
     ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
     : getListSessionsResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
+export const getSessionStatesMockHandler = (overrideResponse?: SessionStateTable | ((info: Parameters<HttpResponseResolver>[0]) => Promise<SessionStateTable> | SessionStateTable), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/sessions/states', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getSessionStatesResponseMock(),
       { status: 200
       })
   }, options)
@@ -196,6 +210,7 @@ export const getSessionsMock = () => [
   getSessionsMockHandler(),
   getSearchMockHandler(),
   getListSessionsMockHandler(),
+  getSessionStatesMockHandler(),
   getGetSessionMockHandler(),
   getCallRequestMockHandler(),
   getMessagesMockHandler(),

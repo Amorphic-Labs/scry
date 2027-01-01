@@ -2138,8 +2138,10 @@ dependencies = [
  "prost",
  "rustc-hash",
  "rustix",
+ "scry-connector-t3code",
  "scry-harness-claude-code",
  "scry-harness-codex",
+ "scry-harness-grok-build",
  "scry-known-totals",
  "scry-pipeline",
  "scry-sanitizer",
@@ -2283,6 +2285,7 @@ dependencies = [
  "scry-query",
  "scry-schema",
  "scry-store",
+ "serde",
 ]
 
 [[package]]
@@ -2372,6 +2375,7 @@ dependencies = [
  "proptest",
  "rustix",
  "scry-pipeline",
+ "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "serde",
@@ -2394,6 +2398,7 @@ dependencies = [
  "quick-xml",
  "rustix",
  "scry-pipeline",
+ "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "serde",
@@ -2454,6 +2459,7 @@ name = "scry-pipeline"
 version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "proptest",
  "regex",
@@ -2461,6 +2467,7 @@ dependencies = [
  "scry-schema",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "shuck-ast",
  "shuck-parser",
  "tempfile",
@@ -2486,6 +2493,7 @@ dependencies = [
  "chrono",
  "insta",
  "proptest",
+ "regex",
  "scry-schema",
  "scry-store",
  "serde",
@@ -2522,6 +2530,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "thiserror",
+ "utoipa",
  "uuid",
 ]
 
@@ -2540,6 +2549,7 @@ dependencies = [
  "rust-embed",
  "rustc-hash",
  "rustix",
+ "scry-agent",
  "scry-connector-scry",
  "scry-connector-t3code",
  "scry-feature-attention",

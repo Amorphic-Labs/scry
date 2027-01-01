@@ -67,6 +67,8 @@ pub enum Trouble {
     /// or a rollout's own settings and its first turn's start. Each reply still names the session
     /// that asked for it.
     UnmarkedFork,
+    /// An interactive fork whose copies name neither the original line nor the requesting session.
+    InteractiveForkWithoutRequester,
     /// A fork that lost its first line, the one that says whose lines it copies.
     ForkWithoutFirstLine,
     /// A later turn asks another model.
@@ -130,6 +132,7 @@ impl Trouble {
                 Self::ClockStepInHeadlessRun,
                 Self::AbsurdCounts,
                 Self::MissingRequestId,
+                Self::InteractiveForkWithoutRequester,
             ],
             Harness::Codex => &[
                 Self::Subagent,
@@ -159,6 +162,10 @@ pub struct Miscount {
     pub harness: Harness,
     /// The troubles they hold, alone or together.
     pub troubles: &'static [Trouble],
+    /// The nightly example's exact differences, manifest/observed. Sessions and calls are
+    /// numbered from one in manifest order. A missing call has multiplicity 1/0.
+    /// Empty for troubles the nightly has no example of together.
+    pub differences: &'static str,
     /// What scry does with them instead.
     pub instead: &'static str,
 }
@@ -170,89 +177,62 @@ pub struct Miscount {
 pub const MISCOUNTED: &[Miscount] = &[
     Miscount {
         harness: Harness::ClaudeCode,
-        troubles: &[Trouble::MissingFinalNewline],
-        instead: "a line without its newline waits for more, so a last reply of one line is missing",
+        troubles: &[Trouble::PlaceholderOutput, Trouble::ClockStepInHeadlessRun],
+        differences: "",
+        instead: "before 2.1.346 no copied answer names the session that asked for it, so a run's own lines \
+         dated before its queued prompt are still taken for copies and no reply counts",
     },
     Miscount {
         harness: Harness::ClaudeCode,
-        troubles: &[Trouble::HalfAnEmoji],
-        instead: "a line with half a surrogate pair doesn't parse, so a reply of one line is missing",
-    },
-    Miscount {
-        harness: Harness::ClaudeCode,
-        troubles: &[Trouble::DecimalCounts],
-        instead: "a count with a decimal point makes its line malformed, so no reply counts",
-    },
-    Miscount {
-        harness: Harness::ClaudeCode,
-        troubles: &[Trouble::ClockStepInHeadlessRun],
-        instead: "a line dated before the queued prompt is taken for a fork's copy, so no reply counts",
-    },
-    Miscount {
-        harness: Harness::ClaudeCode,
-        troubles: &[Trouble::HeadlessFork, Trouble::ClockStep],
-        instead: "a copy dated after the fork's queued prompt is taken for the fork's own, which gets the \
-         original's calls when its file is read first",
+        troubles: &[Trouble::InteractiveForkWithoutRequester],
+        differences: "call 1 owner 2/3, call 2 owner 2/3, call 3 owner 2/3",
+        instead: "in 2.1.302, 2.1.310, 2.1.316, 2.1.319 and 2.1.325 the copies name no requesting \
+         session. In one scan the first file gets the call. Separate scans can count it twice",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::ForkedSubagent],
+        differences: "call 4 owner 3/4, call 5 owner 3/4, call 6 owner 3/4, call 7 owner \
+            3/4",
         instead: "its copies are taken for the fork's own, which gets the original's calls when its file is \
          read first",
     },
     Miscount {
-        harness: Harness::ClaudeCode,
-        troubles: &[Trouble::UnmarkedFork],
-        instead: "its copies are taken for the fork's own, which gets the original's calls when its file is \
-         read first",
-    },
-    Miscount {
-        harness: Harness::ClaudeCode,
-        troubles: &[Trouble::AbsurdCounts],
-        instead: "counts up to 2^64 are summed",
-    },
-    Miscount {
-        harness: Harness::ClaudeCode,
-        troubles: &[Trouble::MissingRequestId],
-        instead: "a reply that names no request writes no call",
-    },
-    Miscount {
-        harness: Harness::Codex,
-        troubles: &[Trouble::MissingFinalNewline],
-        instead: "a line without its newline waits for more, so the last reply is missing",
-    },
-    Miscount {
-        harness: Harness::Codex,
-        troubles: &[Trouble::DecimalCounts],
-        instead: "a count with a decimal point makes its line malformed, so no reply counts",
-    },
-    Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::UnmarkedFork],
+        differences: "call 4 1/0, call 5 1/0",
         instead: "every line counts as a copy until one of the lost ones, so the fork's own replies are \
          missing",
     },
     Miscount {
         harness: Harness::Codex,
         troubles: &[Trouble::OlderRelease, Trouble::Fork, Trouble::ClockStep],
+        differences: "28601 in session 1 calls 0/1 input 0/544 nanoUSD 0/71901250 output 0/466 read 0/20390 \
+            reasoning 0/433 write5m 0/7201, 55874 in session 1 calls 0/1 input 0/555 nanoUSD \
+            0/43771000 output 0/724 read 0/24902 reasoning 0/25 write5m 0/1092, 76404 in session 1 \
+            calls 0/1 input 0/250 nanoUSD 0/91389250 output 0/1180 read 0/11241 reasoning 0/338 \
+            write5m 0/7859, 90749 in session 1 calls 0/1 input 0/730 nanoUSD 0/113336250 output \
+            0/3097 read 0/8515 reasoning 0/1095 write5m 0/2003",
         instead: "a copied turn whose id is newer than the fork's ends the copy, so the fork counts the \
          original's later calls again",
     },
     Miscount {
         harness: Harness::Codex,
+        troubles: &[
+            Trouble::MissingUsageRecords,
+            Trouble::Fork,
+            Trouble::ClockStep,
+        ],
+        differences: "",
+        instead: "the same ends the copy, and nothing but the running totals says whose the copied calls are",
+    },
+    Miscount {
+        harness: Harness::Codex,
         troubles: &[Trouble::ForkWithoutFirstLine],
-        instead: "its copies are taken for its own lines: the original's calls get the fork's day and its \
+        differences: "session 3 1/0, call 1 nanoUSD 148630250/113476200, call 2 nanoUSD 91389250/68391400, \
+            call 3 nanoUSD 113336250/78281000",
+        instead: "the fork has no session row and its copies count as its own lines: the original's calls get the fork's day and its \
          prices when its file is read first, and count again where only running totals tell them",
-    },
-    Miscount {
-        harness: Harness::Codex,
-        troubles: &[Trouble::AbsurdCounts],
-        instead: "counts up to 2^64 are summed",
-    },
-    Miscount {
-        harness: Harness::Codex,
-        troubles: &[Trouble::MissingUsageRecords],
-        instead: "the running totals of a release that writes usage records are never read",
     },
 ];
 

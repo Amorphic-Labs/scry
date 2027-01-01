@@ -108,6 +108,8 @@ impl TurnFold {
         self.message = None;
         self.end = None;
         self.pending.clear();
+        // The new prompt supersedes every permission request from the preceding turn.
+        self.done.clear();
         self.asks.retain(|_, (_, ask)| *ask == FileAsk::Later);
         if by == Some(TurnStarter::Person) {
             self.went_on = None;
@@ -203,7 +205,7 @@ pub enum HookFact {
     /// A tool invocation and the digest shared with its permission request.
     Opened(NativeId, Time, Sha256Hash),
     /// The call has returned.
-    Done(NativeId),
+    Done(NativeId, Time),
     /// A new prompt supersedes previous waits.
     Prompt(Time),
     /// A turn ended with this many scheduled wake-ups.
@@ -228,7 +230,7 @@ impl HookFact {
                 .zip(digest)
                 .map_or(Self::Observed, |(id, digest)| Self::Opened(id, at, digest)),
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
-                call.map_or(Self::Observed, Self::Done)
+                call.map_or(Self::Observed, |call| Self::Done(call, at))
             }
             "UserPromptSubmit" => Self::Prompt(at),
             "Stop" | "StopFailure" | "SubagentStop" | "SessionEnd" | "Interrupt" => {
@@ -245,7 +247,7 @@ pub struct HookFold {
     seen: bool,
     asks: BTreeMap<EventId, (Time, Option<NativeId>, Option<Sha256Hash>)>,
     opened: BTreeMap<Sha256Hash, BTreeSet<(Time, NativeId)>>,
-    done: BTreeSet<NativeId>,
+    done: BTreeMap<NativeId, Time>,
     prompt: Option<Time>,
     stop: Option<(Time, u32)>,
 }
@@ -254,7 +256,10 @@ impl HookFold {
     /// Merges a hook or a wait restored from storage. Repeated facts have no effect.
     pub fn join(&mut self, hook: HookFact) {
         self.seen = true;
+        let progress = self.prompt.max(self.stop.map(|s| s.0));
         match hook {
+            HookFact::Ask(_, at, ..) | HookFact::Opened(_, at, _) | HookFact::Done(_, at)
+                if Some(at) < progress => {}
             HookFact::Ask(id, at, call, digest) => {
                 let ask = self.asks.entry(id).or_insert((at, None, None));
                 ask.0 = ask.0.min(at);
@@ -264,16 +269,41 @@ impl HookFold {
             HookFact::Opened(call, at, digest) => {
                 self.opened.entry(digest).or_default().insert((at, call));
             }
-            HookFact::Done(call) => {
-                self.done.insert(call);
+            HookFact::Done(call, at) => {
+                let last = self.done.entry(call).or_insert(at);
+                *last = (*last).max(at);
             }
-            HookFact::Prompt(at) => self.prompt = self.prompt.max(Some(at)),
-            HookFact::Stop(at, wakes) => self.stop = self.stop.max(Some((at, wakes))),
+            HookFact::Prompt(at) => {
+                self.prompt = self.prompt.max(Some(at));
+                self.discard_before(at);
+            }
+            HookFact::Stop(at, wakes) => {
+                self.stop = self.stop.max(Some((at, wakes)));
+                self.discard_before(at);
+            }
             HookFact::Observed => {}
         }
     }
 
+    // Discard by event time, even for results whose opening hook never arrived.
+    fn discard_before(&mut self, at: Time) {
+        self.asks.retain(|_, (asked, ..)| *asked >= at);
+        self.done.retain(|_, ended| *ended >= at);
+        self.opened.retain(|_, calls| {
+            calls.retain(|(opened, _)| *opened >= at);
+            !calls.is_empty()
+        });
+    }
+
     fn wait(&self, file: &TurnFold, live: Option<&LiveReading>, now: Time) -> Option<Time> {
+        // A delayed hook can be stamped after the terminal line. Only a new
+        // prompt or a process actually waiting can reopen a finished turn.
+        if let Some((end, _)) = file.end
+            && self.prompt.is_none_or(|prompt| prompt <= end)
+            && !live.is_some_and(|reading| reading.status.is_wait())
+        {
+            return None;
+        }
         let progress = self
             .prompt
             .max(self.stop.map(|s| s.0))
@@ -299,7 +329,7 @@ impl HookFold {
                         .find(|(opened, _)| opened <= at)
                         .map(|(_, call)| call)
                 });
-                (!call.is_some_and(|id| self.done.contains(id) || file.done.contains(id)))
+                (!call.is_some_and(|id| self.done.contains_key(id) || file.done.contains(id)))
                     .then_some(*at)
             })
             .min()

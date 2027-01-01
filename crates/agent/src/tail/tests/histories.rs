@@ -6,20 +6,27 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::DateTime;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{KeyValue, any_value};
 use scry_harness_claude_code::ClaudeCode;
 use scry_harness_codex::Codex;
 use scry_known_totals::{
-    Harness as HarnessName, History, HistoryFile, MISCOUNTED, Model, Random, Tokens, Totals,
-    Trouble, is_miscounted,
+    CountedFiles, Harness as HarnessName, History, HistoryFile, MISCOUNTED, Model, Random, Tokens,
+    Totals, Trouble, is_miscounted,
 };
 use scry_pipeline::{Normalizer, RawLog, RawRecord, RawSignal, envelope, test_util};
-use scry_schema::{CoreRow, EventId, HarnessKind, HostId, ModelId, NativeId, Owner, SessionId};
+use scry_schema::{
+    CoreRow, EventId, HarnessKind, HostId, ModelId, NativeId, Owner, SessionId,
+    USAGE_SOURCE_ATTRIBUTE, UsageSource,
+};
 
 use super::*;
 use crate::envelope::{AgentAttributes, Envelope};
+
+mod counters;
 
 fn harnesses() -> Vec<Arc<dyn Harness>> {
     vec![Arc::new(ClaudeCode::default()), Arc::new(Codex::default())]
@@ -108,7 +115,7 @@ impl Import {
         let (mut calls, mut ends) = (Vec::new(), HashMap::new());
         let mut iterations: HashMap<EventId, Vec<_>> = HashMap::new();
         for record in &self.records {
-            for row in test_util::rows(&normalizers, record) {
+            for row in test_util::rows(&normalizers, &record.readable()) {
                 if !stored.insert((row.table(), row.header().event_id)) {
                     continue;
                 }
@@ -148,7 +155,11 @@ impl Import {
                         model.cost_nano_usd(&line, call.header.ts.timestamp_millis())
                     });
                 }
+                let source = call.header.attributes.get(USAGE_SOURCE_ATTRIBUTE);
+                let source: Option<UsageSource> =
+                    source.map(|source| source.parse().expect("a source"));
                 CountedCall {
+                    is_call: source.is_none_or(UsageSource::is_call),
                     id: call.request_id,
                     session: call.step.session_id,
                     tokens,
@@ -163,7 +174,7 @@ impl Import {
         let mut totals: BTreeMap<SessionId, Totals> = BTreeMap::new();
         for call in self.calls() {
             *totals.entry(call.session).or_default() += Totals {
-                calls: 1,
+                calls: u64::from(call.is_call),
                 tokens: call.tokens,
                 reasoning: call.reasoning,
                 cost_nano_usd: call.cost_nano_usd,
@@ -175,6 +186,8 @@ impl Import {
 
 #[derive(Debug, PartialEq, Eq)]
 struct CountedCall {
+    /// Whether it is one call, rather than what a running total holds that no reading places.
+    is_call: bool,
     /// What the store keeps as its request's id.
     id: NativeId,
     session: SessionId,
@@ -195,8 +208,18 @@ fn tailers(home: &Path) -> (Vec<Tailer>, mpsc::Receiver<Line>) {
     let (_held_sender, held) = watch::channel(Held::default());
     let (_cursor_sender, cursors) = watch::channel(SavedCursors::default());
     let (sink, lines) = mpsc::channel(1024);
-    let tailers =
-        Tailer::for_harnesses(&harnesses(), &roots(home), &cursors, &sink, &held, 64, None);
+    let tailers = Tailer::for_harnesses(
+        &harnesses(),
+        &roots(home),
+        &cursors,
+        &sink,
+        &held,
+        &Options {
+            open_files: 64,
+            expiry: None,
+            states: Arc::default(),
+        },
+    );
     (tailers, lines)
 }
 
@@ -221,8 +244,9 @@ fn records(request: &ExportLogsServiceRequest) -> Vec<RawRecord> {
         for log in logs.scope_logs.iter().flat_map(|scope| &scope.log_records) {
             let body = match log.body.as_ref().and_then(|body| body.value.as_ref()) {
                 Some(any_value::Value::StringValue(text)) => text.clone(),
-                // The collector stores other bytes as text that is no JSON.
-                other => format!("{other:?}"),
+                // The collector stores bytes that are no UTF-8 as base64.
+                Some(any_value::Value::BytesValue(bytes)) => STANDARD.encode(bytes),
+                other => panic!("a body the agent doesn't write: {other:?}"),
             };
             records.push(RawRecord {
                 block: 1,
@@ -253,6 +277,52 @@ fn session_id(harness: HarnessName, session: &str) -> SessionId {
     let kind: HarnessKind = harness.as_str().parse().expect("a harness kind");
     let native: NativeId = session.parse().expect("a native id");
     SessionId::derive(Owner::Harness(&kind), &[&native])
+}
+
+/// Check every writer of a request, before deduplication could hide a second session claiming it.
+#[test]
+fn recorded_calls_belong_to_the_sessions_the_counter_found() {
+    for (name, harness) in HarnessName::ALL.into_iter().zip(harnesses()) {
+        assert_eq!(name.as_str(), harness.def().kind.as_str());
+        let normalizers = harness.normalizers();
+        let recordings = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../harnesses")
+            .join(name.as_str())
+            .join("tests/recordings");
+        for scenario in test_util::recorded_scenarios(&recordings) {
+            let files = test_util::recorded_files(&*harness, &scenario);
+            let records = files.iter().flat_map(|file| file.records(&*harness));
+            let mut writers = HashSet::new();
+            for record in records {
+                for row in test_util::rows(&normalizers, &record) {
+                    if let CoreRow::LlmCall(call) = row {
+                        writers.insert((call.request_id.to_string(), call.step.session_id));
+                    }
+                }
+            }
+            let files = files.into_iter().map(|file| HistoryFile {
+                path: file.path,
+                bytes: file.text.into_bytes(),
+            });
+            let counted = CountedFiles::of(name, files);
+            for call in counted.calls {
+                assert!(
+                    writers.remove(&(call.id, session_id(name, &call.session))),
+                    "{}",
+                    scenario.display()
+                );
+            }
+            let unmarked = ["2.1.302", "2.1.310", "2.1.316", "2.1.319", "2.1.325"]
+                .iter()
+                .any(|version| scenario.ends_with(Path::new(version).join("fork")));
+            assert_eq!(
+                writers.len(),
+                usize::from(unmarked),
+                "{}: {writers:?}",
+                scenario.display()
+            );
+        }
+    }
 }
 
 /// What `history`'s sessions add up to.
@@ -592,11 +662,12 @@ fn assert_no_row_from_half_a_line(
     record: &RawRecord,
     seed: u64,
 ) {
+    let record = record.readable();
     let RawSignal::Log(log) = &record.signal else {
         panic!("a tailed line is a log record")
     };
     if serde_json::from_str::<serde::de::IgnoredAny>(&log.body).is_err() {
-        let rows = test_util::rows(normalizers, record);
+        let rows = test_util::rows(normalizers, &record);
         assert!(
             rows.is_empty(),
             "{DAMAGE_SEED}={seed}: {rows:?} from {log:?}"
@@ -618,34 +689,36 @@ fn assert_intact_calls_count_once(
     } = damaged;
     let has = |trouble| history.troubles.contains(&trouble);
     let files = || history.files.iter().zip(originals).enumerate();
-    // A fork or forked subagent is known by lines before its own calls. While nothing else tells,
-    // damage to those hides its calls, can give a headless one its original's, and makes copied
-    // running totals count again, as does a copied line written once more after them.
-    let is_fork = |index: usize| match harness {
-        HarnessName::ClaudeCode => has(Trouble::HeadlessFork) && index == history.files.len() - 1,
-        HarnessName::Codex => {
-            let first_line = originals[index].bytes.split(|byte| *byte == b'\n').next();
-            first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
-        }
+    // A Codex fork or forked subagent is known by lines before its own calls. While nothing else
+    // tells, damage to those hides its calls and makes copied running totals count again, as does a
+    // copied line written once more after them.
+    let is_fork = |index: usize| {
+        let first_line = originals[index].bytes.split(|byte| *byte == b'\n').next();
+        first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
     };
     let can_hide = is_miscounted(*harness, &[Trouble::UnmarkedFork]);
-    let can_move = can_hide && has(Trouble::HeadlessFork);
-    let can_repeat = is_miscounted(
-        *harness,
-        &[Trouble::OlderRelease, Trouble::ForkWithoutFirstLine],
-    ) && has(Trouble::OlderRelease)
-        && files().any(|(index, (file, original))| is_fork(index) && file != original);
+    // A clock set back before the fork makes the copied turns look like its own. Their usage records
+    // still name their thread, but a total that stands ahead of its record, in the fork or in its
+    // original, counts apart from the other file's.
+    let is_counted_from_totals = has(Trouble::OlderRelease) || has(Trouble::MissingUsageRecords);
+    let can_repeat = is_miscounted(*harness, &[Trouble::ForkWithoutFirstLine])
+        && files().any(|(index, (file, original))| {
+            is_fork(index)
+                && (has(Trouble::ClockStep) || is_counted_from_totals && file != original)
+        });
     let changed: Vec<_> = files()
-        .flat_map(|(_, (file, original))| &whole_lines(&file.bytes) - &whole_lines(&original.bytes))
+        .flat_map(|(_, (file, original))| &all_lines(file) - &all_lines(original))
         .map(String::from_utf8_lossy)
         .collect();
     for (index, (file, original)) in files() {
         let held = whole_lines(&file.bytes);
         for call in history.calls.iter().filter(|call| call.file == index) {
             let up_to_it = up_to_line(original, call.line);
-            // A running total says what the lines before it make of it, and any other line what it
-            // says itself.
-            let needs_what_precedes = has(Trouble::OlderRelease) || can_hide && is_fork(index);
+            // A running total says what the lines before it make of it, a line of a run whose clock
+            // stepped back is its own once an answer says so, and any other line says it itself.
+            let needs_what_precedes = is_counted_from_totals
+                || can_hide && is_fork(index)
+                || has(Trouble::ClockStepInHeadlessRun) && index == 0;
             let is_held = if needs_what_precedes {
                 file.bytes.starts_with(up_to_it)
             } else {
@@ -653,8 +726,20 @@ fn assert_intact_calls_count_once(
                     &up_to_it[line_start(up_to_it, up_to_it.len() - 1)..up_to_it.len() - 1],
                 )
             };
-            // A line that changed and still names the call may say something else of it.
-            if !is_held || changed.iter().any(|line| line.contains(&call.id)) {
+            if !is_held {
+                continue;
+            }
+            // A changed line that still names the reply, by its call's id or by its message's, may
+            // say something else of it, or leave it the other id. The reply's own line still counts.
+            let message = message_id(up_to_it);
+            let names = [Some(call.id.as_str()), message.as_deref()];
+            let names_it = |text: &str| names.iter().flatten().any(|name| text.contains(name));
+            if changed.iter().any(|line| names_it(line)) {
+                let is_counted = counted.iter().any(|counted| names_it(counted.id.as_str()));
+                assert!(
+                    is_counted,
+                    "{harness:?}, {DAMAGE_SEED}={seed}: {call:?} isn't counted"
+                );
                 continue;
             }
             // A reply without an id of its own goes by all its running totals, the last of which is
@@ -663,16 +748,18 @@ fn assert_intact_calls_count_once(
             let sessions: Vec<SessionId> = counted
                 .iter()
                 .filter(|counted| {
-                    (counted.id.as_str() == call.id || counted.id.as_str().ends_with(&total))
+                    counted.is_call
+                        && (counted.id.as_str() == call.id || counted.id.as_str().ends_with(&total))
                         && (counted.tokens, counted.reasoning) == (call.tokens(), call.reasoning)
                 })
                 .map(|counted| counted.session)
                 .collect();
             let own = session_id(*harness, &call.session);
             let is_right = match sessions.as_slice() {
-                [session] => *session == own || can_move,
+                [session] => *session == own,
                 sessions => {
-                    can_repeat && sessions.iter().filter(|session| **session == own).count() == 1
+                    let in_own = sessions.iter().filter(|session| **session == own).count();
+                    can_repeat && (in_own == 1 || in_own == 2 && has(Trouble::ClockStep))
                 }
             };
             assert!(
@@ -684,10 +771,23 @@ fn assert_intact_calls_count_once(
     }
 }
 
+/// The id of the message the last line of `bytes` holds, if it is one of Claude Code's.
+fn message_id(bytes: &[u8]) -> Option<String> {
+    let line = bytes.strip_suffix(b"\n")?;
+    let line = &line[line_start(line, line.len())..];
+    let line: serde_json::Value = serde_json::from_slice(line).ok()?;
+    Some(line.pointer("/message/id")?.as_str()?.to_owned())
+}
+
 /// The bytes of `file` up to the end of its line `number`, counted from 1.
 fn up_to_line(file: &HistoryFile, number: usize) -> &[u8] {
     let lines = file.bytes.split_inclusive(|byte| *byte == b'\n');
     &file.bytes[..lines.take(number).map(<[u8]>::len).sum()]
+}
+
+/// The lines of `file`, its last one too when that has no newline.
+fn all_lines(file: &HistoryFile) -> HashSet<&[u8]> {
+    file.bytes.split(|byte| *byte == b'\n').collect()
 }
 
 /// The lines of `bytes` that end with a newline, without it.

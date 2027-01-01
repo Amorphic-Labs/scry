@@ -1,7 +1,9 @@
 //! The HTTP exchange `scry`'s commands have with the running server on loopback: one HTTP/1.0
 //! request, the whole answer, and the problem a refusal carries.
 
-use anyhow::Context as _;
+use std::time::Duration;
+
+use anyhow::{Context as _, bail};
 use scry_server::SignInKey;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -91,6 +93,31 @@ pub(crate) fn refusal(work: &str, status: u16, body: &str, next: &str) -> anyhow
         400..500 => Failure::new(what, next).into(),
         _ => anyhow::Error::msg(what),
     }
+}
+
+/// The body of the running server's answer to `GET path` on loopback `port`, asked with the sign-in
+/// `key`. Fails when the server doesn't answer within `timeout`, naming how to start it, or refuses,
+/// naming the `work` asked for, why, and the `next` step ([`refusal`]).
+pub(crate) async fn fetch(
+    port: u16,
+    path: &str,
+    key: &SignInKey,
+    timeout: Duration,
+    work: &str,
+    next: &str,
+) -> anyhow::Result<String> {
+    let request = get(path, Some(key));
+    let response = tokio::time::timeout(timeout, exchange(port, request.as_bytes()))
+        .await
+        .with_context(|| format!("the server didn't answer within {} s", timeout.as_secs()))?
+        .with_context(|| unreachable(port))?;
+    let Some((status, body)) = parse_response(&response) else {
+        bail!("the server's answer isn't an HTTP response");
+    };
+    if status != 200 {
+        return Err(refusal(work, status, body, next));
+    }
+    Ok(body.to_owned())
 }
 
 #[cfg(test)]

@@ -687,6 +687,7 @@ mod tests {
         // The harness writes past the limit and keeps its end open past the deadline.
         std::thread::spawn(move || {
             let _ = writer.write_all(&vec![b'x'; HOOK_PAYLOAD_LIMIT_BYTES + 1024 * 1024]);
+            // test-wait: keep the pipe open past the hook deadline.
             std::thread::sleep(Duration::from_secs(3));
         });
         let started = clock();
@@ -780,6 +781,7 @@ mod tests {
             roots: Roots::new(state_dir.to_owned(), |_| None, None),
             receive_limit_bytes: AgentConfig::default().receive_limit_bytes,
             expiry: None,
+            deleted_sessions: Arc::default(),
             state_disk: None,
             build: None,
             host_name: None,

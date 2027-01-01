@@ -12,12 +12,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use scry_pipeline::{Connector, Harness, Normalizer, RawRecord};
+use scry_pipeline::{Connector, DeletionCause, Harness, Normalizer, RawRecord, record_session};
 use scry_sanitizer::TaggedText;
 use scry_schema::{ExtId, RawTable, SECRET_PREFIX, SessionId, TenantId};
 use scry_store::server::purge::{
     MatchPlace, Purge as StoredPurge, PurgeMatch, PurgeTarget as StoredTarget, RawScan, ReaderStep,
-    RecordReader, RecordTextView, ScannedRecord, ScannedRow, SecretMatches,
+    RecordReader, RecordTextView, ScannedRecord, ScannedRow, SecretMatches, StoredUsage,
     TableRowCount as StoredRowCount,
 };
 use scry_store::server::replay::{ReplayKey, StartedReplay};
@@ -33,7 +33,7 @@ use crate::normalize::streams_by_table;
 use crate::problem::FieldError;
 use crate::replay::ReplayStall;
 use crate::scan::{PassBlocks, read_fitting};
-use crate::session_index::{SESSION_INDEX_VERSION, record_session};
+use crate::session_index::SESSION_INDEX_VERSION;
 use crate::{App, Problem, ProblemKind, SignInKey, Stores};
 
 /// A purge: what it removes, who asked, and how far it has come.
@@ -42,8 +42,9 @@ pub struct Purge {
     /// The purge, the same id as its run in the pipeline lag's `replays`.
     #[schema(value_type = String, format = Uuid)]
     pub id: ReplayKey,
-    /// Who asked: `local` for the install's one person, or `expiry` for a session deleted because
-    /// `delete_sessions_after_days` had passed since its last activity.
+    /// Who asked: `local` for the install's one person, `expiry` for a session deleted because
+    /// `delete_sessions_after_days` had passed since its last activity, or `returned` for one a
+    /// person had deleted that came back, as with a restored backup.
     pub(crate) requested_by: String,
     /// When.
     pub(crate) requested_at: DateTime<Utc>,
@@ -177,6 +178,10 @@ pub struct SessionPurgeRequest {
     /// The session, by the id the API and the web app show.
     #[schema(value_type = String, example = "0123456789abcdef0123456789abcdef")]
     pub session_id: SessionId,
+    /// Whether its tokens and cost go too, which otherwise stay in the totals, without any of its
+    /// text. A session deleted before can be purged again with it, to drop what its deletion kept.
+    #[serde(default)]
+    pub drop_usage: bool,
 }
 
 impl SessionPurgeRequest {
@@ -215,7 +220,9 @@ pub(crate) struct PurgePath {
 }
 
 /// Starts a purge of one session: its raw records, every row derived from them, its links and
-/// its index, in the background, with an audit row of what it deletes.
+/// its index, in the background, with an audit row of what it deletes. From now on the session is
+/// on the list of deleted ones, so nothing its harness still writes of it, and no replay or
+/// restored backup, brings it back.
 #[utoipa::path(
     post,
     path = "/api/v0/purges/sessions",
@@ -224,7 +231,7 @@ pub(crate) struct PurgePath {
     responses(
         (status = 202, description = "The purge started", body = Purge),
         (status = 400, description = "The body isn't a session purge request", body = Problem, content_type = "application/problem+json"),
-        (status = 404, description = "The session index holds no record of the session", body = Problem, content_type = "application/problem+json"),
+        (status = 404, description = "The session index holds no record of the session, and no deletion of it kept its usage", body = Problem, content_type = "application/problem+json"),
         (status = 500, description = "Starting the purge failed", body = Problem, content_type = "application/problem+json"),
         (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
     )
@@ -237,21 +244,46 @@ pub(crate) async fn purge_session(
 ) -> Result<(StatusCode, Json<Purge>), Problem> {
     caller.require_content_permission()?;
     let tenant = app.tenant(caller).await?;
-    let SessionPurgeRequest { session_id } = request;
+    let SessionPurgeRequest {
+        session_id,
+        drop_usage,
+    } = request;
     let Stores {
         clickhouse,
         postgres,
     } = &*app.stores;
-    let harness = clickhouse
+    let indexed = clickhouse
         .find_indexed_session(tenant, session_id, SESSION_INDEX_VERSION)
         .await
-        .map_err(Problem::internal)?
-        .ok_or_else(|| {
-            Problem::detailed(
-                ProblemKind::NotFound,
-                format!("the session index holds no record of session {session_id}"),
-            )
-        })?;
+        .map_err(Problem::internal)?;
+    let harness = match (indexed, app.deletions.get(session_id)) {
+        (Some(harness), _) => Some(harness),
+        // A deleted session has no record left, so its usage is found by the list.
+        (None, Some(deleted)) if drop_usage => {
+            let counted = clickhouse
+                .read_sessions_with_call_lines(tenant, &[session_id])
+                .await
+                .map_err(Problem::internal)?;
+            (!counted.is_empty()).then_some(deleted.harness)
+        }
+        (None, _) => None,
+    }
+    .ok_or_else(|| {
+        Problem::detailed(
+            ProblemKind::NotFound,
+            format!("the session index holds no record of session {session_id}"),
+        )
+    })?;
+    // Listed first, so what the harness sends while the purge waits for its turn stays out.
+    let usage = if drop_usage {
+        StoredUsage::Deleted
+    } else {
+        StoredUsage::Kept
+    };
+    app.deletions
+        .add(session_id, harness.clone(), DeletionCause::Asked, usage)
+        .await
+        .map_err(Problem::internal)?;
     let started = postgres
         .start_session_purge(tenant, &harness, session_id, caller.0.as_str())
         .await

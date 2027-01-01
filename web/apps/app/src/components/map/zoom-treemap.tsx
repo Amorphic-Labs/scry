@@ -268,7 +268,13 @@ export function ZoomTreemap({
             const share = focusTotal > 0 ? value / focusTotal : 0;
             // The amount and the note stay together, as the tile prints them.
             const note = node.data.note === undefined ? "" : `, ${node.data.note},`;
-            const label = `${node.data.label}, ${format(value)}${note} ${measure}, ${Math.round(share * 1000) / 10}% of ${focus.label}`;
+            // A voice command can use the printed fragment, even when a path lost its start.
+            const title = isGroup ? headerText(node.data.label, w) : null;
+            const name =
+              title !== null && title !== node.data.label
+                ? `${title}, ${node.data.label}`
+                : node.data.label;
+            const label = `${name}, ${format(value)}${note} ${measure}, ${Math.round(share * 1000) / 10}% of ${focus.label}`;
             const isSelected = node.data.id === selectedId;
             const highlight = (anchor: CardAnchor) => setTip({ id: node.data.id, anchor });
             const tileStyle: RectStyle = {
@@ -308,7 +314,12 @@ export function ZoomTreemap({
                 style={tileStyle}
               >
                 {isGroup ? (
-                  <GroupHeader name={node.data.label} amount={format(value)} width={w} />
+                  <GroupHeader
+                    name={node.data.label}
+                    title={title}
+                    amount={format(value)}
+                    width={w}
+                  />
                 ) : (
                   <TileText
                     name={node.data.label}
@@ -362,18 +373,20 @@ function isTipNeeded(tile: Laid, amount: string): boolean {
 }
 
 /** A group's header strip: its name, and its amount when both fit. */
-function GroupHeader({ name, amount, width }: { name: string; amount: string; width: number }) {
-  const title = headerText(name, width);
+function GroupHeader({
+  name,
+  title,
+  amount,
+  width,
+}: {
+  name: string;
+  title: string | null;
+  amount: string;
+  width: number;
+}) {
   return (
     <span className="flex h-5 items-center gap-2 px-1.5 text-xs/5">
-      {title !== null && (
-        <span
-          data-cut={title !== name || undefined}
-          className="min-w-0 font-medium whitespace-nowrap"
-        >
-          {title}
-        </span>
-      )}
+      {title !== null && <span className="min-w-0 font-medium whitespace-nowrap">{title}</span>}
       {title === name && fitsText(`${name}  ${amount}`, width) && (
         <span className="ml-auto shrink-0 text-muted-foreground">{amount}</span>
       )}

@@ -20,6 +20,7 @@ mod site;
 mod status;
 mod stdin;
 mod terminal;
+mod uncounted;
 mod up;
 
 use std::ffi::{OsStr, OsString};
@@ -130,6 +131,12 @@ enum Command {
     /// List each harness scry reads and the settings to add for it; changes nothing.
     Harnesses {
         /// Print the API's JSON, with each file to change and the exact text to add.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List what no total counts, with the file, the line and the reason; changes nothing.
+    Uncounted {
+        /// Print the API's JSON.
         #[arg(long)]
         json: bool,
     },
@@ -357,8 +364,10 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             .await?;
         }
         Command::Harnesses { json } => {
-            let format = if json { Format::Json } else { Format::Text };
-            harnesses::harnesses(port, &sign_in_key()?, format).await?;
+            harnesses::harnesses(port, &sign_in_key()?, Format::of(json)).await?;
+        }
+        Command::Uncounted { json } => {
+            uncounted::uncounted(port, &sign_in_key()?, Format::of(json)).await?;
         }
         Command::Logs { part, follow } => show_logs(&site, part, follow).await?,
         Command::Service { action } => {

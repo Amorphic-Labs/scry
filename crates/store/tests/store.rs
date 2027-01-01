@@ -847,6 +847,16 @@ impl Fixture {
                 "message.brand_new[].text".to_owned(),
                 r#"["héllo"]"#.to_owned(),
             ))),
+            CoreRow::UncountedRecord(Box::new(scry_schema::UncountedRecordRow {
+                header: self.at("synthetic.transcript"),
+                session_id: Some(session),
+                record_kind: Some(parsed("line")),
+                llm_call_id: None,
+                reason: scry_schema::UncountedReason::Damaged,
+                file: Some(parsed("/work/s-1.jsonl")),
+                line: Some(7),
+                source_offset: Some(4_096),
+            })),
         ]
     }
 }
@@ -951,8 +961,8 @@ async fn every_core_statement_runs_twice_without_changing_the_schema() {
     assert_eq!(schema(&client).await, first);
     assert_eq!(
         first.tables.len(),
-        75,
-        "7 raw tables, 48 core tables, core_link, core_pipeline_range, core_session_block, \
+        76,
+        "7 raw tables, 49 core tables, core_link, core_pipeline_range, core_session_block, \
          core_monitor_run, core_llm_call_line, core_session_fact, core_session_step, \
          core_slow_threshold, 4 dictionaries, the monitor_runs view and 7 records views"
     );
@@ -1898,6 +1908,7 @@ async fn postgres_refusal_after(label: &str, edit: &'static str) -> MigrateError
         if held == 0 {
             break;
         }
+        // test-wait: poll for the migration lock to be released within the bound.
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     conn.close().await.expect("closes");
@@ -2070,8 +2081,8 @@ async fn two_lock_sessions_exclude_each_other_until_a_lock_drops() {
         tokio::spawn(async move { b.exclude_monitor_runs().await.expect("locks") })
     };
     wait_for_blocked_advisory_lock(&b).await;
-    drop(run_b);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    run_b.release().await.expect("B releases its run");
+    wait_for_blocked_advisory_lock(&b).await;
     assert!(!swap.is_finished(), "the swap waits for A's run");
     drop(run_a);
     tokio::time::timeout(Duration::from_secs(5), swap)
@@ -3336,6 +3347,35 @@ async fn storage_reads_each_layers_data_parts_the_patch_bytes_and_postgres_its_s
         .execute()
         .await
         .expect("merges the record");
+    // A background merge can still be retiring its inputs after FINAL returns.
+    // Freeze just this database's fixture tables, including the patch measured below.
+    for table in [
+        "migrations",
+        "raw_otel_logs",
+        "core_session",
+        "core_content_messages",
+        "core_session_step",
+    ] {
+        client
+            .query(&format!("SYSTEM STOP MERGES {table}"))
+            .execute()
+            .await
+            .expect("stops merges");
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while client
+            .query("SELECT count() FROM system.merges WHERE database = currentDatabase()")
+            .fetch_one::<u64>()
+            .await
+            .expect("reads merges")
+            != 0
+        {
+            // test-wait: poll for an already running merge to leave system.merges.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("existing merges finish");
     let empty = s.ch.read_storage().await.expect("reads");
     let layers: Vec<TableLayer> = empty.disk_bytes.keys().copied().collect();
     assert_eq!(
@@ -4610,6 +4650,7 @@ fn with_tenant(mut row: CoreRow, tenant: TenantId) -> CoreRow {
         CoreRow::Error(r) => &mut r.header,
         CoreRow::ContentErrors(r) => &mut r.header,
         CoreRow::ContentExtraFields(r) => &mut r.header,
+        CoreRow::UncountedRecord(r) => &mut r.header,
         CoreRow::QuotaSample(r) => &mut r.header,
         CoreRow::ScryMetric(r) => &mut r.header,
         CoreRow::Host(r) => &mut r.header,
@@ -5502,6 +5543,7 @@ async fn a_dequeue_waits_for_an_enqueue_in_flight() {
             .await
             .expect("reads the activity")
             {
+                // test-wait: poll the database session until the deadline.
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
@@ -10075,6 +10117,7 @@ async fn a_failed_compaction_mutation_fails_its_read_and_is_killed_alone() {
         while mutation_count("core_pipeline_range", failed).await == 0
             || mutation_count("migrated", failed).await == 0
         {
+            // test-wait: poll both mutation failures for at most a minute.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -11310,7 +11353,8 @@ fn assert_spans_read_by_their_session(plan: &str, database: &DatabaseName) {
 }
 
 /// Asserts that the call lines' plan `plan`, read into `conditions`, reads exactly the tables
-/// whose rows queue a session's call lines, but the end fact, and the links.
+/// whose rows queue a session's call lines, but the end fact, and the links and the lines a
+/// deletion kept, which no later row changes.
 fn assert_reads_what_queues(plan: &str, conditions: &[(&str, &str)]) {
     let read: BTreeSet<&str> = conditions
         .iter()
@@ -11320,7 +11364,7 @@ fn assert_reads_what_queues(plan: &str, conditions: &[(&str, &str)]) {
         .iter()
         .filter(|&&table| table != CoreTable::SessionEnd)
         .map(|table| table.as_str())
-        .chain([LinkRow::TABLE])
+        .chain([LinkRow::TABLE, scry_schema::CALL_LINE_TABLE])
         .collect();
     assert_eq!(read, queued, "{plan}");
 }
@@ -11387,11 +11431,14 @@ async fn a_sessions_call_lines_read_by_its_own_key() {
     let conditions = key_conditions(&plan);
     assert_reads_what_queues(&plan, &conditions);
     // Each table with the key every read of it carries, and how many of its reads carry another
-    // bound instead: the facets' key doesn't hold their session, so the read of the sessions'
-    // facets shows only the tenant, and the account samples are read by instant, checked below.
+    // bound instead: the facets' key doesn't hold their session, so the reads of the sessions' own
+    // facets and of those their running totals cover show only the tenant, and the account samples
+    // are read by instant, checked below. The kept lines of other sessions' calls are read by those
+    // calls' ids.
     for (table, key, other_bound) in [
         ("core_llm_call", "session_id in", 0),
-        ("core_llm_call_otel", "event_id in", 1),
+        ("core_llm_call_otel", "event_id in", 2),
+        ("core_session_metric", "session_id in", 0),
         ("core_claude_code_api_request", "session_id in", 0),
         ("core_turn", "session_id in", 0),
         ("core_claude_code_llm_call_end", "event_id in", 0),
@@ -11400,6 +11447,7 @@ async fn a_sessions_call_lines_read_by_its_own_key() {
         ("core_link", "unit in", 0),
         ("core_quota_sample", "harness in", 2),
         ("core_codex_llm_call_span", "tenant_id in", 0),
+        ("core_llm_call_line", "session_id in", 1),
     ] {
         let reads: Vec<&str> = conditions
             .iter()
@@ -12282,6 +12330,7 @@ async fn a_purge_deletes_its_match_rows_in_the_transaction_that_ends_it() {
         .await
         .expect("reads the waits")
         {
+            // test-wait: poll lock contention until the deadline.
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
