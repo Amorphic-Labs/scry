@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use tokio::process::Command;
 
+use crate::terminal::Failure;
 use crate::up::STORED_LISTENERS;
 
-const UNIT: &str = "scry.service";
+/// The user unit `scry service install` writes.
+pub(crate) const UNIT: &str = "scry.service";
 
 /// The unit for `exe`, run with the variables in `env`: restart on failure every 10 s, with no
 /// start limit, so a slow Docker never exhausts it. `scry up` itself waits for Docker, which a
@@ -193,7 +195,10 @@ fn write_unit(unit_dir: &Path, exe: &str, env: &[(&str, &str)]) -> anyhow::Resul
 pub(crate) async fn uninstall(unit_dir: &Path) -> anyhow::Result<()> {
     let path = unit_dir.join(UNIT);
     if !path.exists() {
-        bail!("{} is not installed", path.display());
+        bail!(Failure::new(
+            format!("{} is not installed", path.display()),
+            "`scry service install` installs it, and `scry down` stops a scry that runs without it",
+        ));
     }
     systemctl(&["disable", "--now", UNIT]).await?;
     fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;

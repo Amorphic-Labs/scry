@@ -1,12 +1,26 @@
-//! The process's log subscriber.
+//! The process's log subscriber, and the log of the `scry` that runs.
 
+use std::io::IsTerminal as _;
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
+
+use anyhow::{Context as _, bail};
 use scry_server::REPLAY_PROGRESS;
 use scry_store::LOCK_WAITING_STATEMENTS;
+use tokio::process::Command;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+use tracing_subscriber::layer::{Context as LayerContext, Layer, SubscriberExt as _};
 use tracing_subscriber::{EnvFilter, fmt};
+
+use crate::port_holder::PortHolder;
+use crate::service::UNIT;
+use crate::terminal::Failure;
+
+/// The signal that ends a program which writes to a pipe nobody reads.
+const SIGPIPE: i32 = 13;
 
 /// The levels `scry` logs at without `RUST_LOG`: info, and a replay's progress, which the server
 /// emits at debug ([`REPLAY_PROGRESS`]), so the journal shows each batch a replay runs.
@@ -14,8 +28,29 @@ pub(crate) fn default_filter() -> EnvFilter {
     EnvFilter::new(format!("info,{REPLAY_PROGRESS}=debug"))
 }
 
+/// The levels `scry` logs at without `RUST_LOG`, where its log goes: [`default_filter`]'s in the
+/// journal, and info to a terminal or a file, which a person reads from the first start on.
+pub(crate) fn filter() -> EnvFilter {
+    if is_journal() {
+        default_filter()
+    } else {
+        EnvFilter::new("info")
+    }
+}
+
+/// Whether standard error is the journal, whose device and inode systemd names in
+/// `JOURNAL_STREAM`. A shell started in a desktop session inherits the variable, so both must match.
+fn is_journal() -> bool {
+    let Ok(stderr) = std::fs::metadata("/proc/self/fd/2") else {
+        return false;
+    };
+    std::env::var("JOURNAL_STREAM")
+        .is_ok_and(|stream| stream == format!("{}:{}", stderr.dev(), stderr.ino()))
+}
+
 /// The subscriber `scry` logs through: `filter`'s levels, without sqlx's events for advisory lock
-/// statements ([`LockWaits`]), written to `writer`.
+/// statements ([`LockWaits`]), written to `writer`, in colour only where a person watches standard
+/// error: a file or the journal would keep the codes.
 pub(crate) fn subscriber<W>(filter: EnvFilter, writer: W) -> impl Subscriber + Send + Sync
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
@@ -23,7 +58,89 @@ where
     tracing_subscriber::registry()
         .with(filter)
         .with(LockWaits)
-        .with(fmt::layer().with_writer(writer))
+        .with(
+            fmt::layer()
+                .with_writer(writer)
+                .with_ansi(is_coloured())
+                // It would tell of a closed standard error on standard error, and panic.
+                .log_internal_errors(false),
+        )
+}
+
+/// Shows the log of the `scry` that runs, known by the agent's `hook_port`, to its end or, with
+/// `follow`, as it grows: its unit's journal, or the file its standard error goes to. With none
+/// running, it is the service's journal, which holds why the last one stopped.
+pub(crate) async fn show(hook_port: u16, follow: bool) -> anyhow::Result<()> {
+    let holder = tokio::task::spawn_blocking(move || PortHolder::find(hook_port)).await?;
+    let (program, mut args) = match holder {
+        PortHolder::Process { pid, .. } if holder.is_scry() => {
+            let log = format!("/proc/{pid}/fd/2");
+            let kind = std::fs::metadata(&log)
+                .with_context(|| format!("cannot find the log of scry (pid {pid})"))?
+                .file_type();
+            if kind.is_file() {
+                ("tail", vec!["--lines=+1".to_owned(), log])
+            } else if kind.is_socket() {
+                ("journalctl", of_unit(&unit_of(pid)))
+            } else {
+                let (goes, next) = if kind.is_fifo() {
+                    (
+                        "into a pipe, to another program",
+                        "look where that program writes",
+                    )
+                } else if std::fs::read_link(&log).is_ok_and(|log| log == Path::new("/dev/null")) {
+                    (
+                        "nowhere, to `/dev/null`",
+                        "start it with its output in a file",
+                    )
+                } else {
+                    ("to the terminal it runs in", "look there")
+                };
+                bail!(Failure::new(
+                    format!("scry (pid {pid}) keeps no log: it writes {goes}"),
+                    format!(
+                        "{next}, or stop it and run it as a service with `scry service install`"
+                    ),
+                ));
+            }
+        }
+        PortHolder::Process { .. } | PortHolder::Unknown => ("journalctl", of_unit(UNIT)),
+    };
+    args.extend(follow.then(|| "--follow".to_owned()));
+    let status = Command::new(program)
+        .args(args)
+        .status()
+        .await
+        .with_context(|| format!("cannot run {program}"))?;
+    // A reader that closed the output early, as `head` does, has what it wanted.
+    let is_cut_short = status.signal() == Some(SIGPIPE);
+    anyhow::ensure!(
+        status.success() || is_cut_short,
+        "{program} failed ({status})"
+    );
+    Ok(())
+}
+
+/// The arguments with which `journalctl` shows the user unit `unit`.
+fn of_unit(unit: &str) -> Vec<String> {
+    ["--user", "--unit", unit].map(str::to_owned).into()
+}
+
+/// The systemd unit process `pid` runs in, the last part of its control group's path; scry's own
+/// when the path names no service.
+fn unit_of(pid: u32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+        .ok()
+        .and_then(|groups| {
+            let (_, unit) = groups.trim_end().rsplit_once('/')?;
+            unit.ends_with(".service").then(|| unit.to_owned())
+        })
+        .unwrap_or_else(|| UNIT.to_owned())
+}
+
+/// Whether standard error takes colour: it is a terminal and `NO_COLOR` is unset or empty.
+fn is_coloured() -> bool {
+    std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|set| set.is_empty())
 }
 
 /// Drops sqlx's events for the statements that wait for an advisory lock
@@ -33,7 +150,7 @@ where
 struct LockWaits;
 
 impl<S: Subscriber> Layer<S> for LockWaits {
-    fn event_enabled(&self, event: &Event<'_>, _: Context<'_, S>) -> bool {
+    fn event_enabled(&self, event: &Event<'_>, _: LayerContext<'_, S>) -> bool {
         if event.metadata().target() != "sqlx::query" {
             return true;
         }

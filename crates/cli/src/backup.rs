@@ -22,6 +22,7 @@ use crate::docker::{self, ComposeLimit, Part, Volume};
 use crate::files::{self, CLICKHOUSE_DISK_RESERVE_BYTES};
 use crate::secrets::Secrets;
 use crate::site::Site;
+use crate::terminal::Failure;
 use crate::up;
 
 /// ClickHouse's data folder in its container, the mount point of its data volume.
@@ -192,7 +193,10 @@ pub(crate) async fn backup(site: &Site) -> anyhow::Result<PathBuf> {
     lock.refuse_unfinished_restore()?;
     ensure!(
         site.secrets_path().exists(),
-        "scry never started here, so its stores hold nothing to back up"
+        Failure::new(
+            "scry never started here, so its stores hold nothing to back up",
+            "start it with `scry up`",
+        )
     );
     // An upgraded binary can back up before its first start, which would add the new keys.
     Secrets::add_missing(&site.secrets_path())?;
@@ -309,12 +313,17 @@ fn ensure_room(volume_bytes: u64, free_bytes: u64, dir: &Path) -> anyhow::Result
     let needed_tenths = needed_bytes.saturating_mul(10).div_ceil(1 << 30);
     ensure!(
         free_bytes >= needed_bytes,
-        "a backup needs at least {}.{} GiB of free space in {}, which has {}: free some space, or \
-         delete backups there you no longer need",
-        needed_tenths / 10,
-        needed_tenths % 10,
-        dir.display(),
-        InGib(free_bytes),
+        Failure::new(
+            format!(
+                "a backup needs at least {}.{} GiB of free space in {}, which has {}: free some \
+                 space, or delete backups there you no longer need",
+                needed_tenths / 10,
+                needed_tenths % 10,
+                dir.display(),
+                InGib(free_bytes),
+            ),
+            "once there is room, run `scry backup` again",
+        )
     );
     Ok(())
 }
@@ -713,8 +722,10 @@ pub(crate) async fn restore(site: &Site, name: BackupName) -> anyhow::Result<()>
     let backup = backups_dir(site).join(name.to_string());
     ensure!(
         is_whole(&backup, name.kind),
-        "{} holds no whole backup",
-        backup.display()
+        Failure::new(
+            format!("{} holds no whole backup", backup.display()),
+            format!("`ls {}` lists the backups", backups_dir(site).display()),
+        )
     );
     let lock = up::DownLock::take_stopped(site).await?;
 
@@ -818,8 +829,10 @@ async fn put_secrets(site: &Site, backup: &Path) -> anyhow::Result<()> {
         let volume = site.stores().volume(volume);
         ensure!(
             !docker::volume_exists(&volume).await?,
-            "the store volume {volume} exists under other passwords than the backup's: delete \
-             the stores' data with `scry down --delete-data` first"
+            Failure::new(
+                format!("the store volume {volume} exists under other passwords than the backup's"),
+                "delete the stores' data with `scry down --delete-data`, then try again",
+            )
         );
     }
     files::create_private_dir(site.state_dir())?;

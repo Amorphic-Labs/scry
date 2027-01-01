@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use scry_server::{Replay, ReplayRequest, SignInKey};
 
-use crate::loopback::{exchange, failure, parse_response};
+use crate::loopback::{FIND_THE_SESSION, exchange, parse_response, refusal, unreachable};
 use crate::print;
 
 /// How long the server may take to start a replay: it finds a session in the session index and
@@ -32,21 +32,20 @@ pub(crate) async fn replay(
                     REPLAY_TIMEOUT.as_secs()
                 )
             })?
-            .with_context(|| {
-                format!(
-                    "cannot reach the server's admin port {admin_port}: start it with `scry up`"
-                )
-            })?;
+            .with_context(|| unreachable(admin_port))?;
     let Some((status, body)) = parse_response(&response) else {
         bail!("the server's answer isn't an HTTP response");
     };
     if status != 202 {
-        let problem = serde_json::from_str(body).context("the server's problem doesn't parse")?;
-        bail!("{}", failure("replay", status, &problem));
+        let next = match request {
+            ReplayRequest::Session { .. } => FIND_THE_SESSION,
+            ReplayRequest::Owner { .. } => "`scry harnesses` lists each harness by its name",
+            ReplayRequest::All {} => "`scry replay --help` shows how to run it",
+        };
+        return Err(refusal("replay", status, body, next));
     }
     let started = serde_json::from_str(body).context("the server's replay doesn't parse")?;
-    print(started_note(&started));
-    Ok(())
+    print(started_note(&started))
 }
 
 /// The line `scry replay` prints for `started`, a run the server started.

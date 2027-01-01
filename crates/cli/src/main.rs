@@ -19,10 +19,10 @@ mod service;
 mod site;
 mod status;
 mod stdin;
+mod terminal;
 mod up;
 
 use std::ffi::{OsStr, OsString};
-use std::fmt;
 use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -41,8 +41,11 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::config::{Config, xdg_dir};
 use crate::docker::{ComposeLimit, Part};
+use crate::harnesses::Format;
 use crate::secrets::Secrets;
 use crate::site::Site;
+use crate::terminal::{Failure, report};
+pub(crate) use crate::terminal::{eprint, print};
 
 /// glibc keeps the memory a replay or a backfill freed until the process ends: 450 MiB after a
 /// replay of 100,000 lines, against 36 MiB with jemalloc and the settings in
@@ -215,7 +218,7 @@ enum LogPart {
     Clickhouse,
     Postgres,
     Collector,
-    /// The `scry` process itself, as the systemd user service runs it.
+    /// The `scry` that runs: its service's journal, or the file its output goes to.
     Scry,
 }
 
@@ -228,8 +231,8 @@ enum ServiceAction {
 }
 
 fn main() -> ExitCode {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| logs::default_filter());
-    logs::subscriber(filter, std::io::stderr).init();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| logs::filter());
+    logs::subscriber(filter, io::stderr).init();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
@@ -251,16 +254,15 @@ fn main() -> ExitCode {
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprint(format_args!(
-                "scry: cannot start the async runtime: {error}"
-            ));
+            let error = anyhow::Error::from(error).context("cannot start the async runtime");
+            eprint(report(&error));
             return ExitCode::FAILURE;
         }
     };
     match runtime.block_on(run(cli, kept)) {
         Ok(code) => code,
         Err(error) => {
-            eprint(format_args!("scry: {error:#}"));
+            eprint(report(&error));
             ExitCode::FAILURE
         }
     }
@@ -311,7 +313,10 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
     let sign_in_key = || {
         Secrets::read(&site.secrets_path())
             .map(|secrets| secrets.sign_in_key())
-            .context("cannot read the sign-in key, which `scry up` writes when it starts")
+            .context(Failure::new(
+                "cannot read the sign-in key, which scry writes when it first starts",
+                "start it with `scry up`",
+            ))
     };
     match command {
         Command::Up => up::up(&site, kept).await?,
@@ -322,21 +327,23 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         }
         Command::Backup => {
             let folder = backup::backup(&site).await?;
-            print(format_args!("{}\n", folder.display()));
+            print(format_args!("{}\n", folder.display()))?;
         }
         Command::Restore { name } => {
             backup::restore(&site, name).await?;
-            print("restored; start scry again with `scry up` or its service\n");
+            print("restored; start scry again with `scry up` or its service\n")?;
         }
-        Command::Status { server_url: true } => print(format_args!("http://127.0.0.1:{port}\n")),
+        Command::Status { server_url: true } => {
+            print(format_args!("http://127.0.0.1:{port}\n"))?;
+        }
         Command::Status { server_url: false } => {
             let report = status::report(&site).await;
-            print(&report);
+            print(&report)?;
             if !report.is_healthy() {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        Command::Open { key: true } => print(format_args!("{}\n", sign_in_key()?.expose())),
+        Command::Open { key: true } => print(format_args!("{}\n", sign_in_key()?.expose()))?,
         Command::Open { key: false } => {
             open::open(port, &sign_in_key()?).await?;
         }
@@ -350,14 +357,10 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             .await?;
         }
         Command::Harnesses { json } => {
-            let format = if json {
-                harnesses::Format::Json
-            } else {
-                harnesses::Format::Text
-            };
+            let format = if json { Format::Json } else { Format::Text };
             harnesses::harnesses(port, &sign_in_key()?, format).await?;
         }
-        Command::Logs { part, follow } => logs(&site, part, follow).await?,
+        Command::Logs { part, follow } => show_logs(&site, part, follow).await?,
         Command::Service { action } => {
             anyhow::ensure!(
                 site.worktree().is_none(),
@@ -376,10 +379,8 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         }
         Command::Fixture { session, folder } => fixture::fixture(&site, &session, &folder)?,
         Command::Fingerprint => {
-            print(format_args!(
-                "{}\n",
-                read_fingerprint(stdin::Input::new(io::stdin()))?
-            ));
+            let fingerprint = read_fingerprint(stdin::Input::new(io::stdin()))?;
+            print(format_args!("{fingerprint}\n"))?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -400,12 +401,12 @@ async fn manage_service(
                 std::env::var_os(key)
             });
             service::install(&units, &env).await?;
-            print(service::boot_note(service::is_lingering().await));
+            print(service::boot_note(service::is_lingering().await))?;
             print(
                 "Once `scry status` finds every part healthy, `scry open` prints the link to the \
                  web app. If a part stays down, `scry logs scry` says why.\nA service that was \
                  already running keeps its old settings until `systemctl --user restart scry`.\n",
-            );
+            )?;
         }
         ServiceAction::Uninstall => service::uninstall(&units).await?,
     }
@@ -426,24 +427,20 @@ fn confirm_down(
     }
     anyhow::ensure!(
         stdin.is_terminal(),
-        "`scry down --delete-data` deletes {}: pass `--yes` to confirm without a terminal",
-        up::DeletedData(site)
+        Failure::new(
+            format!(
+                "`scry down --delete-data` deletes {}: pass `--yes` to confirm without a terminal",
+                up::DeletedData(site)
+            ),
+            "`scry down --delete-data --yes` deletes without asking",
+        )
     );
     up::confirm_delete_data(site, input, io::stderr())
 }
 
-async fn logs(site: &Site, part: Option<LogPart>, follow: bool) -> anyhow::Result<()> {
-    let follow = if follow { &["--follow"][..] } else { &[] };
+async fn show_logs(site: &Site, part: Option<LogPart>, follow: bool) -> anyhow::Result<()> {
     let container = match part {
-        Some(LogPart::Scry) => {
-            let status = tokio::process::Command::new("journalctl")
-                .args(["--user", "--unit", "scry.service"])
-                .args(follow)
-                .status()
-                .await?;
-            anyhow::ensure!(status.success(), "journalctl failed ({status})");
-            return Ok(());
-        }
+        Some(LogPart::Scry) => return logs::show(site.config().agent.hook_port, follow).await,
         Some(LogPart::Clickhouse) => Some(Part::ClickHouse),
         Some(LogPart::Postgres) => Some(Part::Postgres),
         Some(LogPart::Collector) => Some(Part::Collector),
@@ -454,7 +451,7 @@ async fn logs(site: &Site, part: Option<LogPart>, follow: bool) -> anyhow::Resul
         Some(Part::Collector) | None => site.collector(),
     };
     let mut args = vec!["--profile", "collector", "logs"];
-    args.extend(follow);
+    args.extend(follow.then_some("--follow"));
     args.extend(container.map(Part::service));
     compose
         .run_without_secrets(&args, Stdio::inherit(), ComposeLimit::Unbounded)
@@ -504,16 +501,6 @@ const PIPE_THE_VALUE: &str = "pipe the value to standard input, such as \
 fn read_fingerprint(input: stdin::Input<impl io::Read>) -> anyhow::Result<SecretFingerprint> {
     let value = stdin::read_value(input, PIPE_THE_VALUE)?;
     Ok(SecretFingerprint::of(value.as_bytes()))
-}
-
-#[expect(clippy::print_stdout, reason = "the command's output")]
-fn print(text: impl fmt::Display) {
-    print!("{text}");
-}
-
-#[expect(clippy::print_stderr, reason = "the command reports to its user")]
-fn eprint(text: impl fmt::Display) {
-    eprintln!("{text}");
 }
 
 #[cfg(test)]

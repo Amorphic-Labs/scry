@@ -11,6 +11,7 @@ use serde::Deserialize;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 
+use crate::loopback::unreachable;
 use crate::print;
 
 /// How long `tailscale` may take to print its configuration.
@@ -21,15 +22,13 @@ const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) async fn open(port: u16, key: &SignInKey) -> anyhow::Result<()> {
     TcpStream::connect(("127.0.0.1", port))
         .await
-        .with_context(|| {
-            format!("cannot reach the server's port {port}: start it with `scry up`")
-        })?;
+        .with_context(|| unreachable(port))?;
     let link = key.link(&format!("http://127.0.0.1:{port}"));
     print(format_args!(
         "Open a link to sign that browser in. Each works for 10 minutes.\n\n  On this machine: {link}\n"
-    ));
+    ))?;
     for address in tailscale_addresses(port).await {
-        print(format_args!("  On your tailnet: {}\n", key.link(&address)));
+        print(format_args!("  On your tailnet: {}\n", key.link(&address)))?;
     }
     let has_desktop = ["DISPLAY", "WAYLAND_DISPLAY"]
         .iter()

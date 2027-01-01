@@ -14,6 +14,7 @@ use tokio::process::Command;
 use crate::config::StoresConfig;
 use crate::files;
 use crate::secrets::Secrets;
+use crate::terminal::Failure;
 
 /// One of scry's containers, by its compose service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,12 +392,12 @@ pub(crate) async fn wait_for_docker() -> anyhow::Result<()> {
         })
         .await
         .map_err(|error| match way_out(&error) {
-            Some(way_out) => error.context(way_out),
+            Some(way_out) => error.context(Failure::new("scry can't use Docker", way_out)),
             None => error,
         })?;
     let compose = run(&["compose", "version", "--short"])
         .await
-        .with_context(compose_way_out)?;
+        .with_context(|| Failure::new("cannot read Docker Compose's version", compose_way_out()))?;
     check_compose_version(String::from_utf8_lossy(&compose.stdout).trim())
 }
 
@@ -423,10 +424,13 @@ fn check_compose_version(version: &str) -> anyhow::Result<()> {
         .take(COMPOSE_VERSION_MIN.len())
         .collect();
     if numbers.len() == COMPOSE_VERSION_MIN.len() && numbers.as_slice() < &COMPOSE_VERSION_MIN {
-        bail!(
-            "this machine has Docker Compose {version}: {}",
-            compose_way_out()
-        );
+        bail!(Failure::new(
+            format!(
+                "this machine has Docker Compose {version}: {}",
+                compose_way_out()
+            ),
+            "once it is installed, run `scry up` again",
+        ));
     }
     Ok(())
 }

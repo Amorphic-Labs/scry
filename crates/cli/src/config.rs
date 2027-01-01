@@ -9,6 +9,8 @@ use scry_server::ServerConfig;
 use scry_store::WorktreeSlug;
 use serde::Deserialize;
 
+use crate::terminal::Failure;
+
 /// The whole of `config.toml`. Every key has a default, so the file is optional.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "snake_case")]
@@ -73,23 +75,28 @@ impl Default for CollectorConfig {
     }
 }
 
+/// That scry can't `verb` the config file at `path`.
+fn unusable(verb: &str, path: &Path) -> Failure {
+    Failure::new(
+        format!("cannot {verb} {}", path.display()),
+        "correct the file, or name another with `--config <file>`, then run the command again",
+    )
+}
+
 impl Config {
     /// Reads `path`, which must exist: an explicit `--config` or `SCRY_CONFIG` names it, so a
     /// mistyped path fails instead of being ignored.
     pub(crate) fn load(path: &Path) -> anyhow::Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))
+        let text = std::fs::read_to_string(path).with_context(|| unusable("read", path))?;
+        toml::from_str(&text).with_context(|| unusable("parse", path))
     }
 
     /// Reads `path`; a missing file gives the defaults.
     pub(crate) fn load_or_default(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => {
-                toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))
-            }
+            Ok(text) => toml::from_str(&text).with_context(|| unusable("parse", path)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+            Err(e) => Err(e).with_context(|| unusable("read", path)),
         }
     }
 
