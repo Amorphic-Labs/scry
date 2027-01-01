@@ -1,5 +1,6 @@
 import type {
   MetricResponseOutput,
+  UncountedListOutput,
   UsageFigureOutput,
   UsageFigurePeriodOutput,
   UsageFiguresOutput,
@@ -16,7 +17,7 @@ import ChevronDownIcon from "lucide-react/icons/chevron-down";
 import ChevronRightIcon from "lucide-react/icons/chevron-right";
 import type { z } from "zod";
 import { useIsBelow, useIsPhone } from "#/lib/breakpoints";
-import { useDeferredValue } from "react";
+import { useDeferredValue, useState } from "react";
 import type { ReactNode } from "react";
 import { MoneySplit, RANGE_NAME } from "#/components/ui/money-split";
 import type { PeriodSpend } from "#/components/ui/money-split";
@@ -41,6 +42,7 @@ import {
 } from "#/components/ui/dropdown-menu";
 import { ContextNumber } from "#/components/ui/context-number";
 import { HistoryImportNotice } from "#/components/history-import-notice";
+import { UncountedSheet } from "#/components/uncounted-sheet";
 import { HeaderActions } from "#/components/shell/header-slots";
 import { Panel } from "#/components/ui/panel";
 import { InfoTip, WarningTip } from "#/components/ui/info-tip";
@@ -74,6 +76,7 @@ import {
 import { browserTimeZone, useMetricTimeZone } from "#/lib/time-zone";
 import { failureOf, panelState } from "#/lib/refresh-failure";
 import { runningCountText, runningSessionsOptions } from "#/lib/running-sessions";
+import { uncountedLine, uncountedOptions } from "#/lib/uncounted";
 import { queryPanelState } from "#/lib/query-panel-state";
 import type { Failure, QueryRead } from "#/lib/refresh-failure";
 import { ActivityByHour } from "./activity-by-hour";
@@ -102,6 +105,7 @@ import {
   groupingsOf,
   tokenMix,
   unpricedLine,
+  unpricedRestLine,
   overallValues,
   wholeSeries,
 } from "./usage-data";
@@ -663,10 +667,34 @@ function SplitToken({
   );
 }
 
-/** What spend leaves out as figure gaps: unpriced calls, and the coverage read when it failed. */
-function spendGapsOf(unpriced: string | null, coverageFailure: Failure | null): FigureGap[] {
+/** What every total leaves out as figure gaps: the replies and files scry can't read. */
+function uncountedGapsOf(
+  list: UncountedListOutput | undefined,
+  failure: Failure | null,
+  onShow: () => void,
+): FigureGap[] {
+  if (failure !== null) {
+    return [
+      {
+        reason: `What isn't counted couldn't load: ${failure.message}`,
+        onRetry: failure.onRetry,
+      },
+    ];
+  }
+  const reason =
+    list === undefined
+      ? null
+      : uncountedLine(list.reply_count, list.paths.length, list.record_count);
+  return reason === null ? [] : [{ reason, onShow }];
+}
+
+/** What spend leaves out as figure gaps: unpriced usage, and the coverage read when it failed. */
+function spendGapsOf(
+  unpriced: ReadonlyArray<string | null>,
+  coverageFailure: Failure | null,
+): FigureGap[] {
   return [
-    unpriced === null ? null : { reason: unpriced },
+    ...unpriced.map((reason) => (reason === null ? null : { reason })),
     // Without coverage, spend can't say what it leaves out, so it says that instead.
     coverageFailure === null
       ? null
@@ -680,6 +708,8 @@ function spendGapsOf(unpriced: string | null, coverageFailure: Failure | null): 
 /** What each figure's notes read from the page's answers. */
 interface FigureNotesInput {
   readonly isCompared: boolean;
+  /** What every total leaves out. */
+  readonly uncounted: readonly FigureGap[];
   /** The money's basis, its split, the compared period's, what coverage found and what spend leaves out. */
   readonly spend: {
     readonly basis: SpendBasis;
@@ -691,12 +721,16 @@ interface FigureNotesInput {
 }
 
 /** Each figure's own lines beside its value. */
-function figureNotesOf({ spend, isCompared }: FigureNotesInput): Record<FigureId, FigureNotes> {
+function figureNotesOf({
+  spend,
+  isCompared,
+  uncounted,
+}: FigureNotesInput): Record<FigureId, FigureNotes> {
   return {
     spend:
       spend.amounts === null
         ? // Empty while spend loads, so its pending figure keeps the note's line.
-          { note: "", gaps: spend.gaps }
+          { note: "", gaps: [...spend.gaps, ...uncounted] }
         : {
             // A basis without billing unknown names it in the note, short as a cell names it. A
             // change takes the value row, which leaves the note too little room beside the label,
@@ -712,14 +746,14 @@ function figureNotesOf({ spend, isCompared }: FigureNotesInput): Record<FigureId
                 aborted={spend.covered === null ? null : abortedNote(spend.covered)}
               />
             ),
-            gaps: spend.gaps,
+            gaps: [...spend.gaps, ...uncounted],
           },
     tokens: {
       note: null,
-      info: "Output, uncached input and cache writes from recorded model calls. Cache reads count in Cache hit. Grok Build SDK token counts appear by turn in Sessions.",
-      gaps: [],
+      info: "Output, uncached input and cache writes, including tokens from calls the transcript does not list. Only listed calls count toward Calls. Cache reads count in Cache hit. Grok Build SDK token counts appear by turn in Sessions.",
+      gaps: uncounted,
     },
-    calls: { note: null, gaps: [] },
+    calls: { note: null, gaps: uncounted },
     sessions: {
       note: null,
       info: "Every session with a model call in this range, each subagent counted on its own. The Sessions page lists top-level sessions that started in the range.",
@@ -764,6 +798,8 @@ export function UsagePage() {
   const isPhone = useIsPhone();
   const figuresQuery = useUsageFigures(timeWindow, nowMs, timeZone, "usage");
   const coverageQuery = useQuery(metricTotalOptions(timeWindow, nowMs, "usage.coverage"));
+  const uncountedQuery = useQuery(uncountedOptions(timeWindow, nowMs));
+  const [isUncountedOpen, setIsUncountedOpen] = useState(false);
   // The sessions panel sits below the fold, so it reads once it shows.
   const [sessionsRef, hasSessionsShown] = useHasShown();
   const [quotaRef, hasQuotaShown] = useHasShown();
@@ -838,7 +874,18 @@ export function UsagePage() {
   const covered = coverageQuery.data === undefined ? null : coverage(coverageQuery.data.data);
   // Only a first load: a failed refresh keeps its coverage and joins the page's one error line.
   const coverageFailure = covered === null ? failureOf([coverageQuery]) : null;
-  const unpriced = covered === null ? null : unpricedLine(covered);
+  const unpricedTokens = figuresData?.figures.find(
+    ({ metric }) => metric === "usage.unpriced_tokens",
+  );
+  const unpriced =
+    covered === null
+      ? []
+      : [
+          unpricedLine(covered),
+          unpricedTokens === undefined
+            ? null
+            : unpricedRestLine(unpricedTokens.current.total, covered),
+        ];
   const spendGaps = spendGapsOf(unpriced, coverageFailure);
   const hasCalls = (callsAnswer?.current.total.series.length ?? 0) > 0;
   // A range with calls may still hold nothing of one basis, such as plan value on an API key.
@@ -854,8 +901,14 @@ export function UsagePage() {
     noCacheMessage: hasCalls ? `No cache reads reported ${inRange}` : emptyMessage,
     newLabel,
   };
+  const uncounted = uncountedQuery.data?.data;
   const figureNotes = figureNotesOf({
     isCompared,
+    uncounted: uncountedGapsOf(
+      uncounted,
+      uncounted === undefined ? failureOf([uncountedQuery]) : null,
+      () => setIsUncountedOpen(true),
+    ),
     spend: { basis, amounts: spendAmounts, compared: comparedSpend, covered, gaps: spendGaps },
   });
   const figures = FIGURE_IDS.map((id) =>
@@ -897,6 +950,7 @@ export function UsagePage() {
   const shownQueries: QueryRead[] = [
     figuresQuery,
     coverageQuery,
+    uncountedQuery,
     lastHourQuery,
     runningQuery,
     sessionsQuery,
@@ -926,6 +980,13 @@ export function UsagePage() {
     // The page's landmark; the shell's `#main` around it is the skip link's target.
     <main className="flex flex-col section-gap page-grid">
       <h1 className="sr-only">Usage</h1>
+      {isUncountedOpen && uncountedQuery.data !== undefined && (
+        <UncountedSheet
+          params={uncountedQuery.data.params}
+          list={uncountedQuery.data.data}
+          onClose={() => setIsUncountedOpen(false)}
+        />
+      )}
       <HistoryImportNotice />
       <HeaderActions>
         <LiveLine query={lastHourQuery} running={running} isStale={isPageStale} isInHeader />

@@ -7,7 +7,7 @@ use scry_query::{
     CALL_LINES_CONSUMER, CompiledQuery, SESSION_STEPS_CONSUMER, TenantCondition, current_links_sql,
     priced_call_lines_sql, stored_session_steps_sql,
 };
-use scry_schema::{EventId, HarnessKind, SessionId, TenantId};
+use scry_schema::{EventId, HarnessKind, SessionId, TenantId, UsageSource};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -236,9 +236,11 @@ pub struct TurnCostRow {
     pub priced_line_count: u64,
     /// Actual line records whose price is unknown.
     pub unpriced_line_count: u64,
+    /// Where the lines' tokens come from.
+    pub source: UsageSource,
 }
 
-/// Actual priced iteration lines for `sessions`, grouped by owner, captured turn and model.
+/// Actual priced iteration lines for `sessions`, grouped by owner, captured turn, model and source.
 ///
 /// Missing batches produce no rows; they never manufacture zero cost or an unpriced line.
 pub fn turn_costs(tenant: TenantId, sessions: &[SessionId]) -> CompiledQuery<TurnCostRow> {
@@ -260,8 +262,9 @@ pub fn turn_costs(tenant: TenantId, sessions: &[SessionId]) -> CompiledQuery<Tur
         format!(
             "SELECT lower(hex(cost_session)) AS session_id, lower(hex(cost_turn)) AS turn_id, \
                 nullIf(iteration_model, '') AS model, included_nano_usd, overflow_nano_usd, \
-                metered_nano_usd, unknown_nano_usd, priced_line_count, unpriced_line_count \
+                metered_nano_usd, unknown_nano_usd, priced_line_count, unpriced_line_count, source \
              FROM (SELECT lines.session_id AS cost_session, lines.turn_id AS cost_turn, \
+                toString(lines.source) AS source, \
                 if(lines.iteration IS NULL, nullIf(lines.model, ''), \
                     if(models.captured_model = lines.model, nullIf(models.captured_model, ''), NULL)) \
                     AS iteration_model, \
@@ -274,8 +277,8 @@ pub fn turn_costs(tenant: TenantId, sessions: &[SessionId]) -> CompiledQuery<Tur
                 FROM {lines} AS lines LEFT JOIN {models} AS models \
                     ON models.model_session = lines.session_id AND models.model_call = lines.llm_call_id \
                     AND models.model_iteration = lines.iteration \
-                GROUP BY cost_session, cost_turn, iteration_model) \
-             ORDER BY session_id, turn_id, model"
+                GROUP BY cost_session, cost_turn, iteration_model, source) \
+             ORDER BY session_id, turn_id, model, source"
         ),
         vec![TenantCondition::param(tenant), session_ids_param(sessions)],
     )
@@ -363,6 +366,11 @@ pub enum UnattributedReason {
     MissingLaunchEvidence,
     /// A launch or delegate has no retained owning turn.
     MissingTurn,
+    /// Claude Code's running total counts the tokens and its transcripts list no call with them, such
+    /// as a compaction's.
+    Unlisted,
+    /// A Codex rollout's running total counts the tokens, of no known model or turn.
+    Unexplained,
     /// Distinct recorded paths compete, even when they would name the same turn.
     AmbiguousPath,
     /// The recorded path touches a cycle.
@@ -698,8 +706,9 @@ pub struct TurnCostGroup {
 
 /// `costs` grouped by allocation, origin and model, unattributed groups first.
 ///
-/// The viewed session's own lines keep their captured turn, or [`UnattributedReason::MissingTurn`]
-/// without one; a descendant's lines take its `allocations` entry, or
+/// The viewed session's own lines keep their captured turn, or without one say why: what a running
+/// total counts past the session's calls never has one, and any other line has
+/// [`UnattributedReason::MissingTurn`]. A descendant's lines take its `allocations` entry, or
 /// [`UnattributedReason::MissingLaunchEvidence`] without one. Every amount and line count is kept.
 pub fn turn_cost_groups(
     viewed: SessionId,
@@ -711,7 +720,13 @@ pub fn turn_cost_groups(
         let (allocation, origin) =
             if row.session_id == viewed {
                 let allocation = row.turn_id.map_or(
-                    TurnAllocation::Unattributed(UnattributedReason::MissingTurn),
+                    TurnAllocation::Unattributed(match row.source {
+                        UsageSource::Recorded | UsageSource::WorkedOut => {
+                            UnattributedReason::MissingTurn
+                        }
+                        UsageSource::Unexplained => UnattributedReason::Unexplained,
+                        UsageSource::Unlisted => UnattributedReason::Unlisted,
+                    }),
                     TurnAllocation::Turn,
                 );
                 (allocation, TurnCostOrigin::Own)
@@ -1046,7 +1061,33 @@ mod tests {
             unknown_nano_usd: amounts[3],
             priced_line_count: prices[0],
             unpriced_line_count: prices[1],
+            source: UsageSource::Recorded,
         }
+    }
+
+    #[test]
+    fn what_a_running_total_counts_past_the_calls_says_so_instead_of_lacking_a_turn() {
+        let of = |source: UsageSource| TurnCostRow {
+            source,
+            ..cost(1, None, Some("model"), [0, 0, 1, 0], [1, 0])
+        };
+        let groups = turn_cost_groups(
+            session(1),
+            UsageSource::ALL.iter().copied().map(of).collect(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| (group.allocation, group.priced_line_count))
+                .collect::<Vec<_>>(),
+            [
+                (UnattributedReason::MissingTurn, 2),
+                (UnattributedReason::Unlisted, 1),
+                (UnattributedReason::Unexplained, 1),
+            ]
+            .map(|(reason, lines)| (TurnAllocation::Unattributed(reason), lines))
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@
  */
 import * as zod from 'zod';
 
-export const TurnCostReason = zod.enum(['missing_launch_evidence', 'missing_turn', 'ambiguous_path', 'cycle']).describe('Why known usage cannot be assigned to a proved originating turn.')
+export const TurnCostReason = zod.enum(['missing_launch_evidence', 'missing_turn', 'unlisted', 'unexplained', 'ambiguous_path', 'cycle']).describe('Why known usage cannot be assigned to a proved originating turn.')
 
 export type TurnCostReason = zod.input<typeof TurnCostReason>;
 export type TurnCostReasonOutput = zod.output<typeof TurnCostReason>;

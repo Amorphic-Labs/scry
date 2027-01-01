@@ -12,7 +12,7 @@ export const TurnCostAllocation = zod.union([zod.object({
   "turn_id": zod.string()
 }).describe('The viewed session\'s own captured turn, or a descendant\'s unique originating launch turn.'),zod.object({
   "kind": zod.enum(['unattributed']),
-  "reason": zod.enum(['missing_launch_evidence', 'missing_turn', 'ambiguous_path', 'cycle']).describe('Why known usage cannot be assigned to a proved originating turn.')
+  "reason": zod.enum(['missing_launch_evidence', 'missing_turn', 'unlisted', 'unexplained', 'ambiguous_path', 'cycle']).describe('Why known usage cannot be assigned to a proved originating turn.')
 }).describe('Known usage kept without a turn; distinct from missing prices or processing observations.')]).describe('Where grouped usage is allocated: a proved originating turn, or the reason it has none.')
 
 export type TurnCostAllocation = zod.input<typeof TurnCostAllocation>;

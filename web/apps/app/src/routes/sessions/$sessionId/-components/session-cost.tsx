@@ -40,6 +40,7 @@ import {
   TOKEN_BUCKETS,
   contextChart,
   costliestCalls,
+  hasOwnBar,
   turnCostChart,
 } from "./cost-figures";
 import type { CostliestCall, TurnCostData, UnattributedCost } from "./cost-figures";
@@ -213,6 +214,7 @@ export function SessionCost({
                     totalSplit: turnCost.totalSplit,
                   },
                 }}
+                showLastLabel={turnCost.unattributed.some(({ reason }) => hasOwnBar(reason))}
                 label={`${SPEND_BASIS_NAMES[basis]} by turn`}
                 size="fill"
                 emptyMessage={
@@ -286,6 +288,8 @@ function ChartSkeleton({ label, size }: { label: string; size: "context" | "defa
 const UNATTRIBUTED_NAMES = {
   missing_launch_evidence: "Launch evidence missing",
   missing_turn: "Turn unavailable",
+  unlisted: "Not listed by Claude Code",
+  unexplained: "Model and day unknown",
   ambiguous_path: "Multiple recorded paths",
   cycle: "Cycle in recorded path",
 } as const satisfies Record<UnattributedCost["reason"], string>;
@@ -328,10 +332,12 @@ function turnCostCaveats(
           `${moneyText("unknown", dollarAmounts(turnCost.knownCost).unknown)} ${BILLING_NAMES.unknown.toLowerCase()} counts only toward the total, so the bars leave it out.`,
         ]
       : []),
-    ...turnCost.unattributed.map(
-      (cost) =>
-        `${cost.pricedLineCount === 0 ? "Unpriced cost" : spendText(dollarAmounts(cost.cost), basis)} has no turn (${UNATTRIBUTED_NAMES[cost.reason].toLowerCase()}), so the bars leave it out.`,
-    ),
+    ...turnCost.unattributed
+      .filter(({ reason }) => !hasOwnBar(reason))
+      .map(
+        (cost) =>
+          `${cost.pricedLineCount === 0 ? "Unpriced cost" : spendText(dollarAmounts(cost.cost), basis)} has no turn (${UNATTRIBUTED_NAMES[cost.reason].toLowerCase()}), so the bars leave it out.`,
+      ),
     ...missing
       .filter(([count]) => count > 0)
       .map(
@@ -380,8 +386,10 @@ function TurnCostInfo({
       <p>{countOf(unpricedLineCount, "unpriced usage line")} left out.</p>
       {unattributed.map((cost) => (
         <p key={cost.reason}>
-          No turn ({UNATTRIBUTED_NAMES[cost.reason].toLowerCase()}):{" "}
-          {countOf(cost.pricedLineCount, "priced line")},{" "}
+          {hasOwnBar(cost.reason)
+            ? UNATTRIBUTED_NAMES[cost.reason]
+            : `No turn (${UNATTRIBUTED_NAMES[cost.reason].toLowerCase()})`}
+          : {countOf(cost.pricedLineCount, "priced line")},{" "}
           {countOf(cost.unpricedLineCount, "unpriced line")}.
         </p>
       ))}
