@@ -10,7 +10,7 @@ use chrono::NaiveDate;
 use scry_schema::{Speed, UsageSource};
 use serde::{Serialize, Serializer};
 
-use crate::catalog::model_name;
+use crate::catalog::{model_name, rule_name};
 use crate::{CatalogPrice, PriceCatalog, PriceSpeed, PromptTier, TokenBucket, price_catalog};
 
 /// An exact dollar amount in units of 10⁻¹⁵ dollars.
@@ -135,11 +135,17 @@ pub struct Rates<'a> {
 impl Rates<'_> {
     /// No cost when a nonempty bucket has no rate or a cache write has no lifetime.
     pub fn cost(self, tokens: Tokens) -> Option<Cost> {
-        if tokens.0[5] != 0 {
+        tokens.cost(self.prices)
+    }
+}
+
+impl Tokens {
+    pub(crate) fn cost(self, prices: [Option<u64>; 5]) -> Option<Cost> {
+        if self.0[5] != 0 {
             return None;
         }
         let mut cost = Cost(0);
-        for (count, price) in tokens.0.into_iter().zip(self.prices) {
+        for (count, price) in self.0.into_iter().zip(prices) {
             if count != 0 {
                 cost.0 += u128::from(count) * u128::from(price?);
             }
@@ -151,7 +157,15 @@ impl Rates<'_> {
 #[derive(Clone, Debug, Default)]
 struct Model {
     prices: Vec<(bool, CatalogPrice)>,
-    sizes: Vec<(NaiveDate, Option<u64>, Option<u64>)>,
+    sizes: Vec<Size>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Size {
+    own: bool,
+    from: NaiveDate,
+    window: Option<u64>,
+    long_above: Option<u64>,
 }
 
 /// An immutable catalog with dated overrides. A person's price stays in force
@@ -165,22 +179,23 @@ pub struct PriceBook {
 
 impl From<&PriceCatalog> for PriceBook {
     fn from(catalog: &PriceCatalog) -> Self {
-        let mut book = Self::default();
+        let mut book = Self::from_rules(catalog.models().iter().flat_map(|model| {
+            model
+                .rules()
+                .iter()
+                .map(|rule| (rule.pattern(), model.id()))
+        }));
         for model in catalog.models() {
-            for rule in model.rules() {
-                book.names
-                    .entry(rule.name().into())
-                    .or_insert_with(|| model.id().into());
-            }
             book.models.insert(
                 model.id().into(),
                 Model {
                     prices: model.prices.iter().cloned().map(|p| (false, p)).collect(),
-                    sizes: vec![(
-                        model.effective_from,
-                        model.context_window_tokens,
-                        model.long_prompt_above_tokens,
-                    )],
+                    sizes: vec![Size {
+                        own: false,
+                        from: model.effective_from,
+                        window: model.context_window_tokens,
+                        long_above: model.long_prompt_above_tokens,
+                    }],
                 },
             );
         }
@@ -189,6 +204,19 @@ impl From<&PriceCatalog> for PriceBook {
 }
 
 impl PriceBook {
+    /// An unpriced book with the (pattern, model) pairs of a stored catalog,
+    /// in rule order. Add the rates and model sizes from the same snapshot with [`Self::with`].
+    pub fn from_rules<'a>(rules: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut book = Self::default();
+        for (pattern, model) in rules {
+            book.names
+                .entry(rule_name(pattern).into())
+                .or_insert_with(|| model.into());
+            book.models.entry(model.into()).or_default();
+        }
+        book
+    }
+
     /// The one book shared by readers without overrides.
     pub fn built_in() -> &'static Self {
         static BOOK: LazyLock<PriceBook> = LazyLock::new(|| price_catalog().into());
@@ -214,12 +242,12 @@ impl PriceBook {
                     from,
                     window,
                     long_above,
-                } => book
-                    .models
-                    .entry(model)
-                    .or_default()
-                    .sizes
-                    .push((from, window, long_above)),
+                } => book.models.entry(model).or_default().sizes.push(Size {
+                    own: true,
+                    from,
+                    window,
+                    long_above,
+                }),
             }
         }
         book
@@ -245,8 +273,16 @@ impl PriceBook {
 
     /// Rates on a UTC day. An unknown model has no rates. A known model can lack
     /// some or all prices for this day, speed and prompt size.
-    pub fn rates<'a>(&'a self, key: PricedCallKey<'_>, day: NaiveDate) -> Option<Rates<'a>> {
-        let name = self
+    pub fn rates(&self, key: PricedCallKey<'_>, day: NaiveDate) -> Option<Rates<'_>> {
+        self.selection(key, day).map(|(rates, _)| rates)
+    }
+
+    pub(crate) fn selection(
+        &self,
+        key: PricedCallKey<'_>,
+        day: NaiveDate,
+    ) -> Option<(Rates<'_>, Option<u64>)> {
+        let target = self
             .aliases
             .get(key.model)
             .and_then(|entries| {
@@ -255,7 +291,10 @@ impl PriceBook {
                     .filter(|(from, _)| *from <= day)
                     .max_by_key(|(from, _)| *from)
             })
-            .map_or(key.model, |(_, target)| target.as_ref());
+            .map(|(_, target)| target.as_ref());
+        let name = target.unwrap_or(key.model);
+        // A mapping can name a model with no prices. Only the alias sees that name.
+        let unpriced = Model::default();
         let (id, model) = self
             .named(name, day)
             .or_else(|| self.named(&model_name(name), day))
@@ -263,13 +302,16 @@ impl PriceBook {
                 self.models
                     .get_key_value(name)
                     .map(|(id, model)| (id.as_ref(), model))
-            })?;
-        let (_, window, long_above) = model
+            })
+            .or_else(|| target.map(|name| (name, &unpriced)))?;
+        let Size {
+            window, long_above, ..
+        } = model
             .sizes
             .iter()
             .copied()
-            .filter(|(from, ..)| *from <= day)
-            .max_by_key(|(from, ..)| *from)
+            .filter(|size| size.from <= day)
+            .max_by_key(|size| (size.own, size.from))
             .unwrap_or_default();
         let tier =
             if key.source.is_call() && long_above.is_some_and(|limit| key.prompt_tokens > limit) {
@@ -299,12 +341,15 @@ impl PriceBook {
                 *slot = Some((rank, price.nano_usd_per_mtok));
             }
         }
-        Some(Rates {
-            model: id,
-            tier,
-            window,
-            prices: best.map(|p| p.map(|(_, price)| price)),
-        })
+        Some((
+            Rates {
+                model: id,
+                tier,
+                window,
+                prices: best.map(|p| p.map(|(_, price)| price)),
+            },
+            long_above,
+        ))
     }
 }
 
@@ -336,6 +381,26 @@ mod tests {
                 Some(model.id())
             );
         }
+    }
+
+    #[test]
+    fn a_future_alias_does_not_register_its_target_today() {
+        let from = "2027-01-01".parse::<NaiveDate>().expect("day");
+        let book = PriceBook::default().with([PriceEntry {
+            model: "route".into(),
+            kind: PriceKind::Change,
+            row: PriceRow::Alias {
+                from,
+                target: "unknown".into(),
+            },
+        }]);
+        assert_eq!(
+            book.rates(key("unknown"), from.pred_opt().expect("day")),
+            None
+        );
+        let mapped = book.rates(key("route"), from).expect("named by the alias");
+        assert_eq!(mapped.model, "unknown");
+        assert_eq!(mapped.prices, [None; 5]);
     }
 
     #[test]
@@ -379,6 +444,32 @@ mod tests {
             r#""0.000000000000001""#
         );
         assert_eq!(rates.cost(Tokens([0, 0, 0, 0, 0, 1])), None);
+    }
+
+    #[test]
+    fn a_newer_catalog_size_preserves_a_user_override() {
+        let model = "claude-opus-5-6";
+        let book = PriceBook::built_in().with([PriceEntry {
+            kind: PriceKind::Change,
+            model: model.into(),
+            row: PriceRow::Size {
+                from: "2026-10-01".parse().expect("a day"),
+                window: Some(200),
+                long_above: None,
+            },
+        }]);
+        let day = "2026-12-22".parse().expect("a day");
+        assert_eq!(
+            PriceBook::built_in()
+                .rates(key(model), day)
+                .expect("model")
+                .window,
+            Some(1_000_000)
+        );
+        assert_eq!(
+            book.rates(key(model), day).expect("model").window,
+            Some(200)
+        );
     }
 
     #[test]

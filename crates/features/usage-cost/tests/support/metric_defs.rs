@@ -201,8 +201,7 @@ pub(crate) fn store_checked(ch: &HttpClickHouse, tenant: TenantId) {
             "{key:?} on {}",
             line.day
         );
-        let cost = line
-            .counts
+        let cost = line.counts[..5]
             .iter()
             .any(Option::is_some)
             .then(|| rates.cost(tokens))
@@ -216,7 +215,8 @@ pub(crate) fn store_checked(ch: &HttpClickHouse, tenant: TenantId) {
     }
 }
 
-/// Read the test's additional price rows, never SQL's choice of a rate for a call.
+/// Read the rows of this database, never SQL's choice of a rate for a call.
+/// A test can seed only a few models, or no prices at all.
 fn stored_prices(ch: &HttpClickHouse) -> scry_count::PriceBook {
     use scry_count::{CatalogPrice, PriceBook, PriceEntry, PriceKind, PriceRow};
 
@@ -242,15 +242,24 @@ fn stored_prices(ch: &HttpClickHouse) -> scry_count::PriceBook {
         model: Box<str>,
     }
 
+    #[derive(serde::Deserialize)]
+    struct Rule {
+        pattern: String,
+        model: String,
+    }
+    let rules = ch.fetch_rows(&CompiledQuery::<Rule>::new(
+        "SELECT pattern, model FROM dict_model_rules ORDER BY position",
+        Vec::new(),
+    ));
     let rates = ch.fetch_rows(&CompiledQuery::<Rate>::new(
         "SELECT model, bucket, speed, service_tier, region, prompt_tier, range_start AS effective_from, \
-         nano_usd_per_mtok FROM dictionary('dict_prices')", Vec::new()));
+         nano_usd_per_mtok FROM dict_prices", Vec::new()));
     let sizes = ch.fetch_rows(&CompiledQuery::<Size>::new(
-        "SELECT * FROM dictionary('dict_models')",
+        "SELECT * FROM dict_models",
         Vec::new(),
     ));
     let aliases = ch.fetch_rows(&CompiledQuery::<Mapping>::new(
-        "SELECT * FROM dictionary('dict_model_aliases')",
+        "SELECT * FROM dict_model_aliases",
         Vec::new(),
     ));
     let mut entries = Vec::new();
@@ -282,5 +291,6 @@ fn stored_prices(ch: &HttpClickHouse) -> scry_count::PriceBook {
             },
         });
     }
-    PriceBook::built_in().with(entries)
+    PriceBook::from_rules(rules.iter().map(|r| (r.pattern.as_str(), r.model.as_str())))
+        .with(entries)
 }

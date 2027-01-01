@@ -403,7 +403,9 @@ impl PriceCatalog {
             .collect();
         for (place, model) in models.iter().enumerate() {
             for rule in &model.rules {
-                by_name.entry(rule.name().into()).or_insert(place);
+                by_name
+                    .entry(rule_name(rule.pattern()).into())
+                    .or_insert(place);
             }
         }
         Self { models, by_name }
@@ -489,12 +491,12 @@ impl CatalogModel {
     }
 }
 
-impl MatchRule {
-    /// The name it gives its model: its pattern without the separator some end with.
-    pub(crate) fn name(&self) -> &str {
-        self.pattern().trim_end_matches(['-', '@'])
-    }
+/// A rule's pattern without the separator some end with.
+pub(crate) fn rule_name(pattern: &str) -> &str {
+    pattern.trim_end_matches(['-', '@'])
+}
 
+impl MatchRule {
     /// Its kind as `model_rules` stores it: `equals`, `starts_with` or `contains`.
     pub const fn kind(&self) -> &'static str {
         match self {
