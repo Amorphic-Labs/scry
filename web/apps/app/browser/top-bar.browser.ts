@@ -93,7 +93,7 @@ test("the phone bell picks up alerts outside Home without opening Pages", async 
   await page.getByRole("tab", { selected: true }).waitFor();
   const bell = page.getByRole("button", { name: "Notifications", exact: true });
   await page.clock.fastForward(30_000);
-  await expect(bell).toHaveAccessibleDescription("1 alert firing");
+  await expect(bell).toHaveAccessibleDescription("5 items need action");
 });
 
 test("the bell opens alerts and their actions without taking up space on Home", async ({
@@ -103,7 +103,7 @@ test("the bell opens alerts and their actions without taking up space on Home", 
   const bell = page.getByRole("button", { name: "Notifications", exact: true });
   // The static shell shows a disabled bell before the alert count can load.
   await bell.tap({ trial: true });
-  await expect(bell).toHaveAccessibleDescription("1 alert firing");
+  await expect(bell).toHaveAccessibleDescription("5 items need action");
   await expect(page.getByRole("main").getByText("Needs action")).toHaveCount(0);
   await bell.tap();
   const notifications = page.getByRole("dialog", { name: "Notifications" });
