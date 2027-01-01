@@ -27,7 +27,8 @@ def clock():
     start = os.environ.get("START")
     if not start:
         return {}
-    return {"FAKETIME": "@" + start, "FAKETIME_DONT_FAKE_MONOTONIC": "1",
+    # A file keeps the time a test gave it: only the clock is shifted.
+    return {"FAKETIME": "@" + start, "FAKETIME_DONT_FAKE_MONOTONIC": "1", "NO_FAKE_STAT": "1",
             "LD_PRELOAD": LIBRARY}
 
 
