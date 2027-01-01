@@ -449,7 +449,7 @@ pub const CALL_LINES_READS: [CoreTable; 14] = [
 /// Until it is, a kept line also stands for the call wherever an OTel facet of it counts as one, as
 /// a Claude Code subagent's does in the session that ran it. No call's row is ever a remainder's, and
 /// a total still holds what a deletion took from its tree, so a tree a deletion reached keeps the
-/// remainders it has and gets no new one ([`totals_sql`]).
+/// remainders it has and gets no new one (`totals_sql`).
 pub fn call_lines_insert_sql(sessions: &str) -> String {
     lines_insert_sql(sessions, false)
 }
