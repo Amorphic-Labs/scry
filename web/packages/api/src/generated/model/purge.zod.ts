@@ -24,7 +24,7 @@ export const Purge = zod.object({
   "ended_at": zod.iso.datetime({"offset":true}).nullable().describe('When no old byte of what it removes was left: its last step done and the partitions it\ntouched rewritten; null until then.'),
   "id": zod.uuid().describe('The purge, the same id as its run in the pipeline lag\'s `replays`.'),
   "requested_at": zod.iso.datetime({"offset":true}).describe('When.'),
-  "requested_by": zod.string().describe('Who asked: `local` for the install\'s one person, or `expiry` for a session deleted because\n`delete_sessions_after_days` had passed since its last activity.'),
+  "requested_by": zod.string().describe('Who asked: `local` for the install\'s one person, `expiry` for a session deleted because\n`delete_sessions_after_days` had passed since its last activity, or `returned` for one a\nperson had deleted that came back, as with a restored backup.'),
   "stall": zod.union([zod.object({
   "kind": zod.enum(['failing', 'waiting', 'low_disk']).describe('Whether it last failed, a step waits, or the runner paused for disk.'),
   "reason": zod.string().describe('The latest failure\'s error with its causes, what the waiting step waits for, or how much\ndisk ClickHouse has free past its reserve against what a replay keeps free.'),

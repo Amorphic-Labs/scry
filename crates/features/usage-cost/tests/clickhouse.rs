@@ -111,9 +111,9 @@ fn tokens_reads_its_range_with_unknown_values_as_null() {
 
     // Every dimension: model, kind, harness and speed, then billing kind, account, account kind,
     // starter and person, which with no account, quota samples or billing facet are `unknown` and
-    // null.
+    // null, and source.
     let line = |start: &str, dimensions: &[Option<&str>], samples, tokens| {
-        let attributed = [Some("unknown"), None, None, None, None];
+        let attributed = [Some("unknown"), None, None, None, None, Some("recorded")];
         let all: Vec<_> = dimensions.iter().chain(&attributed).copied().collect();
         row(start, &all, samples, tokens)
     };
@@ -423,7 +423,7 @@ fn priced_filtered(id: &'static str, filter: Filter) -> Fixture {
 }
 
 /// A fixture for every metric the feature defines.
-static FIXTURES: LazyLock<[Fixture; 12]> = LazyLock::new(|| {
+static FIXTURES: LazyLock<[Fixture; 13]> = LazyLock::new(|| {
     [
         priced("scry.tokens"),
         priced("usage.calls"),
@@ -463,6 +463,7 @@ static FIXTURES: LazyLock<[Fixture; 12]> = LazyLock::new(|| {
                 filter: None,
             },
         },
+        priced("usage.unpriced_tokens"),
         priced("usage.cache_read_share"),
         Fixture {
             id: "usage.cache_misses_after_idle",
@@ -761,13 +762,13 @@ fn the_idle_gaps_view_counts_the_calls_llm_calls_counts() {
     assert_eq!(calls("llm_call_idle_gaps"), counted);
 }
 
-/// An id two models' rules match: the supplement's `claude-opus-5-5` by `starts_with`, and
-/// genai-prices' `moderation`, later in catalog order, by `contains`.
+/// An id that holds two models' names: it starts with the supplement's `claude-opus-5-5`, and holds
+/// genai-prices' `moderation`. Only a day may follow a name, so it is neither model.
 const OVERLAP: &str = "claude-opus-5-5-moderation";
 
-// The seeded rules resolve a model id as the price catalog does: each catalog model's own id, an
-// id each of its rules matches, and an id none does. A catalog model's own id is priced as
-// itself, since prices hold its rows.
+// The seeded rules resolve a model id as the price catalog does: each catalog model's own id, the
+// name each of its rules gives, a name as a provider spells it, and an id none names. A catalog
+// model's own id is priced as itself, since prices hold its rows.
 #[test]
 #[ignore = "needs the services"]
 fn the_seeded_rules_price_a_model_as_the_catalog_resolves_it() {
@@ -791,6 +792,17 @@ fn the_seeded_rules_price_a_model_as_the_catalog_resolves_it() {
                 "claude-sonnet-4-5-20250929",
                 "claude-opus-4-5-20251101",
                 "claude-haiku-4-5-20251001",
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "claude-opus-4-6@default",
+                "claude-opus-5-5-20261001[1m]",
+                "ft:gpt-4o-2024-08-06:org:task:id",
+                "ft:gpt-4o-mini-2024-07-18:org::id",
+                "ft:gpt-3.5-turbo-0125:org:task:id",
+                "gpt-4o-mini-2024-07-18.ft-example",
+                "anthropic.gpt-4o",
+                "gpt-4o@latest",
+                // A name genai-prices gives `claude-haiku-4-5`, whose own id it isn't.
+                "claude-4.5-haiku-20251001",
                 // It extends `claude-opus-5`'s `equals` pattern, which mustn't match it.
                 "claude-opus-5-x",
                 OVERLAP,
@@ -840,18 +852,18 @@ fn the_seeded_rules_price_a_model_as_the_catalog_resolves_it() {
     );
     assert_eq!(priced, expected);
 
-    // Two models' rules match `OVERLAP`, and the first in catalog order prices it.
-    let later = catalog
-        .models()
-        .iter()
-        .find(|model| model.id() == "moderation")
-        .expect("genai-prices has it");
-    assert!(
-        later
-            .rules()
-            .contains(&MatchRule::Contains("moderation".into()))
-    );
-    assert!(priced.contains(&format!("{OVERLAP}\tclaude-opus-5-5")));
+    for (model, priced_model) in [
+        (
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "claude-sonnet-4-5",
+        ),
+        ("claude-opus-4-6@default", "claude-opus-4-6"),
+        ("claude-opus-5-5-20261001[1m]", "claude-opus-5-5"),
+        ("claude-4.5-haiku-20251001", "claude-haiku-4-5"),
+        (OVERLAP, OVERLAP),
+    ] {
+        assert!(priced.contains(&format!("{model}\t{priced_model}")));
+    }
 }
 
 /// The calls [`write_figure_calls`] writes: (`event_id`, `ts`, `stream`, session, then served and
@@ -940,6 +952,8 @@ const FIGURE_CALLS: [(u32, &str, &str, u32, &str); 11] = [
 /// Writes [`FIGURE_CALLS`] as `tenant`'s, three iterations of call 6, two on `m-a` and one on
 /// `m-c`, and stores their lines as the link loop does. Both `m-a` iterations report output
 /// and only one reports cache reads, so each of those token kinds has one sample for the call.
+/// Claude Code's running total of session 24 holds more than its calls, which is a line that counts
+/// as tokens and no call.
 fn write_figure_calls(ch: &ClickHouse, tenant: TenantId) {
     seed_prices(
         ch,
@@ -950,7 +964,7 @@ fn write_figure_calls(ch: &ClickHouse, tenant: TenantId) {
         .iter()
         .map(|&(n, ts, stream, session, rest)| {
             format!(
-                "('{tenant}', {}, '{ts}', '{ts}', '{stream}', {}, {rest})",
+                "('{tenant}', {}, '{ts}', '{ts}', '{stream}', {}, {n}0, {rest})",
                 id(n),
                 id(session)
             )
@@ -959,7 +973,7 @@ fn write_figure_calls(ch: &ClickHouse, tenant: TenantId) {
     ch.run(
         &format!(
             "INSERT INTO core_llm_call (tenant_id, event_id, ts, start_time, stream, session_id, \
-             served_model, requested_model, speed, input_uncached, cache_read, cache_write_5m, \
+             source_offset, served_model, requested_model, speed, input_uncached, cache_read, cache_write_5m, \
              cache_write_1h, output) VALUES {}",
             rows.join(", ")
         ),
@@ -987,6 +1001,28 @@ fn write_figure_calls(ch: &ClickHouse, tenant: TenantId) {
         ),
         &[],
     );
+    // The reading follows call 10 and precedes call 11, which is outside the range.
+    for (n, (model, kind, count)) in (41..).zip([
+        ("m-a", "input", 1000),
+        ("m-a", "output", 11),
+        ("m-b", "input", 3),
+        ("m-b", "cache_read", 4),
+        ("m-b", "cache_write", 11),
+        ("m-b", "output", 7),
+    ]) {
+        ch.run(
+            &format!(
+                "INSERT INTO core_session_metric (tenant_id, event_id, ts, stream, session_id, metric, \
+                 temporality, is_monotonic, series_start, value, metric_attributes, attributes) VALUES \
+                 ('{tenant}', {}, '2026-01-01 03:00:00', 'claude-code.transcript', {}, \
+                  'cost-state.modelUsage', 'cumulative', true, '2026-01-01 00:00:00', {count}, \
+                  map('model', '{model}', 'type', '{kind}'), map('claude-code.source_offset', '105'))",
+                id(n),
+                id(24)
+            ),
+            &[],
+        );
+    }
     ch.store_call_lines(tenant);
 }
 
@@ -1089,7 +1125,7 @@ fn the_figures_answer_as_their_metrics_over_both_periods() {
     )
     .figures;
 
-    // Five figures, each a total, a series and a headline over each period, and for Calls,
+    // Six figures, each a total, a series and a headline over each period, and for Calls,
     // Sessions and Cache hit an overall series and a total and series per harness and per model,
     // every one with rows.
     assert_eq!(
@@ -1102,7 +1138,7 @@ fn the_figures_answer_as_their_metrics_over_both_periods() {
     for figure in &figures {
         let answers = query_answers(figure);
         let parts = match figure.figure {
-            Figure::Spend | Figure::Tokens => 3,
+            Figure::Spend | Figure::Tokens | Figure::Unpriced => 3,
             Figure::Calls | Figure::Sessions | Figure::CacheHit => 8,
         };
         assert_eq!(answers.len(), 2 * parts, "{:?}", figure.figure);
@@ -1122,6 +1158,17 @@ fn a_headline_counts_a_call_or_session_on_several_models_once() {
     let ch = connect();
     let tenant = ch.new_tenant();
     write_figure_calls(&ch, tenant);
+    let usage = lines(
+        &ch,
+        tenant,
+        "source, input_uncached",
+        "2026-01-01T01:00:00Z",
+        "2026-01-01T03:00:00Z",
+    );
+    assert!(
+        usage.iter().any(|line| line == "unlisted\t997"),
+        "{usage:?}"
+    );
     let figures = read_figures(&ch, tenant, &figures_query(None)).figures;
     let value = |row: &MetricRow| row.values[0].expect("a value");
     for (figure, count) in [(Figure::Calls, 6.0), (Figure::Sessions, 4.0)] {

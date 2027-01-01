@@ -437,6 +437,19 @@ impl Normalized {
     }
 }
 
+/// The rows `normalizers` map `record` to, each those of the streams it reads. For a caller that
+/// asks what a record is about; a scan also counts it.
+pub fn record_rows<'n>(
+    normalizers: impl IntoIterator<Item = &'n dyn Normalizer>,
+    record: &RawRecord,
+) -> Vec<CoreRow> {
+    normalizers
+        .into_iter()
+        .filter_map(|normalizer| Normalized::new(normalizer, record).rows)
+        .flat_map(MappedRows::into_rows)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

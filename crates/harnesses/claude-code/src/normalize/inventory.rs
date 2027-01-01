@@ -88,13 +88,6 @@ const CARRIED_CONTEXT: SkipRule = SkipRule {
              lines for carried context; fork lineage comes from `forkedFrom`",
     record: SkippedRecord::SkippedKind,
 };
-/// A session aggregate that also counts side queries; no row holds a session total.
-const SESSION_TOTALS: SkipRule = SkipRule {
-    name: RuleName::new("session_totals"),
-    source: "Claude Code 2.1.312 writes the session's totals, side queries included, as \
-             `cost-state` lines",
-    record: SkippedRecord::SkippedKind,
-};
 /// The time a terminal session worked on a turn: from its start to its end, less the person's
 /// answers to dialogs, each of which has a row.
 const TURN_WORKING_TIME: SkipRule = SkipRule {
@@ -291,7 +284,6 @@ pub(crate) static TRANSCRIPT_KINDS: LazyLock<Arc<StreamInventory>> = LazyLock::n
             KindDeclaration::Skip(CARRIED_CONTEXT),
         ),
         (kind("summary"), KindDeclaration::Skip(CARRIED_CONTEXT)),
-        (kind("cost-state"), KindDeclaration::Skip(SESSION_TOTALS)),
         (
             kind("system/turn_duration"),
             KindDeclaration::Skip(TURN_WORKING_TIME),
@@ -2080,10 +2072,12 @@ mod tests {
         }
     }
 
-    /// An assistant line of call `req_1` holding `content`, with `input_tokens` of input.
+    /// An assistant line of call `req_1` holding `content`, with `input_tokens` of input; with none,
+    /// it is a copy, each of whose counts Claude Code writes as zero.
     fn assistant(uuid: &str, model: &str, content: &str, input_tokens: u64) -> String {
+        let output_tokens = if input_tokens == 0 { 0 } else { 5 };
         format!(
-            r#"{{"type":"assistant","uuid":"{uuid}","sessionId":"s-1","timestamp":"2026-11-02T17:00:01.000Z","requestId":"req_1","message":{{"id":"msg_1","model":"{model}","role":"assistant","content":{content},"stop_reason":"tool_use","usage":{{"input_tokens":{input_tokens},"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
+            r#"{{"type":"assistant","uuid":"{uuid}","sessionId":"s-1","timestamp":"2026-11-02T17:00:01.000Z","requestId":"req_1","message":{{"id":"msg_1","model":"{model}","role":"assistant","content":{content},"stop_reason":"tool_use","usage":{{"input_tokens":{input_tokens},"output_tokens":{output_tokens},"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
         )
     }
 

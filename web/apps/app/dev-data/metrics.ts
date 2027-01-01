@@ -294,6 +294,9 @@ const generated = new WeakMap<World, Map<string, Fact[]>>();
 function factsFor(world: World, info: MetricInfo): readonly Fact[] {
   const { id } = info;
   if (id === "scry.tokens") return cached(world, id, () => tokenFacts(world.callFacts));
+  if (id === "usage.unpriced_tokens") {
+    return world.callFacts.filter((fact) => fact.dims["status"] === "unpriced");
+  }
   if (
     id.startsWith("usage.") ||
     (id.startsWith("latency.") && id !== "latency.errors") ||

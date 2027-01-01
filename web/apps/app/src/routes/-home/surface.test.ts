@@ -121,6 +121,7 @@ test("stays idle and makes no network request while response is undefined", asyn
   );
 
   await new Promise((resolve) => {
+    // test-wait: observe that a disabled query never dispatches.
     setTimeout(resolve, 20);
   });
 

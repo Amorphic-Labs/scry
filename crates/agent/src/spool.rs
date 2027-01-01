@@ -1792,7 +1792,10 @@ mod tests {
             }
             let cancel = CancellationToken::new();
             let routing = tokio::spawn(writer.route(captured, sink, cancel.clone()));
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            crate::tests::eventually("the second database row waiting on delivery", || {
+                queue.len() == 1 && sources.capacity() == 3
+            })
+            .await;
             assert!(!routing.is_finished(), "waiting on the delivery");
 
             match stop {

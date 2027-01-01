@@ -1211,7 +1211,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "waits out the kill timeout"]
     async fn a_server_that_never_answers_ends_the_call_within_the_timeouts() {
         // The kernel accepts connections to a bound listener; nothing ever reads or answers.
         let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");

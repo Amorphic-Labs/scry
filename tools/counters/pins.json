@@ -1,0 +1,5 @@
+{
+  "ccusage": ["20.1.4", "sha512-4IyG16F1oA0egUBzHrcTYYDWS+Wq8M0TQdUdu0NpYSqgm6NEgM6ZqSesze4pn63VDRo/uAmFDUQ3qPw3W2JCfw=="],
+  "tokscale": ["4.27.2", "sha512-eJQuP/2xk4TuIJWN2oR9avCcqZ/LoC7z6RNbSWz+S1Px+PsrGjTha5AM2bseR+CoDVbZr6RsU2b3ERdy22OpkQ=="],
+  "t3": ["0.1.18", "f0e117ca1fd9319a6161db432f99db7f51ef26d59e1efdb5dd3001eab97f75b2"]
+}

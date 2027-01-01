@@ -1784,6 +1784,12 @@
           "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
           "is_required": false,
           "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "Where the tokens come from: `recorded`, a reply the harness wrote down with its usage; `worked_out`, the rise of a running total no written reply explains; `unexplained`, what such a total holds of no known model or day; or `unlisted`, what Claude Code's running total holds past the calls it lists, such as a compaction's. Only the first two count as calls.",
+          "is_required": false,
+          "name": "source"
         }
       ],
       "id": "scry.tokens",
@@ -2958,6 +2964,12 @@
           "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
           "is_required": false,
           "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "Where the tokens come from: `recorded`, a reply the harness wrote down with its usage; `worked_out`, the rise of a running total no written reply explains; `unexplained`, what such a total holds of no known model or day; or `unlisted`, what Claude Code's running total holds past the calls it lists, such as a compaction's. Only the first two count as calls.",
+          "is_required": false,
+          "name": "source"
         }
       ],
       "id": "usage.calls",
@@ -3038,7 +3050,7 @@
       ]
     },
     {
-      "description": "Estimated cost at API list prices, per billing kind: money spent for `metered` and `overflow`, the API-equivalent value of plan usage for `included`.",
+      "description": "Estimated cost at API list prices, per billing kind: money spent for `metered` and `overflow`, the API-equivalent value of plan usage for `included`. It leaves out the usage of a model without a price, which `usage.unpriced_tokens` names with its tokens.",
       "dimensions": [
         {
           "class": "meta",
@@ -3087,6 +3099,12 @@
           "description": "Whose usage it is, as the person's id, which `GET /api/v0/people` names: the person of the `scry.person` the record's sender named, else, unless its account is shared, its account's person, else its email's, else its host's; null when no identity names one.",
           "is_required": false,
           "name": "person_id"
+        },
+        {
+          "class": "meta",
+          "description": "Where the tokens come from: `recorded`, a reply the harness wrote down with its usage; `worked_out`, the rise of a running total no written reply explains; `unexplained`, what such a total holds of no known model or day; or `unlisted`, what Claude Code's running total holds past the calls it lists, such as a compaction's. Only the first two count as calls.",
+          "is_required": false,
+          "name": "source"
         }
       ],
       "id": "usage.cost_estimated",
@@ -3128,7 +3146,7 @@
       ]
     },
     {
-      "description": "Calls with an estimate for every line (`priced`) or a missing estimate (`unpriced`), and aborted requests with no reported cost.",
+      "description": "Calls with an estimate for every line (`priced`) or a missing estimate (`unpriced`), and aborted requests with no reported cost. `usage.unpriced_tokens` gives the tokens no cost includes, those of no listed call among them.",
       "dimensions": [
         {
           "class": "meta",
@@ -3161,7 +3179,7 @@
       ]
     },
     {
-      "description": "Estimated cost per session and billing kind, over the session's calls in the range.",
+      "description": "Estimated cost per session and billing kind, over the session's calls in the range. It leaves out the usage of a model without a price, which `usage.unpriced_tokens` names with its tokens.",
       "dimensions": [
         {
           "class": "meta",
@@ -3235,6 +3253,33 @@
           "is_additive": false,
           "name": "sessions",
           "unit": "count"
+        }
+      ]
+    },
+    {
+      "description": "The tokens no cost includes: those of the call lines whose model has no price for them, as `usage.coverage` counts their calls.",
+      "dimensions": [
+        {
+          "class": "meta",
+          "description": "The model that served the tokens: a Claude Code iteration's, else the served, else the requested; null when none is known.",
+          "is_required": false,
+          "name": "model"
+        },
+        {
+          "class": "meta",
+          "description": "The harness that wrote the call, from its stream's owner, such as `claude-code`.",
+          "is_required": false,
+          "name": "harness"
+        }
+      ],
+      "id": "usage.unpriced_tokens",
+      "values": [
+        {
+          "description": "The sum of the tokens over the call lines without an estimate.",
+          "empty_bucket": "zero",
+          "is_additive": true,
+          "name": "tokens",
+          "unit": "tokens"
         }
       ]
     }

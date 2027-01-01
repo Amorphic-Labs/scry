@@ -1,23 +1,28 @@
-//! pipeline-health's endpoint `GET /harnesses`, each harness's detection and telemetry plan
+//! pipeline-health's endpoints: `GET /harnesses`, each harness's detection and telemetry plan
 //! computed in this process, which runs on the harnesses' host, and the stream roles it and
-//! `/pipeline/lag` give, which need no detection. The page's counts are registry metrics, its lag
-//! and freshness come from `/pipeline/lag`, its replay runs from `/pipeline/replays` and its links
-//! from `/pipeline/links`.
+//! `/pipeline/lag` give, which need no detection; and `GET /uncounted`, what no total counts. The
+//! page's counts are registry metrics, its lag and freshness come from `/pipeline/lag`, its replay
+//! runs from `/pipeline/replays` and its links from `/pipeline/links`.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
+use chrono::{DateTime, Utc};
+use scry_feature_pipeline_health as pipeline_health;
 use scry_pipeline::{
     Detection, Harness, HookSurface, HostContext, Install, JsonlTail, OtlpSurface, Roots,
     SettingCheck, SurfaceSpec, TelemetryPlan,
 };
-use scry_schema::StreamName;
+use scry_schema::{ExtId, SessionId, StreamName};
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
-use crate::App;
+use super::{ListRange, PageParams, Params, RangeParams, next_page, sessions};
+use crate::caller::Caller;
+use crate::{App, Problem};
 
 /// Each harness's detection and telemetry plan on this host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -121,6 +126,230 @@ pub struct SettingsEdit {
 )]
 pub(crate) async fn harnesses(State(app): State<Arc<App>>) -> Json<HarnessList> {
     Json(HarnessList::detect(&app.harnesses, &app.host).await)
+}
+
+/// What no total counts: the records of a range, and the files and folders that can't be read now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UncountedList {
+    /// How many replies the records may be, so that a total of tokens or cost is missing them; the
+    /// records of one reply count once.
+    pub reply_count: u64,
+    /// Replies of the requested session alone, or all replies without a session filter.
+    pub own_reply_count: u64,
+    /// Pass this as `page_token` to read older records. Null on the last page.
+    #[schema(required = true)]
+    pub next_page_token: Option<String>,
+    /// How many records there are, past the ones listed.
+    pub record_count: u64,
+    /// The records, newest first, at most `limit`.
+    pub records: Vec<UncountedRecord>,
+    /// The files and folders the agent found and can't read, whatever the range, since nothing says
+    /// what they hold; empty when one session's records are asked for.
+    pub paths: Vec<UnreadPath>,
+}
+
+/// One record no total counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UncountedRecord {
+    /// The record's row, as 32 lowercase hex digits.
+    pub id: String,
+    /// When it was written, or when the agent read one that states no time.
+    pub at: DateTime<Utc>,
+    /// The harness that wrote it, such as `codex`.
+    pub harness: String,
+    /// Its session; null when it names none that can be read.
+    #[schema(required = true)]
+    pub session_id: Option<String>,
+    /// Its kind, such as `assistant`; null when it can't be read.
+    #[schema(required = true)]
+    pub record_kind: Option<String>,
+    /// Why it isn't counted.
+    pub reason: UncountedReason,
+    /// Whether it is a reply, or too damaged to tell.
+    pub may_be_reply: bool,
+    /// The file it is a line of; null for a record of no file, such as a telemetry event.
+    #[schema(required = true)]
+    pub file: Option<String>,
+    /// The line's number in the file, from 1; null for a line sent before scry counted them.
+    #[schema(required = true)]
+    pub line: Option<u64>,
+    /// The line's byte offset in the file.
+    #[schema(required = true)]
+    pub offset: Option<u64>,
+}
+
+/// Why a record isn't counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UncountedReason {
+    /// It isn't a record its harness writes: cut short, no JSON, or a field missing or of another
+    /// type.
+    Damaged,
+    /// A reply with a token count below zero or past what its model can take. Its text is shown,
+    /// and none of its tokens count.
+    ImplausibleTokens,
+    /// A kind of line this version of scry doesn't know.
+    UnknownKind,
+    /// Past the largest record the agent sends.
+    TooLarge,
+}
+
+/// A file or folder the agent found and can't read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UnreadPath {
+    /// The file or folder.
+    pub path: String,
+    /// The harness whose sessions it would hold, such as `codex`.
+    pub harness: String,
+    /// Why it isn't read.
+    pub reason: UnreadPathReason,
+}
+
+/// Why a file or folder isn't read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadPathReason {
+    /// The system refuses to open or list it.
+    Unreadable,
+    /// It is a link that leads out of the harness's folder.
+    LinkOutside,
+    /// Its name isn't UTF-8.
+    NameNotUtf8,
+}
+
+/// Which records to list.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct UncountedParams {
+    /// Only this session's and those below it, by its id.
+    #[param(value_type = Option<String>)]
+    pub(crate) session_id: Option<SessionId>,
+}
+
+impl From<pipeline_health::UncountedRecord> for UncountedRecord {
+    fn from(record: pipeline_health::UncountedRecord) -> Self {
+        let pipeline_health::UncountedRecord {
+            id,
+            at,
+            harness,
+            session_id,
+            record_kind,
+            reason,
+            may_be_reply,
+            file,
+            line,
+            source_offset,
+            record_count: _,
+            reply_count: _,
+            own_reply_count: _,
+        } = record;
+        Self {
+            id,
+            at,
+            harness: harness.as_str().to_owned(),
+            session_id: session_id.map(|id| id.to_string()),
+            record_kind,
+            reason: match reason {
+                scry_schema::UncountedReason::Damaged => UncountedReason::Damaged,
+                scry_schema::UncountedReason::ImplausibleTokens => {
+                    UncountedReason::ImplausibleTokens
+                }
+                scry_schema::UncountedReason::UnknownKind => UncountedReason::UnknownKind,
+                scry_schema::UncountedReason::TooLarge => UncountedReason::TooLarge,
+            },
+            may_be_reply,
+            file,
+            line,
+            offset: source_offset,
+        }
+    }
+}
+
+impl UnreadPath {
+    /// `path`, which one of `harnesses` would hold sessions in, as `unread` says it isn't read.
+    fn new(
+        path: &Path,
+        unread: &scry_pipeline::UnreadPath,
+        harnesses: &[Arc<dyn Harness>],
+    ) -> Self {
+        let harness = harnesses
+            .iter()
+            .map(|harness| &harness.def().kind)
+            .find(|kind| ExtId::from(*kind).writes(&unread.stream));
+        Self {
+            path: path.display().to_string(),
+            harness: harness.map_or_else(String::new, |kind| kind.as_str().to_owned()),
+            reason: match unread.reason {
+                scry_pipeline::UnreadPathReason::Unreadable => UnreadPathReason::Unreadable,
+                scry_pipeline::UnreadPathReason::LinkOutside => UnreadPathReason::LinkOutside,
+                scry_pipeline::UnreadPathReason::NameNotUtf8 => UnreadPathReason::NameNotUtf8,
+            },
+        }
+    }
+}
+
+/// Lists what no total counts: the range's records with their file, line and reason, and the files
+/// and folders the agent can't read.
+#[utoipa::path(
+    get,
+    path = "/api/v0/uncounted",
+    tag = "pipeline-health",
+    params(RangeParams, UncountedParams, PageParams),
+    responses(
+        (status = 200, description = "What isn't counted", body = UncountedList),
+        (status = 400, description = "A parameter doesn't parse", body = Problem, content_type = "application/problem+json"),
+        (status = 500, description = "The query failed", body = Problem, content_type = "application/problem+json"),
+        (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
+    )
+)]
+pub(crate) async fn uncounted(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Params(UncountedParams { session_id }): Params<UncountedParams>,
+    Params(page): Params<PageParams>,
+    ListRange(range): ListRange,
+) -> Result<Json<UncountedList>, Problem> {
+    app.reader_tenant(caller).await?;
+    let limit = page.limit_or_default();
+    let after = page
+        .page_token
+        .as_deref()
+        .map(sessions::parse_page_token)
+        .transpose()?
+        .map(|cursor| (cursor.at, cursor.id));
+    let mut records = app
+        .stores
+        .clickhouse
+        .fetch(&pipeline_health::uncounted_records(
+            range,
+            session_id,
+            after,
+            limit + 1,
+        ))
+        .await
+        .map_err(Problem::internal)?;
+    let next_page_token = next_page(&mut records, limit).and_then(|last| {
+        last.at
+            .timestamp_nanos_opt()
+            .map(|ns| format!("{ns}.{}", last.id))
+    });
+    let paths = match session_id {
+        Some(_) => Vec::new(),
+        None => app
+            .unread_paths
+            .list()
+            .iter()
+            .map(|(path, unread)| UnreadPath::new(path, unread, &app.harnesses))
+            .collect(),
+    };
+    Ok(Json(UncountedList {
+        next_page_token,
+        own_reply_count: records.first().map_or(0, |record| record.own_reply_count),
+        reply_count: records.first().map_or(0, |record| record.reply_count),
+        record_count: records.first().map_or(0, |record| record.record_count),
+        records: records.into_iter().map(UncountedRecord::from).collect(),
+        paths,
+    }))
 }
 
 impl HarnessList {

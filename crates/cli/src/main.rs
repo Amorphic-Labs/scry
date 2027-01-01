@@ -19,10 +19,11 @@ mod service;
 mod site;
 mod status;
 mod stdin;
+mod uncounted;
 mod up;
 
 use std::ffi::{OsStr, OsString};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -30,6 +31,7 @@ use std::sync::LazyLock;
 
 use anyhow::Context as _;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use harnesses::Format;
 use scry_agent::AgentConfig;
 use scry_pipeline::envelope::Build;
 use scry_sanitizer::SecretFingerprint;
@@ -127,6 +129,12 @@ enum Command {
     /// List each harness scry reads and the settings to add for it; changes nothing.
     Harnesses {
         /// Print the API's JSON, with each file to change and the exact text to add.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List what no total counts, with the file, the line and the reason; changes nothing.
+    Uncounted {
+        /// Print the API's JSON.
         #[arg(long)]
         json: bool,
     },
@@ -350,12 +358,10 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             .await?;
         }
         Command::Harnesses { json } => {
-            let format = if json {
-                harnesses::Format::Json
-            } else {
-                harnesses::Format::Text
-            };
-            harnesses::harnesses(port, &sign_in_key()?, format).await?;
+            harnesses::harnesses(port, &sign_in_key()?, Format::of(json)).await?;
+        }
+        Command::Uncounted { json } => {
+            uncounted::uncounted(port, &sign_in_key()?, Format::of(json)).await?;
         }
         Command::Logs { part, follow } => logs(&site, part, follow).await?,
         Command::Service { action } => {
@@ -504,6 +510,22 @@ const PIPE_THE_VALUE: &str = "pipe the value to standard input, such as \
 fn read_fingerprint(input: stdin::Input<impl io::Read>) -> anyhow::Result<SecretFingerprint> {
     let value = stdin::read_value(input, PIPE_THE_VALUE)?;
     Ok(SecretFingerprint::of(value.as_bytes()))
+}
+
+/// Escape control characters in names and paths before printing them to a terminal.
+struct Printable<'a>(&'a str);
+
+impl fmt::Display for Printable<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for c in self.0.chars() {
+            if c.is_control() {
+                write!(f, "{}", c.escape_default())?;
+            } else {
+                f.write_char(c)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[expect(clippy::print_stdout, reason = "the command's output")]

@@ -5,7 +5,6 @@ import {
 import type { CalendarBucket, MetricResponse, MetricUnit } from "@scry/api/model";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import {
-  act,
   cleanup,
   configure,
   fireEvent,
@@ -621,13 +620,16 @@ test(
         return undefined;
       }),
     );
-    renderAt("/tools/builtin%3ABash");
+    const router = renderAt("/tools/builtin%3ABash");
 
     // Once everything but the compared period has answered and been drawn, the table is not empty.
     await waitFor(() => {
       expect(answered).toEqual(new Set(["trend", "exit codes", "current"]));
     });
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    // Only the response held above should still be pending.
+    await waitFor(() => {
+      expect(router.options.context.queryClient.isFetching()).toBe(1);
+    });
     expect(screen.queryByText("No programs ran in this range")).toBeNull();
 
     release();

@@ -1,0 +1,81 @@
+name: Page pictures
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  pictures:
+    # A bot updating its notes must neither cancel a comparison nor replace its result. Its job does
+    # nothing under another name, because a skipped job would show that expression as its name.
+    name: ${{ github.event.action == 'edited' && github.event.sender.type == 'Bot' && 'Bot edit' || 'pictures' }}
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'edited' && github.event.sender.type == 'Bot' && github.run_id || 'pictures' }}
+      cancel-in-progress: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event.action != 'edited' || github.event.sender.type != 'Bot'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Compare the proposed merge to its first parent, which the event's base commit can lag behind.
+      # Even a Rust-only PR gets a result.
+      - id: changes
+        if: github.event.action != 'edited' || github.event.sender.type != 'Bot'
+        run: |
+          BASE="$(git rev-parse HEAD^1)"
+          if git diff --quiet "$BASE" HEAD -- web; then
+            exit 0
+          else
+            test "$?" = 1
+          fi
+          mkdir .context
+          git worktree add --detach .context/base "$BASE"
+          printf 'web=true\n' >> "$GITHUB_OUTPUT"
+      - uses: $/.github/actions/setup
+        if: steps.changes.outputs.web == 'true'
+        with:
+          tools: just
+          web: true
+          cache: false
+      - name: Build both revisions with their own lockfiles
+        if: steps.changes.outputs.web == 'true'
+        run: |
+          (cd .context/base/web && pnpm install --frozen-lockfile && cd apps/app && pnpm run build)
+          cd web/apps/app
+          pnpm run build
+          pnpm exec playwright install --with-deps --only-shell chromium
+      - name: Photograph both builds on the same runner and compare
+        if: steps.changes.outputs.web == 'true'
+        run: |
+          (cd .context/base/web/apps/app && SCRY_PICTURES=before pnpm run pictures)
+          mkdir .context/pictures
+          mv .context/base/.context/pictures/before .context/pictures/
+          cd web/apps/app
+          SCRY_PICTURES=after pnpm run pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: pictures
+        if: ${{ !cancelled() && steps.changes.outputs.web == 'true' }}
+        with:
+          name: page-pictures
+          # The output is under a dot directory. Upload only picture files.
+          include-hidden-files: true
+          path: |
+            .context/pictures/before/*.png
+            .context/pictures/after/*.png
+            .context/pictures/changed/*.png
+          if-no-files-found: error
+      - name: Link the pictures from the run summary
+        if: ${{ !cancelled() && steps.pictures.outcome == 'success' }}
+        env:
+          URL: ${{ steps.pictures.outputs.artifact-url }}
+        run: |
+          {
+            printf '## [Download page pictures](%s)\n\n' "$URL"
+            printf 'Each PNG in the changed folder shows the base, proposed merge and changed pixels in red, from left to right.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

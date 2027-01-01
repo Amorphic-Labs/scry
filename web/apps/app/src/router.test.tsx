@@ -153,6 +153,7 @@ test("a page doesn't fetch again what its loader already read", async () => {
 
   await screen.findByText("No quota readings in the last 8 days");
   await new Promise((resolve) => {
+    // test-wait: observe a window without a duplicate request.
     setTimeout(resolve, 100);
   });
   expect(requests).toBe(1);

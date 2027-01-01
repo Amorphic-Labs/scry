@@ -3,7 +3,7 @@
 //! monitor's name alone, so no secret can reach its output.
 
 use std::collections::BTreeMap;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use scry_store::server::monitors::COLLECTOR_QUEUE_MONITOR_ID;
 use serde::Deserialize;
 use tokio::net::TcpStream;
 
+use crate::Printable;
 use crate::backup::{BackupsSize, InGib};
 use crate::docker::{self, ContainerState, Part};
 use crate::files::CLICKHOUSE_DISK_RESERVE_BYTES;
@@ -80,23 +81,6 @@ const COLLECTOR_QUEUE_POINTER: &str = "a request ClickHouse rejects for good may
 struct CriticalAlert {
     name: Box<str>,
     fired_at: DateTime<Utc>,
-}
-
-/// A monitor's name as status prints it: any client of the API names a monitor, so each control
-/// character is escaped, and the name can't send the terminal an escape sequence or start a line.
-struct Printable<'a>(&'a str);
-
-impl fmt::Display for Printable<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for c in self.0.chars() {
-            if c.is_control() {
-                write!(f, "{}", c.escape_default())?;
-            } else {
-                f.write_char(c)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 /// What `scry status` shows of the server's alerts. No notifier sends them yet, so status is
@@ -918,6 +902,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.expect("accepts");
             let mut request = [0_u8; 256];
             let _ = stream.read(&mut request).await.expect("reads");
+            // test-wait: simulate the listener latency measured by the probe.
             tokio::time::sleep(delay).await;
             stream.write_all(&reply).await.expect("writes");
         });

@@ -11,11 +11,11 @@ use scry_pipeline::{
 };
 use scry_schema::test_util::sha256_hash;
 use scry_schema::{
-    ApiErrorCode, CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE, CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE,
-    ClaudeCodeRequestPartKind, CompactionTrigger, CoreRow, CoreTable, Entrypoint, ErrorRow,
-    EventId, HarnessKind, HostPath, LlmCallRow, MessageRole, ModelFallbackScope, ReasoningEffort,
-    Relation, RequestBase, STORED_RESULT, SessionId, Speed, StepStatus, StoredResult, TokenBuckets,
-    TurnStarter,
+    ApiErrorCode, CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE, CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE,
+    CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE, ClaudeCodeRequestPartKind, CompactionTrigger, CoreRow,
+    CoreTable, Entrypoint, ErrorRow, EventId, HarnessKind, HostPath, LlmCallRow, MessageRole,
+    ModelFallbackScope, ReasoningEffort, Relation, RequestBase, STORED_RESULT, SessionId, Speed,
+    StepStatus, StoredResult, TokenBuckets, TurnStarter, UncountedReason,
 };
 use serde_json::{Value, json};
 
@@ -425,7 +425,6 @@ fn both_surfaces_split_cache_writes_into_five_minute_and_one_hour_buckets_by_one
         ((None, Some(40), Some(600)), (Some(40), Some(600))),
         ((Some(300), Some(300), None), (Some(300), Some(0))),
         ((None, None, Some(100)), (Some(0), Some(100))),
-        ((None, Some(u64::MAX), Some(1)), (None, Some(1))),
         ((None, None, None), (None, None)),
     ];
     for ((total, five_minutes, one_hour), want) in cases {
@@ -515,7 +514,7 @@ fn an_iteration_with_only_its_cache_write_total_takes_the_calls_split_when_it_le
             vec![(Some(300), None), (Some(400), None)],
             vec![(Some(300), None), (Some(400), None)],
         ),
-        // The totals disagree, one is missing, or they overflow.
+        // The totals disagree, or one is missing.
         (
             (700, Some(0), Some(700)),
             vec![(Some(700), None), (Some(700), None)],
@@ -525,11 +524,6 @@ fn an_iteration_with_only_its_cache_write_total_takes_the_calls_split_when_it_le
             (700, Some(0), Some(700)),
             vec![(Some(700), None), (None, None)],
             vec![(Some(700), None), (None, None)],
-        ),
-        (
-            (700, Some(0), Some(700)),
-            vec![(Some(u64::MAX), None), (Some(701), None)],
-            vec![(Some(u64::MAX), None), (Some(701), None)],
         ),
         // Neither has a split, and an iteration's own split wins.
         (
@@ -878,8 +872,8 @@ fn an_agent_call_needs_an_explicit_sidechain_root_to_be_a_fork_launch_copy() {
 }
 
 #[test]
-fn a_line_with_every_input_bucket_zero_is_a_copy_and_writes_nothing() {
-    let copy = answer("u-1", "req_1", Some("end_turn"), &usage(0, 5, 0, 0, 0));
+fn a_line_with_every_count_zero_is_a_copy_and_writes_nothing() {
+    let copy = answer("u-1", "req_1", Some("end_turn"), &usage(0, 0, 0, 0, 0));
     assert_eq!(
         skip_rule(&record(TRANSCRIPT, &copy, 0)),
         Some("zero_usage_copy")
@@ -892,6 +886,261 @@ fn a_line_with_every_input_bucket_zero_is_a_copy_and_writes_nothing() {
         panic!("one call row");
     };
     assert_eq!(call.tokens.cache_write_5m, Some(500));
+}
+
+#[test]
+fn a_reply_counts_without_a_request_id_or_input_tokens() {
+    let without_request = |uuid: &str, tokens: &Value| {
+        let mut line: Value =
+            serde_json::from_str(&answer(uuid, "req_1", Some("end_turn"), tokens)).expect("JSON");
+        line["requestId"] = Value::Null;
+        line["message"]["id"] = json!("msg_1");
+        line
+    };
+    // A gateway's reply that says what it wrote and not what it was sent, over two lines.
+    let gateway = usage(0, 5, 0, 0, 0);
+    let first = without_request("u-1", &gateway);
+    let second = without_request("u-2", &gateway);
+    let rows = rows(&transcript(&[first.to_string(), second.to_string()]));
+    let [call] = calls(&rows)[..] else {
+        panic!("one call for the one message: {rows:?}");
+    };
+    assert_eq!(call.request_id, native("msg_1"));
+    assert_eq!(call.tokens.input_uncached, Some(0));
+    assert_eq!(call.tokens.output, Some(5));
+    assert!(
+        messages(&rows)
+            .iter()
+            .all(|message| message.llm_call_id == Some(call_id(&native("msg_1"))))
+    );
+
+    // One that names no message either is its first line's, though each line repeats the usage.
+    let unnamed = |uuid: &str, block: u32| {
+        let mut line = without_request(uuid, &gateway);
+        line["message"]["id"] = Value::Null;
+        line["apiBlockIndex"] = json!(block);
+        line.to_string()
+    };
+    let rows = super::records::rows(&transcript(&[unnamed("u-3", 0), unnamed("u-4", 1)]));
+    let [call] = calls(&rows)[..] else {
+        panic!("one call: {rows:?}");
+    };
+    assert_eq!(call.request_id, native("u-3"));
+    assert_eq!(messages(&rows).len(), 2);
+}
+
+#[test]
+fn blocks_share_a_call_and_its_final_output_even_when_only_one_names_the_request() {
+    for missing in [[true, false], [false, true], [true, true]] {
+        let mut lines = Vec::new();
+        for (index, missing) in missing.into_iter().enumerate() {
+            let mut block: Value = serde_json::from_str(&answer(
+                &format!("u-{index}"),
+                "req_1",
+                (index == 1).then_some("end_turn"),
+                &usage(20, 5, 0, 0, 0),
+            ))
+            .expect("an answer");
+            block["apiBlockIndex"] = json!(index);
+            if missing {
+                block["requestId"] = Value::Null;
+            }
+            lines.push(block);
+        }
+        for has_message in [true, false] {
+            if !has_message {
+                for block in &mut lines {
+                    block["message"]["id"] = Value::Null;
+                }
+            }
+            let mut records = transcript(&lines.iter().map(Value::to_string).collect::<Vec<_>>());
+            for _ in 0..2 {
+                let mapped = rows(&records);
+                let [call] = calls(&mapped)[..] else {
+                    panic!("one call for {missing:?}, message {has_message}");
+                };
+                let [end] = ends(&mapped)[..] else {
+                    panic!("one end")
+                };
+                assert_eq!(end.header.event_id, call.header.event_id);
+                assert_eq!(end.output, Some(5));
+                records.reverse();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_missing_usage_object_and_an_empty_one_name_the_same_reply() {
+    let mut block: Value =
+        serde_json::from_str(&answer("u-1", "req_1", Some("end_turn"), &json!({})))
+            .expect("an answer");
+    let first = block.to_string();
+    block["uuid"] = json!("u-2");
+    block["message"]["usage"] = Value::Null;
+    let mapped = rows(&transcript(&[first, block.to_string()]));
+    let missed: Vec<_> = mapped
+        .iter()
+        .filter_map(|row| match row {
+            CoreRow::UncountedRecord(row) => Some(row.llm_call_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(missed, [Some(call_id(&native("req_1"))); 2]);
+    assert_eq!(calls(&mapped).len(), 0);
+}
+
+#[test]
+fn a_different_explicit_request_cannot_take_a_later_replies_key() {
+    let first = answer("u-1", "req_1", Some("end_turn"), &usage(20, 4, 0, 0, 0));
+    let second = first
+        .replace("req_1", "req_2")
+        .replace("msg_req_2", "msg_req_1");
+    let mapped = rows(&transcript(&[first, second]));
+    assert!(
+        calls(&mapped)
+            .iter()
+            .any(|call| call.request_id == native("req_2"))
+    );
+}
+
+#[test]
+fn two_replies_under_the_same_request_id_have_separate_usage() {
+    let first = answer("u-1", "shared", Some("end_turn"), &usage(20, 4, 0, 0, 0));
+    let mut second: Value = serde_json::from_str(&answer(
+        "u-2",
+        "shared",
+        Some("end_turn"),
+        &usage(15, 5, 0, 0, 0),
+    ))
+    .expect("an answer");
+    second["message"]["id"] = json!("msg_second");
+    let mut lines = transcript(&[first, second.to_string()]);
+    for _ in 0..2 {
+        let mapped = rows(&lines);
+        assert_eq!(calls(&mapped).len(), 2);
+        assert_eq!(
+            calls(&mapped)
+                .iter()
+                .filter_map(|call| call.tokens.input_uncached)
+                .sum::<u64>(),
+            35
+        );
+        lines.reverse();
+    }
+}
+
+#[test]
+fn a_reply_without_usage_shows_its_text_and_is_named() {
+    let mut line: Value = serde_json::from_str(&answer(
+        "u-1",
+        "req_1",
+        Some("end_turn"),
+        &usage(1, 2, 3, 4, 5),
+    ))
+    .expect("JSON");
+    line["message"]["usage"] = Value::Null;
+    let rows = rows(&transcript(&[line.to_string()]));
+    assert_eq!((calls(&rows).len(), messages(&rows).len()), (0, 1));
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, CoreRow::UncountedRecord(row)
+            if row.reason == UncountedReason::Damaged)),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_count_written_as_a_decimal_is_the_whole_number() {
+    let line = answer("u-1", "req_1", Some("end_turn"), &usage(1_000, 20, 3, 4, 5))
+        .replace("1000", "1000.0");
+    assert!(line.contains("1000.0"));
+    let rows = rows(&transcript(&[line]));
+    let [call] = calls(&rows)[..] else {
+        panic!("one call: {rows:?}");
+    };
+    assert_eq!(call.tokens.input_uncached, Some(1_000));
+}
+
+#[test]
+fn a_call_can_span_many_windows_but_each_iteration_must_fit_its_own_limit() {
+    let mut aggregate = usage(11_000_000, 11, 0, 0, 0);
+    aggregate["iterations"] = json!(vec![
+        json!({"type":"message","input_tokens":1_000_000, "output_tokens":1});
+        11
+    ]);
+    let read = |usage: &Value| {
+        rows(&transcript(&[answer(
+            "u-1",
+            "req_1",
+            Some("end_turn"),
+            usage,
+        )]))
+    };
+    assert_eq!(calls(&read(&aggregate)).len(), 1);
+
+    let mut split = usage(10, 5, 0, 0, 0);
+    split["cache_creation"] =
+        json!({"ephemeral_5m_input_tokens":u64::MAX, "ephemeral_1h_input_tokens":1});
+    let mut iterations = usage(10, 5, 0, 0, 700);
+    iterations["iterations"] = json!([
+        {"type":"message","cache_creation_input_tokens":u64::MAX},
+        {"type":"message","cache_creation_input_tokens":701},
+    ]);
+    for bad in [split, iterations] {
+        let mapped = read(&bad);
+        assert_eq!(calls(&mapped).len(), 0);
+        assert!(
+            mapped
+                .iter()
+                .any(|row| matches!(row, CoreRow::UncountedRecord(missed)
+            if missed.reason == UncountedReason::ImplausibleTokens))
+        );
+    }
+}
+
+#[test]
+fn a_count_no_model_can_have_leaves_only_its_reply_uncounted() {
+    let good = answer("u-1", "req_1", Some("end_turn"), &usage(10, 5, 0, 0, 0));
+    let bad = |count: Value| {
+        let mut usage = usage(10, 5, 0, 0, 0);
+        usage["output_tokens"] = count;
+        answer("u-2", "req_2", Some("end_turn"), &usage)
+    };
+    // `answer`'s model takes a million tokens.
+    for count in [
+        json!(-1),
+        json!(1.5),
+        json!(10_000_001),
+        json!(u64::MAX),
+        json!(1e300),
+    ] {
+        let rows = rows(&transcript(&[good.clone(), bad(count.clone())]));
+        let called: Vec<_> = calls(&rows).iter().map(|call| &call.request_id).collect();
+        assert_eq!(called, [&native("req_1")], "{count}");
+        // Its text still shows.
+        assert_eq!(messages(&rows).len(), 2, "{count}");
+        let uncounted: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                CoreRow::UncountedRecord(row) => {
+                    Some((row.session_id, row.llm_call_id, row.reason))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            uncounted,
+            [(
+                Some(session_id(&native("s-1"))),
+                Some(call_id(&native("req_2"))),
+                UncountedReason::ImplausibleTokens
+            )],
+            "{count}"
+        );
+    }
+    let most = rows(&transcript(&[bad(json!(10_000_000))]));
+    assert_eq!(calls(&most).len(), 1);
 }
 
 #[test]
@@ -1509,8 +1758,8 @@ fn every_conversation_normalizer_is_at_its_version() {
         .map(|normalizer| (normalizer.id().to_string(), normalizer.version()))
         .collect();
     let expected = [
-        ("transcript", 17),
-        ("otel", 16),
+        ("transcript", 20),
+        ("otel", 17),
         ("hook", 4),
         ("metric", 2),
         ("quota", 4),
@@ -2039,6 +2288,81 @@ fn a_forked_sessions_copied_lines_collapse_onto_the_originals_rows() {
 }
 
 #[test]
+fn a_copied_reply_keeps_its_request_even_when_the_original_never_arrives() {
+    let answer = answer("u-2", "req_1", Some("end_turn"), &usage(3, 9, 0, 0, 0));
+    let mut copy: Value = serde_json::from_str(&answer).expect("an answer");
+    copy["requestSessionId"] = json!("s-1");
+    copy["sessionId"] = json!("s-fork");
+    let fork = copy.to_string();
+    copy["sessionId"] = json!("s-next");
+    let copies = transcript(&[fork, copy.to_string()]);
+    let original = transcript(&[answer]);
+    let owner = session_id(&native("s-1"));
+    for records in [
+        copies.clone(),
+        copies.iter().chain(&original).cloned().collect(),
+        original.iter().chain(&copies).cloned().collect(),
+    ] {
+        let mapped = rows(&records);
+        let [call] = calls(&mapped)[..] else {
+            panic!("one call: {mapped:?}");
+        };
+        assert_eq!(call.step.session_id, owner);
+        assert_eq!(call.tokens.input_uncached, Some(3));
+        assert_eq!(ends(&mapped)[0].output, Some(9));
+        test_util::assert_rows_name_their_records_session(&crate::ClaudeCode::default(), records);
+    }
+}
+
+#[test]
+fn a_cleared_session_or_an_unusable_request_session_cannot_claim_a_reply() {
+    let answer = answer("u-2", "req_1", Some("end_turn"), &usage(3, 9, 0, 0, 0));
+    let mut reply: Value = serde_json::from_str(&answer).expect("an answer");
+    reply["session_id"] = json!("cleared");
+    for requester in [Value::Null, json!(""), json!(42), json!("s-1")] {
+        reply["requestSessionId"] = requester;
+        let records = transcript(&[reply.to_string()]);
+        let mapped = rows(&records);
+        assert_eq!(
+            calls(&mapped)[0].step.session_id,
+            session_id(&native("s-1"))
+        );
+        assert_eq!(sessions(&mapped)[0].parent_session_id, None);
+        test_util::assert_rows_name_their_records_session(&crate::ClaudeCode::default(), records);
+    }
+}
+
+#[test]
+fn a_request_session_on_another_kind_or_a_subagent_does_not_discard_the_line() {
+    let prompt = line(
+        "user",
+        "u-1",
+        1,
+        json!({
+            "requestSessionId": "unrelated", "promptId": "p-1",
+            "message": { "role": "user", "content": "Rename it." }
+        }),
+    );
+    let mut reply: Value = serde_json::from_str(&answer(
+        "u-2",
+        "req_1",
+        Some("end_turn"),
+        &usage(3, 9, 0, 0, 0),
+    ))
+    .expect("an answer");
+    reply["isSidechain"] = json!(true);
+    reply["agentId"] = json!("agent");
+    reply["requestSessionId"] = json!("agent");
+    let mapped = rows(&transcript(&[prompt, reply.to_string()]));
+    assert_eq!(messages(&mapped).len(), 2);
+    assert_eq!(
+        calls(&mapped)[0].step.session_id,
+        session_id(&native("agent"))
+    );
+    assert_eq!(sessions(&mapped)[0].parent_session_id, None);
+}
+
+#[test]
 fn a_headless_forks_copied_lines_write_only_the_forks_session() {
     let fork = |line: String, fields: Value| {
         let mut line: Value = serde_json::from_str(&line).expect("JSON");
@@ -2130,7 +2454,8 @@ fn a_forked_sessions_copied_lines_keep_no_extra_fields() {
     );
 }
 
-// A fork copies every line but a request replay record, which no fork's file holds.
+// A fork copies every line but a request replay record, which no fork's file holds, and the running
+// total, which each session writes of its own.
 #[test]
 fn a_fork_copy_of_each_read_kind_writes_only_the_forks_session() {
     let read_kinds = super::ReadKind::ALL.into_iter().filter(|kind| {
@@ -2139,6 +2464,7 @@ fn a_fork_copy_of_each_read_kind_writes_only_the_forks_session() {
             super::ReadKind::ApiRequest
                 | super::ReadKind::ApiRequestBlob
                 | super::ReadKind::ApiRequestShape
+                | super::ReadKind::CostState
         )
     });
     for kind in read_kinds.map(super::ReadKind::as_str) {
@@ -2414,6 +2740,13 @@ fn an_api_request_without_a_request_id_is_keyed_on_its_event() {
         };
         assert_eq!(facet.header.event_id, key(sequence).into());
         assert_eq!(facet.cost_reported_nano_usd, Some(500_000_000));
+        // Its reply's transcript line counts too, under a key of its own.
+        assert!(
+            facet
+                .header
+                .attributes
+                .contains_key(CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE)
+        );
     }
     // A compaction's facet and call still share one id.
     let rows = event("9", "compact");
@@ -2424,6 +2757,7 @@ fn an_api_request_without_a_request_id_is_keyed_on_its_event() {
         (facet.header.event_id, call.header.event_id),
         (key("9").into(), key("9").into())
     );
+    assert_eq!(facet.header.attributes, BTreeMap::new());
     assert_eq!(call.request_id, native("2026-12-23T00:00:00.000Z"));
 
     // An event with neither names nothing to key a row on.
@@ -2432,6 +2766,51 @@ fn an_api_request_without_a_request_id_is_keyed_on_its_event() {
         outcome(&log_record(OTEL, "", &unkeyed, received())),
         RecordOutcome::Unmapped
     );
+}
+
+#[test]
+fn a_bad_cache_split_cannot_hide_an_impossible_count_in_telemetry() {
+    for bad in ["-1", "1.5", "18446744073709551615"] {
+        let mapped = api_request(&[
+            ("request_id", "req_1"),
+            ("cache_creation_5m_tokens", bad),
+            ("cache_creation_1h_tokens", "1"),
+            ("output_tokens", "3"),
+        ]);
+        assert!(
+            mapped
+                .iter()
+                .any(|row| matches!(row, CoreRow::UncountedRecord(missed)
+            if missed.reason == UncountedReason::ImplausibleTokens)),
+            "{bad}"
+        );
+    }
+    let mapped = api_request(&[("request_id", "req_1"), ("output_tokens", "3.0")]);
+    assert!(matches!(&mapped[..], [CoreRow::LlmCallOtel(row)] if row.check.output == Some(3)));
+}
+
+#[test]
+fn an_api_request_with_a_count_its_model_cant_have_keeps_its_facet_without_tokens() {
+    let rows = api_request(&[
+        ("request_id", "req_1"),
+        ("model", "claude-opus-5-5"),
+        ("input_tokens", "3"),
+        ("output_tokens", "90000000000"),
+        ("duration_ms", "1200"),
+    ]);
+    let [
+        CoreRow::LlmCallOtel(facet),
+        CoreRow::UncountedRecord(uncounted),
+    ] = &rows[..]
+    else {
+        panic!("a facet and why its tokens don't count: {rows:?}");
+    };
+    assert_eq!(facet.duration_ms, Some(1_200));
+    assert_eq!(
+        (facet.check.input_uncached, facet.check.output),
+        (None, None)
+    );
+    assert_eq!(uncounted.reason, UncountedReason::ImplausibleTokens);
 }
 
 #[test]
@@ -4795,7 +5174,7 @@ fn crafted_result_lines() -> [String; 3] {
             "promptId": "p-zero-usage",
             "requestId": "req_zero_usage",
             "message": {
-                "role": "user", "model": "claude-opus-5-5", "usage": usage(0, 5, 0, 0, 0),
+                "role": "user", "model": "claude-opus-5-5", "usage": usage(0, 0, 0, 0, 0),
                 "content": [{ "type": "tool_result", "tool_use_id": "toolu_copied", "content": "kept" }],
             },
         }),

@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::{
     ClaudeCodeApiRequestRow, CoreRow, CoreTable, CountedIn, ExtId, HarnessKind, HarnessVersion,
     LlmCallRow, NativeId, RangeCountKey, RecordKind, SessionRow, SpanId, StreamName, TraceId,
-    TurnRow,
+    TurnRow, UncountedReason,
 };
 
 /// The separator between key parts, the ASCII unit separator, which the types of an id's key
@@ -220,6 +220,37 @@ impl EventId {
             stream.as_str().as_bytes(),
             session,
             path.as_bytes(),
+            &record.0,
+        ] {
+            hasher.update([KEY_SEPARATOR]);
+            hasher.update(part);
+        }
+        Self::from_bytes(first_16(&hasher.finalize()))
+    }
+}
+
+impl EventId {
+    /// A `core_uncounted_record` row's id: the first 16 bytes of SHA-256 over
+    /// `uncounted_record␟<stream>␟<session>␟<offset>␟<reason>␟<record>`, where `session` is as in
+    /// [`Self::for_extra_field`], `offset` where the record's line starts in its file (empty for a
+    /// record of no file), which tells two lines cut to the same text apart, and `record` its
+    /// content's digest.
+    pub fn for_uncounted_record(
+        stream: &StreamName,
+        session_id: Option<SessionId>,
+        offset: Option<u64>,
+        reason: UncountedReason,
+        record: &RecordDigest,
+    ) -> Self {
+        let session = session_id.as_ref().map_or(&[][..], |id| &id.as_bytes()[..]);
+        let offset = offset.map_or_else(String::new, |offset| offset.to_string());
+        let mut hasher = Sha256::new();
+        hasher.update(CoreTable::UncountedRecord.entity().as_bytes());
+        for part in [
+            stream.as_str().as_bytes(),
+            session,
+            offset.as_bytes(),
+            reason.as_str().as_bytes(),
             &record.0,
         ] {
             hasher.update([KEY_SEPARATOR]);

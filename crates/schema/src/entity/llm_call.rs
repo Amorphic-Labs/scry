@@ -45,6 +45,68 @@ string_newtype! {
     pub struct ReasoningEffort, checked by check_non_empty;
 }
 
+string_enum! {
+    /// Where the tokens of a stored call line come from, its `source`. A `core_llm_call` row whose
+    /// tokens aren't one recorded response's states it as its [`USAGE_SOURCE_ATTRIBUTE`] attribute.
+    pub enum UsageSource {
+        /// The harness recorded the response and its usage. Its row carries no attribute.
+        Recorded => "recorded",
+        /// The rise of a running total between two readings, of one model and day, that no recorded
+        /// response explains.
+        WorkedOut => "worked_out",
+        /// What a running total holds that no response explains and no two readings place: its model
+        /// and day are unknown, and the row's time is when the total showed it.
+        Unexplained => "unexplained",
+        /// What Claude Code's running total of a session ([`CLAUDE_CODE_SESSION_TOKENS_METRIC`])
+        /// holds past the calls its transcripts list, such as a compaction's: the model is known,
+        /// and the turn isn't. No `core_llm_call` row has it, since the calls it stands for are
+        /// known only as a sum.
+        Unlisted => "unlisted",
+    }
+}
+
+impl UsageSource {
+    /// Whether a line from this source is one call's. A running total's remainder is the sum of any
+    /// number of calls, so no count of calls holds it, and its prompt tokens say nothing of how much
+    /// context one call used.
+    pub const fn is_call(self) -> bool {
+        match self {
+            Self::Recorded | Self::WorkedOut => true,
+            Self::Unexplained | Self::Unlisted => false,
+        }
+    }
+}
+
+/// The attribute of a `core_llm_call` row that isn't one recorded response: its [`UsageSource`].
+pub const USAGE_SOURCE_ATTRIBUTE: &str = "scry.usage_source";
+
+/// The `core_session_metric` metric of Claude Code's running total of a session's tokens.
+///
+/// Its transcript's `cost-state` lines write it, subagents and unlisted calls included: one
+/// cumulative sum per `model` and `type`, a [`SessionTokenType`].
+pub const CLAUDE_CODE_SESSION_TOKENS_METRIC: &str = "cost-state.modelUsage";
+
+/// The attribute of a [`CLAUDE_CODE_SESSION_TOKENS_METRIC`] point that holds its line's byte offset in
+/// the session's file: the line states no time, so its place says which calls it counts.
+pub const CLAUDE_CODE_SOURCE_OFFSET_ATTRIBUTE: &str = "claude-code.source_offset";
+
+string_enum! {
+    /// The `type` of a [`CLAUDE_CODE_SESSION_TOKENS_METRIC`] point: which tokens it counts.
+    pub enum SessionTokenType {
+        /// Input tokens neither read from nor written to a cache.
+        Input => "input",
+        /// Input tokens read from a cache.
+        CacheRead => "cache_read",
+        /// Input tokens written to a cache, for five minutes or an hour.
+        CacheWrite => "cache_write",
+        /// The input tokens of `cache_write` written to a cache that lives one hour. Claude Code
+        /// counts them only since a later release than the total, so they can be fewer than they were.
+        CacheWriteOneHour => "cache_write_1h",
+        /// Output tokens.
+        Output => "output",
+    }
+}
+
 /// The five exclusive token buckets of a call. Null means unknown on that harness version:
 /// `sum` skips it and coverage counts it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +291,10 @@ pub struct ClaudeCodeAttribution {
 /// The status of a Claude Code reply that ended early, on its call's OTel facet: `error` or
 /// `cancelled`. A complete reply's facet has none.
 pub const CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE: &str = "claude-code.request_status";
+
+/// The mark of a Claude Code OTel facet whose call has a transcript line that can't share its key:
+/// the response, a cloud provider's or a gateway's, had no request id for either to name.
+pub const CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE: &str = "claude-code.unkeyed_call";
 
 /// A `core_llm_call_otel` row: what OTel knows about a call that its owner doesn't.
 ///

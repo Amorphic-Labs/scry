@@ -399,6 +399,7 @@ fn poll(mut done: impl FnMut() -> bool) -> bool {
         if done() {
             return true;
         }
+        // test-wait: poll readiness until the two-minute deadline.
         sleep(Duration::from_millis(500));
     }
     false
@@ -1733,6 +1734,100 @@ fn late_logs_hooks_and_traces_leave_the_transcripts_tokens_intact() {
         assert_fixture_surfaces(&site, &codex, &expected, range);
         assert!(site.stop().success());
     }
+}
+
+#[test]
+#[ignore = "needs the services"]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "ClickHouse query parameters are spelled {name:Type}"
+)]
+fn a_damaged_list_can_be_rebuilt_from_finished_purges() {
+    let mut site = Site::new("recover");
+    let home = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").expect("home")).join(".local/state")
+        });
+    let dir = home.join("scry/worktrees").join(&site.slug);
+    let list = dir.join("deleted-sessions.jsonl");
+    let checksum = list.with_extension("sha256");
+    // A worktree keeps its list even when its databases are dropped.
+    let saved = tempfile::tempdir_in(&dir).expect("a folder on the same disk");
+    for file in [&list, &checksum] {
+        if file.exists() {
+            fs::rename(file, saved.path().join(file.file_name().expect("a name")))
+                .expect("moves an earlier run's file");
+        }
+    }
+    site.start();
+    let generated = Generated::new();
+    let mut roots = generated.transcripts.iter().filter(|t| !t.has_parent);
+    let gone = roots.next().expect("one session");
+    let kept = roots.next().expect("another session");
+    let path = |id: &str| site.sessions().join(format!("{id}.jsonl"));
+    let (gone_path, kept_path) = (path(&gone.session), path(&kept.session));
+    append(&gone_path, &gone.lines[..2]);
+    let session = || {
+        site.clickhouse(
+            "SELECT lower(hex(event_id)) FROM core_session WHERE native_id = {id:String}",
+            &[("id", &gone.session)],
+        )
+    };
+    site.wait_for("the session arrives", || !session().is_empty());
+    let id = session();
+    let purge = site
+        .scry(&["purge", "session", id.trim()])
+        .output()
+        .expect("purges");
+    assert!(purge.status.success(), "{}", text(&purge));
+    site.wait_for("the purge finishes", || {
+        site.api("/api/v0/purges")["items"][0]["ended_at"].is_string()
+    });
+    site.kill();
+    fs::write(&list, "").expect("loses the list's contents");
+    let refused = site.scry(&["up"]).output().expect("tries to start");
+    assert!(!refused.status.success());
+    let error = text(&refused);
+    assert!(
+        error.contains("deleted-sessions.sha256")
+            && error.contains("move both files")
+            && error.contains("after the backup"),
+        "{error}"
+    );
+
+    fs::rename(&list, saved.path().join("damaged")).expect("moves the damaged list");
+    fs::rename(&checksum, saved.path().join("checksum")).expect("moves its checksum");
+    site.start();
+    assert!(
+        fs::read_to_string(&list)
+            .expect("rebuilt list")
+            .contains(id.trim())
+    );
+    assert!(checksum.is_file());
+    append(&gone_path, &gone.lines[2..]);
+    append(&kept_path, &kept.lines);
+    site.wait_for("the neighboring session arrives", || {
+        site.clickhouse("SELECT count() FROM core_session_end", &[]) == "1\n"
+            && is_caught_up(&site.api("/api/v0/pipeline/lag"))
+    });
+    assert_eq!(
+        site.clickhouse("SELECT native_id FROM core_session", &[])
+            .trim(),
+        kept.session
+    );
+    assert_eq!(
+        site.clickhouse(
+            "SELECT count() FROM raw_otel_logs WHERE stream = 'synthetic.transcript' \
+             AND JSONExtractString(Body, 'session_id') = {id:String}",
+            &[("id", &gone.session)]
+        ),
+        "0\n"
+    );
+    assert!(site.stop().success());
+    fs::remove_file(list).expect("removes the test list");
+    fs::remove_file(checksum).expect("removes its checksum");
 }
 
 #[test]

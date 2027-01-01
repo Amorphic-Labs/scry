@@ -108,13 +108,7 @@ struct Counts {
     undeclared: BTreeMap<(String, String), u64>,
 }
 
-#[test]
-#[ignore = "reads this machine's real rollouts"]
-#[expect(
-    clippy::print_stdout,
-    reason = "the check's report: counts, kinds, rule names and field paths only"
-)]
-fn normalize_counts_over_real_rollouts() {
+fn rollouts() -> Vec<PathBuf> {
     let home = std::env::var_os("CODEX_HOME").map_or_else(
         || {
             std::env::var_os("HOME")
@@ -127,6 +121,16 @@ fn normalize_counts_over_real_rollouts() {
         .ok()
         .and_then(|days| days.parse().ok())
         .unwrap_or(1);
+    recent_rollouts(&home.join("sessions"), days)
+}
+
+#[test]
+#[ignore = "reads this machine's real rollouts"]
+#[expect(
+    clippy::print_stdout,
+    reason = "the check's report: counts, kinds, rule names and field paths only"
+)]
+fn normalize_counts_over_real_rollouts() {
     let harness = Codex::default();
     let surface = harness
         .def()
@@ -147,7 +151,7 @@ fn normalize_counts_over_real_rollouts() {
         })
         .expect("a normalizer reads the rollout");
 
-    let files = recent_rollouts(&home.join("sessions"), days);
+    let files = rollouts();
     let policy = Policy::local();
     let mut secrets = test_util::SecretCheck::default();
     let mut counts = Counts::default();
@@ -159,8 +163,14 @@ fn normalize_counts_over_real_rollouts() {
         };
         let mut context = FileContext::default();
         let mut offset = 0;
-        for line in text.lines() {
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
             harness.file_context(surface, line.as_bytes(), &mut context);
+            if let Some(finish) = harness.following_line(&context)
+                && let Some(next) = lines.peek()
+            {
+                finish(&mut context, next.as_bytes());
+            }
             let record = rollout_record(surface, file, offset, &context, line);
             // The check tags its own copy, as the agent would, and leaves this one untagged.
             secrets.add(&policy, &normalizers, record.clone());

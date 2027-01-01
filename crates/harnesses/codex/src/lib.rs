@@ -50,6 +50,11 @@ impl Harness for Codex {
         capture::file_context(surface, line, ctx);
     }
 
+    fn following_line(&self, ctx: &FileContext) -> Option<fn(&mut FileContext, &[u8])> {
+        ctx.get(&capture::PREVIOUS_TOTAL)?;
+        Some(capture::prefer_record)
+    }
+
     fn file_session(&self, path: &std::path::Path) -> Option<scry_schema::NativeId> {
         capture::thread_of(path.to_str()?)
     }

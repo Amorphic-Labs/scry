@@ -3,6 +3,7 @@
 
 mod api;
 mod caller;
+mod deletions;
 #[cfg(test)]
 mod dev_catalog;
 mod expiry;
@@ -46,7 +47,7 @@ use axum::Router;
 use axum::middleware;
 use axum::routing::{get, post, put};
 use scry_pipeline::envelope::Build;
-use scry_pipeline::{Connector, Harness, HostContext, SessionExpiry};
+use scry_pipeline::{Connector, DeletedSessions, Harness, HostContext, SessionExpiry, UnreadPaths};
 use scry_platform::{Principal, ResolveTenantError, TenantResolver};
 use scry_query::{InvalidRegistryError, InvalidTimeZonesError, Registry, TimeZones};
 use scry_schema::{CoreTable, ExtId, LinkerId, RawTable, TenantId};
@@ -66,6 +67,7 @@ use utoipa::OpenApi;
 use utoipa::openapi::{ContentBuilder, OpenApiVersion, Ref, RefOr, ResponseBuilder};
 
 use crate::caller::Caller;
+use crate::deletions::Deletions;
 use crate::failures::{Failures, LoopKey, SettleLoop};
 use crate::features::registry;
 use crate::heads::CachedHeads;
@@ -78,8 +80,13 @@ use crate::replay::Runner;
 use crate::reprice::PendingReprice;
 use crate::scan::Scan;
 
-pub use crate::api::pipeline_health::{HarnessInstall, HarnessList, HarnessStatus, SettingsEdit};
+pub use crate::api::pipeline_health::{
+    HarnessInstall, HarnessList, HarnessStatus, SettingsEdit, UncountedList, UncountedReason,
+    UncountedRecord, UnreadPath, UnreadPathReason,
+};
 pub use crate::api::usage_cost::{HostPerson, record_host_person};
+pub use crate::deletions::FollowDeletionsError;
+pub use crate::expiry::ExpiryError;
 pub use crate::features::migration_sets;
 pub use crate::health::PROBE_TIMEOUT as HEALTH_PROBE_TIMEOUT;
 pub use crate::link::StoreBulkError;
@@ -161,6 +168,7 @@ use crate::sign_in::SignInScheme;
         api::attention::unmute,
         api::attention::list_mutes,
         api::pipeline_health::harnesses,
+        api::pipeline_health::uncounted,
         purge::purge_session,
         purge::purge_secret,
         purge::list_purges,
@@ -532,6 +540,13 @@ pub enum ServerError {
     /// Taking back the purges expiry had queued before this start failed.
     #[error("cannot take back the expired sessions' queued purges")]
     WithdrawExpiry(#[source] PostgresError),
+    /// Filling the list of deleted sessions from the purges, or deleting those a restored backup
+    /// brought back, failed.
+    #[error("cannot follow the list of deleted sessions")]
+    ListDeletions(#[source] FollowDeletionsError),
+    /// The restored raw records couldn't be checked for deleted sessions.
+    #[error("cannot rebuild the session index before checking for deleted sessions")]
+    IndexDeletions(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Reloading the price dictionaries after seeding them failed.
     #[error("cannot reload the price dictionaries")]
     ReloadPrices(#[source] ClickHouseError),
@@ -617,6 +632,12 @@ pub struct Listeners {
     /// The number of open live feeds, which the server counts from 0 and the agent paces its
     /// deliveries by.
     pub open_feeds: watch::Sender<usize>,
+    /// The deleted sessions, which the agent leaves out of what it sends.
+    pub deleted_sessions: Arc<DeletedSessions>,
+    /// A restore still has both previous stores set aside for undo.
+    pub restore_pending: bool,
+    /// The files and folders the agent of this process can't read, which it keeps current.
+    pub unread_paths: UnreadPaths,
 }
 
 /// The roles the server runs: their normalizers and linkers, each harness's detection for
@@ -661,8 +682,10 @@ async fn read_time_zones(stores: &Stores, config: &ServerConfig) -> Result<TimeZ
 /// ([`ServerError::TimeZones`]), when `config.metric_time_zones` names a zone ClickHouse
 /// doesn't know, names one twice or names none ([`ServerError::MetricTimeZones`]), when the
 /// local tenant doesn't resolve ([`ServerError::ResolveTenant`]), when seeding the price history
-/// fails ([`ServerError::SeedPrices`]), or when taking back the purges session expiry had queued
-/// fails ([`ServerError::WithdrawExpiry`]). Fails after serving when a listener fails
+/// fails ([`ServerError::SeedPrices`]), when taking back the purges session expiry had queued
+/// fails ([`ServerError::WithdrawExpiry`]), or when filling a list of deleted sessions that was
+/// never written or deleting again what a restored backup brought back does
+/// ([`ServerError::ListDeletions`]). Fails after serving when a listener fails
 /// ([`ServerError::Serve`], [`ServerError::ServeAdmin`]), once the loops have stopped.
 pub async fn run(
     stores: Stores,
@@ -683,18 +706,10 @@ pub async fn run(
         .resolve(Principal::Local)
         .await
         .map_err(ServerError::ResolveTenant)?;
-    api::usage_cost::seed_prices(&stores, local)
-        .await
-        .map_err(ServerError::SeedPrices)?;
-    // The dictionaries otherwise serve the old catalog for up to their lifetime, and the startup
-    // bulk below compares the stored rows' price digests with theirs.
-    stores
-        .clickhouse
-        .reload_price_dictionaries()
-        .await
-        .map_err(ServerError::ReloadPrices)?;
+    prepare_prices(&stores, local).await?;
     let tracker = TaskTracker::new();
-    let (live, feed) = live::spawn_feed(LIVE_CAPACITY, &tracker);
+    let deleted = &listeners.deleted_sessions;
+    let (live, feed) = live::spawn_feed(LIVE_CAPACITY, &tracker, &cancel, deleted);
 
     // Build the loops and the cursors they run. A connector's linker queues only units of rows
     // it wrote, as a harness's does.
@@ -715,8 +730,12 @@ pub async fn run(
         consumers,
         cursors,
     } = loop_set;
+    let deletions = Arc::new(Deletions::new(Arc::clone(deleted)));
+    let scans = following(scans, &deletions);
 
-    let runner = Runner::new(&harnesses, &connectors, &config).with_live(&live);
+    let runner = Runner::new(&harnesses, &connectors, &config)
+        .with_live(&live)
+        .with_deletions(&deletions);
     let owners = runner.owners();
     let delivery_notice = Arc::clone(&listeners.delivery_notice);
     let open_feeds = listeners.open_feeds.clone();
@@ -731,6 +750,7 @@ pub async fn run(
     let running = Arc::clone(&loops.running);
     start_scans(&stores, &harnesses, &connectors).await?;
     expiry::withdraw_queued(&stores).await?;
+    prepare_deletions(&stores, local, &deletions, &loops.runner).await?;
 
     // Prepare the link tables before any enqueue.
     link::prepare(&stores, &consumers, &running).await?;
@@ -739,7 +759,15 @@ pub async fn run(
     // Start the loops.
     let failures = Arc::new(Failures::default());
     spawn_cursor_loops(loops, &stores, &config, &failures, &tracker, &cancel);
-    spawn_settle_loops(consumers, &stores, &config, &failures, &tracker, &cancel);
+    spawn_settle_loops(
+        consumers,
+        &stores,
+        &config,
+        &failures,
+        &tracker,
+        &cancel,
+        &open_feeds,
+    );
     let app = Arc::new(App {
         states,
         stores,
@@ -753,17 +781,23 @@ pub async fn run(
         freshness: Freshness::default(),
         live: feed,
         open_feeds,
+        unread_paths: listeners.unread_paths.clone(),
         harnesses,
         connectors: connectors.into(),
         owners,
         host,
         build: config.build,
         expiry: config.delete_sessions_after_days,
+        deletions,
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
         activity: crate::api::sessions::activity::Reads::default(),
     });
+    // Before the sweep and expiry, which would queue the same purges, and the monitors, which would
+    // match what is about to go.
+    clear_returned(&app, local, listeners.restore_pending, &tracker, &cancel).await?;
     reprice::spawn(&app, &live, &tracker, &cancel);
+    deletions::spawn(&app, local, &tracker, &cancel);
     expiry::spawn(&app, &config, local, &tracker, &cancel);
     monitors::spawn_runner(&app, &live, &tracker, &cancel);
     report::spawn(&app, &config, &tracker, &cancel);
@@ -772,6 +806,72 @@ pub async fn run(
     let served = serve(app, listeners, live, &cancel).await;
     tracker.wait().await;
     served
+}
+
+/// Deletes what a restored backup brought back of `tenant`'s deleted sessions, until `cancel`
+/// ([`Deletions::clear_returned`]). A failure first ends the loops on `tracker`.
+async fn clear_returned(
+    app: &App,
+    tenant: TenantId,
+    restore_pending: bool,
+    tracker: &TaskTracker,
+    cancel: &CancellationToken,
+) -> Result<(), ServerError> {
+    let cleared = cancel
+        .run_until_cancelled(async {
+            app.deletions.clear_returned(&app.stores, tenant).await?;
+            app.deletions
+                .check_remaining(&app.stores, tenant, restore_pending)
+                .await
+        })
+        .await;
+    if let Some(Err(error)) = cleared {
+        cancel.cancel();
+        tracker.close();
+        tracker.wait().await;
+        return Err(ServerError::ListDeletions(error));
+    }
+    Ok(())
+}
+
+async fn prepare_deletions(
+    stores: &Stores,
+    local: TenantId,
+    deletions: &Deletions,
+    runner: &Runner,
+) -> Result<(), ServerError> {
+    // Until a previous version's index is rebuilt, a restored title may have no owner.
+    if !deletions.listed().is_empty() {
+        runner
+            .ensure_indexes(stores)
+            .await
+            .map_err(|error| ServerError::IndexDeletions(Box::new(error)))?;
+    }
+    deletions
+        .seed(stores, local)
+        .await
+        .map_err(ServerError::ListDeletions)
+}
+
+async fn prepare_prices(stores: &Stores, local: TenantId) -> Result<(), ServerError> {
+    api::usage_cost::seed_prices(stores, local)
+        .await
+        .map_err(ServerError::SeedPrices)?;
+    // The dictionaries otherwise serve the old catalog for up to their lifetime, and the startup
+    // bulk compares the stored rows' price digests with theirs.
+    stores
+        .clickhouse
+        .reload_price_dictionaries()
+        .await
+        .map_err(ServerError::ReloadPrices)
+}
+
+/// `scans`, each storing no row of a session `deletions` lists.
+fn following(scans: Vec<Scan>, deletions: &Arc<Deletions>) -> Vec<Scan> {
+    scans
+        .into_iter()
+        .map(|scan| scan.with_deletions(deletions))
+        .collect()
 }
 
 /// Prepares the scans of `harnesses` and `connectors`. One whose normalizers' versions changed, or
@@ -954,8 +1054,8 @@ fn spawn_cursor_loops(
     }
 }
 
-/// Starts each link consumer's settle loop on `tracker`, polling as
-/// [`LinkConsumer::poll_interval`] says, the session facts' and steps' after each call lines pass,
+/// Starts each link consumer's settle loop on `tracker`, polling at its background interval
+/// or sooner while a page is open, the facts and steps after each call lines pass,
 /// and recording each pass's end in `failures`. Each loop ends on `cancel`. The loops start spread
 /// over one linker's interval: they poll at the same rate, so loops started together would ask
 /// Postgres in the same millisecond for good, each on a connection of its own.
@@ -966,6 +1066,7 @@ fn spawn_settle_loops(
     failures: &Arc<Failures>,
     tracker: &TaskTracker,
     cancel: &CancellationToken,
+    open_pages: &watch::Sender<usize>,
 ) {
     let call_lines_passed = watch::Sender::new(());
     let count = u32::try_from(consumers.len()).expect("a few consumers");
@@ -975,8 +1076,17 @@ fn spawn_settle_loops(
             LoopKey::Settle(consumer.settle_loop()),
             Arc::clone(failures),
         );
-        let wait = if consumer.follows_call_lines() {
-            IdleWait::After(call_lines_passed.subscribe())
+        // Daily thresholds don't contribute to a session's figures.
+        let follows_pages = !matches!(*consumer, LinkConsumer::SlowThresholds(_));
+        let mut pages = open_pages.subscribe();
+        let watched = open_pages.subscribe();
+        let wait = if follows_pages {
+            IdleWait::Settle {
+                open_pages: open_pages.subscribe(),
+                after: consumer
+                    .follows_call_lines()
+                    .then(|| call_lines_passed.subscribe()),
+            }
         } else {
             IdleWait::Poll
         };
@@ -994,7 +1104,8 @@ fn spawn_settle_loops(
                     Arc::clone(&stores),
                     Arc::clone(&config),
                 );
-                async move { consumer.settle(&stores, &config).await }
+                let is_watched = *watched.borrow() > 0;
+                async move { consumer.settle_pass(&stores, &config, is_watched).await }
             },
             move |ended| {
                 failures.record_now(&key, ended);
@@ -1006,13 +1117,13 @@ fn spawn_settle_loops(
         let cancel = cancel.clone();
         tracker.spawn(
             async move {
-                if cancel
-                    .run_until_cancelled(tokio::time::sleep(start))
-                    .await
-                    .is_some()
-                {
-                    settling.await;
+                // A page can open before the staggered start has reached this consumer.
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(start) => (),
+                    Ok(_) = pages.wait_for(|&count| count > 0), if follows_pages => (),
                 }
+                settling.await;
             }
             .instrument(span),
         );
@@ -1128,6 +1239,9 @@ async fn serve(
         sign_in_key,
         delivery_notice: _,
         open_feeds: _,
+        deleted_sessions: _,
+        restore_pending: _,
+        unread_paths: _,
     } = listeners;
     let (shutdown, admin_shutdown) = (cancel.clone(), cancel.clone());
     let api_router = sign_in::api_behind_sign_in(router(Arc::clone(&app)), &sign_in_key);
@@ -1191,10 +1305,14 @@ pub(crate) struct App {
     /// What each harness's detection reads about this host; the lag builds each harness's
     /// sources under its roots for their stream roles.
     pub(crate) host: HostContext,
+    /// The files and folders the agent of this process can't read now.
+    pub(crate) unread_paths: UnreadPaths,
     /// The server's build ([`ServerConfig::build`]).
     pub(crate) build: Option<Build>,
     /// When the server deletes sessions ([`ServerConfig::delete_sessions_after_days`]).
     pub(crate) expiry: Option<SessionExpiry>,
+    /// The deleted sessions.
+    pub(crate) deletions: Arc<Deletions>,
     /// The re-price pass a price or model-alias edit marks pending.
     pub(crate) pending_reprice: PendingReprice,
     /// The gate a monitor backtest holds while it replays: one backtest at a time, so backtests
@@ -1335,6 +1453,7 @@ fn api_routes() -> Router<Arc<App>> {
         .route("/api/v0/tools/error-groups", get(api::tools::error_groups))
         .route("/api/v0/changes", get(api::changes::change_markers))
         .route("/api/v0/harnesses", get(api::pipeline_health::harnesses))
+        .route("/api/v0/uncounted", get(api::pipeline_health::uncounted))
         .route("/api/v0/purges", get(purge::list_purges))
         .route("/api/v0/purges/sessions", post(purge::purge_session))
         .route("/api/v0/purges/secrets", post(purge::purge_secret))

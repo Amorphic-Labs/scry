@@ -18,7 +18,7 @@ use scry_schema::{
 use scry_store::Written;
 use scry_store::server::purge::PurgeReach;
 
-use crate::session_index::{SessionBlocks, record_session, record_time};
+use crate::session_index::SessionBlocks;
 
 /// The streams `normalizers` read, per raw table: a harness's or a connector's, which its scans
 /// and replays read.
@@ -85,7 +85,7 @@ pub(crate) fn note_purged_writers(
 pub(crate) struct MappedRange {
     pub(crate) tables: Vec<TableRows>,
     /// The session index of every harness record, including those that mapped to no rows.
-    /// An empty harness range has an empty index. A connector range has `None`.
+    /// A connector indexes only the records a deletion still has to remove.
     pub(crate) session_blocks: Option<Vec<SessionBlockRow>>,
     pub(crate) counts: NormalizerCounts,
     /// The records that count as the writers of the rows left out: of each event, the first
@@ -157,7 +157,7 @@ impl RangeCounts {
         session_id: Option<SessionId>,
         record_kind: Option<RecordKind>,
     ) -> &mut KindCounts {
-        let time = record_time(record);
+        let time = record.time();
         let key = RangeCountKey::new(
             record.tenant_id,
             record.stream.clone(),
@@ -367,6 +367,58 @@ pub(crate) fn range_count_rows<CountId: Fn(&RangeCountKey) -> EventId>(
     rows
 }
 
+/// A connector can write after the purge took its last look. Index the block before the cursor
+/// advances so the sweep finds it even after a crash. A record a kept session shares stays.
+fn returned_blocks(
+    records: &[RawRecord],
+    purged: &[CoreRow],
+    kept: &[CoreRow],
+    reach: &PurgeReach,
+) -> Option<Vec<SessionBlockRow>> {
+    if purged.is_empty() {
+        return None;
+    }
+    let shared: BTreeSet<_> = kept
+        .iter()
+        .filter(|row| row.session_id().is_some())
+        .map(|row| row.header().raw_ref)
+        .collect();
+    let mut blocks = BTreeMap::new();
+    for row in purged {
+        let header = row.header();
+        let tenant_id = header.tenant_id;
+        let Some(session) = row.session_id() else {
+            continue;
+        };
+        let Some(harness) = reach.withheld(tenant_id, session) else {
+            continue;
+        };
+        let place = header.raw_ref;
+        if shared.contains(&place) {
+            continue;
+        }
+        let i = records
+            .binary_search_by_key(&(place.block, place.offset), |r| (r.block, r.offset))
+            .expect("a mapped row names its record");
+        let record = &records[i];
+        blocks.insert(
+            (tenant_id, session, &record.stream, place.block),
+            SessionBlockRow {
+                tenant_id,
+                harness: harness.clone(),
+                session_id: Some(session),
+                raw_table: place.table,
+                stream: record.stream.clone(),
+                block: place.block,
+                record_count: 0,
+                index_version: crate::session_index::SESSION_INDEX_VERSION,
+                ts: record.time(),
+            },
+        );
+    }
+    (!blocks.is_empty()).then(|| blocks.into_values().collect())
+}
+
 impl MappedRange {
     /// Maps `records`, read in (`_block_number`, `_block_offset`) order, with `normalizers`, as
     /// [`map_records`] does, indexing each harness record by session and leaving out rows removed by
@@ -381,21 +433,18 @@ impl MappedRange {
         let mut counts = NormalizerCounts::new();
         let mut index = SessionBlocks::default();
         let rows = map_records(normalizers, records, &mut counts, |record| {
-            let harness = harness?;
-            let session = record_session(harness, record);
-            index.add(record, session);
-            session
+            index.add(harness?, record)
         });
-        let session_blocks = harness.map(|harness| {
-            records.first().map_or_else(Vec::new, |first| {
-                index.into_rows(harness, first.signal.table())
-            })
-        });
-
         // A connector replay stages no row of a purged session from a record up to the purge's
         // reach, so the rows go before each event's first row is kept, as the replay does.
         let (purged, kept): (Vec<CoreRow>, Vec<CoreRow>) =
             rows.into_iter().partition(|row| purge_reach.is_purged(row));
+        let session_blocks = match harness {
+            Some(harness) => Some(records.first().map_or_else(Vec::new, |first| {
+                index.into_rows(harness, first.signal.table())
+            })),
+            None => returned_blocks(records, &purged, &kept, purge_reach),
+        };
 
         // The first record of each event left out is the one a pass that wrote the row would have
         // counted as its writer, as a connector replay counts it.
@@ -426,7 +475,8 @@ pub(crate) async fn run_off_workers<T: Send + 'static>(
 /// Maps each of `records` with every one of `normalizers` that reads its stream of its table, in
 /// record order. Calls `session_of` once per record in input order, even for records no normalizer
 /// reads. Each normalizer counts the records it accounts for into its entry of `counts`. All rows
-/// of a record share its session lookup and secret tags.
+/// of a record share its session lookup and secret tags. A record is read as
+/// [`RawRecord::readable`] gives it.
 pub(crate) fn map_records(
     normalizers: &[Arc<dyn Normalizer>],
     records: &[RawRecord],
@@ -435,6 +485,7 @@ pub(crate) fn map_records(
 ) -> Vec<CoreRow> {
     let mut rows = Vec::new();
     for record in records {
+        let record = &*record.readable();
         let first = rows.len();
         let session = session_of(record);
         for normalizer in normalizers
@@ -477,6 +528,11 @@ fn map_record(
     };
     counts.add(record, session_id, &counted);
 
+    let context = RowContext::new(record, normalizer.version());
+    if let Some(reason) = counted.outcome.uncounted_reason(record) {
+        rows.push(context.uncounted(session_id, counted.kind.clone(), None, reason));
+    }
+
     // Only a record of a known kind has extra fields.
     let Counted {
         kind: Some(kind),
@@ -490,7 +546,6 @@ fn map_record(
         return;
     }
     let kept = counts.keep_extra_fields(record, &kind, session_id, extra_fields);
-    let context = RowContext::new(record, normalizer.version());
     rows.extend(ExtraField::rows(kept, context, &kind, session_id));
 }
 
@@ -504,6 +559,7 @@ mod tests {
     use scry_sanitizer::TaggedField;
     use scry_schema::{
         ANTIGRAVITY_TITLE_EVENT_KIND, ContentMessageRow, GIT_BRANCH_EVENT_KIND, SessionEventRow,
+        UncountedReason,
     };
 
     use super::*;
@@ -669,8 +725,35 @@ mod tests {
                 ),
             ])
         );
-        // An oversized placeholder's body is empty, so it writes nothing whatever it held.
-        assert_eq!(offsets(&range), [(2, 4)]);
+        // An oversized placeholder's body is empty, so it writes nothing whatever it held but that it
+        // isn't counted, as each record that can't be read does. None is a file's line, so the
+        // unmapped one isn't named.
+        let (uncounted, rest): (Vec<_>, Vec<_>) = range
+            .tables
+            .iter()
+            .flat_map(TableRows::rows)
+            .partition(|row| row.table() == CoreTable::UncountedRecord);
+        assert_eq!(
+            rest.iter()
+                .map(|row| row.header().raw_ref.offset)
+                .collect::<Vec<_>>(),
+            [4]
+        );
+        let reasons: Vec<_> = uncounted
+            .into_iter()
+            .map(|row| match row {
+                CoreRow::UncountedRecord(row) => (row.header.raw_ref.offset, row.reason),
+                other => panic!("an uncounted record: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                (2, UncountedReason::TooLarge),
+                (3, UncountedReason::TooLarge),
+                (5, UncountedReason::Damaged),
+            ]
+        );
     }
 
     // The `skip` record is skipped by its rule and also shows the fixture's setup flag.

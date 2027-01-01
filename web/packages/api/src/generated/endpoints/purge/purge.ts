@@ -373,7 +373,9 @@ export const getPurgeSessionUrl = () => {
 
 /**
  * @summary Starts a purge of one session: its raw records, every row derived from them, its links and
-its index, in the background, with an audit row of what it deletes.
+its index, in the background, with an audit row of what it deletes. From now on the session is
+on the list of deleted ones, so nothing its harness still writes of it, and no replay or
+restored backup, brings it back.
  */
 export const purgeSession = async (sessionPurgeRequest: SessionPurgeRequest, options?: Parameters<typeof apiFetch>[1]): Promise<purgeSessionResponseSuccess> => {
 
@@ -441,7 +443,9 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     /**
  * @summary Starts a purge of one session: its raw records, every row derived from them, its links and
-its index, in the background, with an audit row of what it deletes.
+its index, in the background, with an audit row of what it deletes. From now on the session is
+on the list of deleted ones, so nothing its harness still writes of it, and no replay or
+restored backup, brings it back.
  */
 export const usePurgeSession = <TError = ErrorType<Problem>,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof purgeSession>>, TError,PurgeSessionMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}

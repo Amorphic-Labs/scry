@@ -12,12 +12,12 @@ use crate::{HookFact, LiveReader, TurnFold};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use scry_schema::HookId;
-use scry_schema::{ExtId, HarnessKind, HarnessVersion, NativeId, StreamName};
+use scry_schema::{ExtId, HarnessKind, HarnessVersion, NativeId, Owner, SessionId, StreamName};
 use serde::{Deserialize, Deserializer};
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use crate::{FileContext, Linker, Normalizer, RawRecord, Source};
+use crate::{FileContext, Linker, Normalizer, RawRecord, RawSignal, Source, envelope};
 
 /// Everything about one harness: a bundle of its declared surfaces, custom sources,
 /// normalizers and linking rules, and what it knows about its own install.
@@ -36,6 +36,12 @@ pub trait Harness: Send + Sync {
     /// Updates a file's context from one line read on `surface`, before the line is sent;
     /// the agent stamps the context on the line and every later one.
     fn file_context(&self, surface: &JsonlTail, line: &[u8], ctx: &mut FileContext);
+
+    /// Completes a provisional line's context from the next line, if one is already in the
+    /// file. At the end of a live file the current line must stand on its own.
+    fn following_line(&self, _ctx: &FileContext) -> Option<fn(&mut FileContext, &[u8])> {
+        None
+    }
 
     /// The session named by a transcript or rollout path.
     fn file_session(&self, _path: &Path) -> Option<NativeId> {
@@ -433,6 +439,36 @@ pub fn milliseconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Durati
     u64::deserialize(deserializer).map(Duration::from_millis)
 }
 
+/// Deserializes a token count, for `deserialize_with`: a whole number, which some writers give a
+/// fraction of zero (`1000.0`).
+///
+/// A number that counts nothing, below zero or with a fraction, reads as [`u64::MAX`], which no
+/// model's call can hold, so the one check of a count's size leaves it out too.
+///
+/// # Errors
+///
+/// When the value isn't a number or null.
+pub fn token_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    // Every whole number up to here is one an `f64` holds exactly.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    let count = Option::<serde_json::Number>::deserialize(deserializer)?;
+    Ok(count.map(|count| {
+        count.as_u64().unwrap_or_else(|| {
+            let count = count.as_f64().unwrap_or(-1.0);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "checked to be a whole number that u64 holds"
+            )]
+            if (0.0..EXACT).contains(&count) && count.fract() == 0.0 {
+                count as u64
+            } else {
+                u64::MAX
+            }
+        })
+    }))
+}
+
 /// What detection and the telemetry plan may read about the host and this site's scry.
 #[derive(Clone, Debug)]
 pub struct HostContext {
@@ -542,6 +578,32 @@ pub struct NativeIds {
     pub call: Option<NativeId>,
     /// The tool call.
     pub tool_call: Option<NativeId>,
+}
+
+/// The session `harness`'s ids place `record` in, read as its normalizers read it
+/// ([`RawRecord::readable`]), with the id they derive; `None` when they name none.
+pub fn record_session(harness: &dyn Harness, record: &RawRecord) -> Option<SessionId> {
+    let native = harness.ids(&record.readable()).session?;
+    Some(SessionId::derive(
+        Owner::Harness(&harness.def().kind),
+        &[&native],
+    ))
+}
+
+/// The session deleting `record` belongs to: the one its ids name, else the one its file is named
+/// after, since a line can hold a session's text and name none, as Claude Code's `summary` does.
+pub fn record_text_session(harness: &dyn Harness, record: &RawRecord) -> Option<SessionId> {
+    record_session(harness, record).or_else(|| {
+        let RawSignal::Log(log) = &record.signal else {
+            return None;
+        };
+        let file = Path::new(log.attributes.get(envelope::FILE)?);
+        let native: NativeId = file.file_stem()?.to_str()?.parse().ok()?;
+        Some(SessionId::derive(
+            Owner::Harness(&harness.def().kind),
+            &[&native],
+        ))
+    })
 }
 
 #[cfg(test)]

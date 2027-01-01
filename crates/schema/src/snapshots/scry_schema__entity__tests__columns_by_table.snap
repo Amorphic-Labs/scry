@@ -795,6 +795,23 @@ core_content_extra_fields
   value content
   value_length meta
   secrets secret
+core_uncounted_record
+  tenant_id meta
+  event_id meta
+  ts meta
+  host meta
+  stream meta
+  harness_version meta
+  normalizer_version meta
+  raw_ref meta
+  attributes identity
+  session_id meta
+  record_kind meta
+  llm_call_id meta
+  reason meta
+  file identity
+  line meta
+  source_offset meta
 core_quota_sample
   tenant_id meta
   event_id meta

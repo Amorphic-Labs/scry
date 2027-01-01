@@ -196,6 +196,10 @@ impl Envelope {
                 i64::try_from(line.start).expect("file offsets fit in i64"),
             ),
             int_attribute(
+                envelope::LINE,
+                i64::try_from(line.number).expect("line numbers fit in i64"),
+            ),
+            int_attribute(
                 envelope::LENGTH,
                 i64::try_from(line.end - line.start).expect("line lengths fit in i64"),
             ),

@@ -1,8 +1,11 @@
 //! Raw records as a normalizer reads them from the raw tables.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 use scry_sanitizer::{RecordSecrets, TaggedText};
 use scry_schema::{
@@ -10,7 +13,7 @@ use scry_schema::{
     TenantId, TraceId,
 };
 
-use crate::{StreamInventory, envelope};
+use crate::{StreamInventory, envelope, repaired_line};
 
 /// One raw row, located by its table (from its signal), block number and block offset.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +55,59 @@ impl RawRecord {
             return None;
         };
         log.attributes.get(envelope::OFFSET)?.parse().ok()
+    }
+
+    /// When it happened, as its raw table keeps it: a log's `Timestamp`, which for a wrapped record is
+    /// when the agent read it, a span's start or a metric point's time.
+    pub fn time(&self) -> DateTime<Utc> {
+        match &self.signal {
+            RawSignal::Log(log) => log.timestamp,
+            RawSignal::Span(span) => span.start,
+            RawSignal::Metric(metric) => metric.time,
+        }
+    }
+
+    /// The record as the normalizers read it: a file line that JSON refuses for a bad byte, a control
+    /// character or half an emoji with those replaced ([`repaired_line`]), so that the rest of it
+    /// still counts, and every other record as it is.
+    pub fn readable(&self) -> Cow<'_, Self> {
+        let RawSignal::Log(log) = &self.signal else {
+            return Cow::Borrowed(self);
+        };
+        if self.file_offset().is_none() {
+            return Cow::Borrowed(self);
+        }
+        // The agent sends a line that isn't UTF-8 as bytes, which the collector stores as base64,
+        // where no line's `{` can stand.
+        let bytes = (!log.body.starts_with('{'))
+            .then(|| STANDARD.decode(&log.body).ok())
+            .flatten()
+            .filter(|bytes| str::from_utf8(bytes).is_err());
+        let body = match bytes {
+            Some(bytes) => repaired_line(&bytes).into_owned(),
+            None => match repaired_line(log.body.as_bytes()) {
+                Cow::Borrowed(_) => return Cow::Borrowed(self),
+                Cow::Owned(body) => body,
+            },
+        };
+        // Cloning either the record or the log here would copy the entire damaged line again.
+        Cow::Owned(Self {
+            block: self.block,
+            offset: self.offset,
+            tenant_id: self.tenant_id,
+            stream: self.stream.clone(),
+            resource: self.resource.clone(),
+            host: self.host,
+            harness_version: self.harness_version.clone(),
+            signal: RawSignal::Log(RawLog {
+                timestamp: log.timestamp,
+                event_name: log.event_name.clone(),
+                body,
+                attributes: log.attributes.clone(),
+                trace_id: log.trace_id.clone(),
+                span_id: log.span_id.clone(),
+            }),
+        })
     }
 
     /// Masks in `rows`' content and labels each copy of a value the `scry.secret.*` tags of the
@@ -260,6 +316,53 @@ mod tests {
                 span_id: None,
             }),
         }
+    }
+
+    /// A line of a file with the stored body `body`.
+    fn file_line(body: &str) -> RawRecord {
+        let mut line = record(&[]);
+        if let RawSignal::Log(log) = &mut line.signal {
+            log.body = body.to_owned();
+            log.attributes = BTreeMap::from([(envelope::OFFSET.to_owned(), "7".to_owned())]);
+        }
+        line
+    }
+
+    fn body(record: &RawRecord) -> &str {
+        match &record.signal {
+            RawSignal::Log(log) => &log.body,
+            RawSignal::Span(_) | RawSignal::Metric(_) => panic!("a log"),
+        }
+    }
+
+    #[test]
+    fn a_line_json_refuses_is_read_with_the_rest_of_it_in_place() {
+        let stored = STANDARD.encode(b"{\"text\":\"Jos\xe9\"}");
+        assert_eq!(
+            body(&file_line(&stored).readable()),
+            r#"{"text":"Jos?"}"#,
+            "a line that isn't UTF-8, stored as base64"
+        );
+        assert_eq!(
+            body(&file_line(r#"{"text":"\ud83d"}"#).readable()),
+            r#"{"text":"\ufffd"}"#
+        );
+        for line in [r#"{"text":"fine"}"#, "not json", "", "AAAA"] {
+            assert!(
+                matches!(file_line(line).readable(), Cow::Borrowed(_)),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_of_no_file_is_read_as_it_is() {
+        // Its text is base64 of bytes that aren't UTF-8 by chance.
+        let mut event = file_line("test");
+        if let RawSignal::Log(log) = &mut event.signal {
+            log.attributes.clear();
+        }
+        assert!(matches!(event.readable(), Cow::Borrowed(_)));
     }
 
     #[test]

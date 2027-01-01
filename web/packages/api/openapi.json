@@ -2997,7 +2997,7 @@
     "/api/v0/purges/sessions": {
       "post": {
         "tags": ["purge"],
-        "summary": "Starts a purge of one session: its raw records, every row derived from them, its links and\nits index, in the background, with an audit row of what it deletes.",
+        "summary": "Starts a purge of one session: its raw records, every row derived from them, its links and\nits index, in the background, with an audit row of what it deletes. From now on the session is\non the list of deleted ones, so nothing its harness still writes of it, and no replay or\nrestored backup, brings it back.",
         "operationId": "purge_session",
         "requestBody": {
           "content": {
@@ -3031,7 +3031,7 @@
             }
           },
           "404": {
-            "description": "The session index holds no record of the session",
+            "description": "The session index holds no record of the session, and no deletion of it kept its usage",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4552,10 +4552,111 @@
         }
       }
     },
+    "/api/v0/uncounted": {
+      "get": {
+        "tags": ["pipeline-health"],
+        "summary": "Lists what no total counts: the range's records with their file, line and reason, and the files\nand folders the agent can't read.",
+        "operationId": "uncounted",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The range's start, RFC 3339 with an offset; included.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The range's end, RFC 3339 with an offset; excluded.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "description": "Only this session's and those below it, by its id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "description": "The previous page's `next_page_token`; absent for the first page. An endpoint whose token\nfixes more of its first page's request says so in its description.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most items to return; the endpoint's default when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 1000,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What isn't counted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UncountedList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter doesn't parse, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The query failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ClickHouse is busy: send the request again after its `retry_after` seconds",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/usage/figures": {
       "get": {
         "tags": ["usage-cost"],
-        "summary": "Answers the Usage page's five headline figures over `[from, to)`, and over\n`[compared_from, compared_to)` when given, in one read of their priced lines.",
+        "summary": "Answers the Usage page's headline figures over `[from, to)`, and over\n`[compared_from, compared_to)` when given, in one read of their priced lines.",
         "operationId": "usage_figures",
         "parameters": [
           {
@@ -9083,7 +9184,7 @@
           },
           "requested_by": {
             "type": "string",
-            "description": "Who asked: `local` for the install's one person, or `expiry` for a session deleted because\n`delete_sessions_after_days` had passed since its last activity."
+            "description": "Who asked: `local` for the install's one person, `expiry` for a session deleted because\n`delete_sessions_after_days` had passed since its last activity, or `returned` for one a\nperson had deleted that came back, as with a restored backup."
           },
           "stall": {
             "oneOf": [
@@ -10387,6 +10488,10 @@
         "description": "The session to purge.",
         "required": ["session_id"],
         "properties": {
+          "drop_usage": {
+            "type": "boolean",
+            "description": "Whether its tokens and cost go too, which otherwise stay in the totals, without any of its\ntext. A session deleted before can be purged again with it, to drop what its deletion kept."
+          },
           "session_id": {
             "type": "string",
             "description": "The session, by the id the API and the web app show.",
@@ -12319,6 +12424,148 @@
         "description": "Who started a turn.",
         "enum": ["person", "harness"]
       },
+      "UncountedList": {
+        "type": "object",
+        "description": "What no total counts: the records of a range, and the files and folders that can't be read now.",
+        "required": [
+          "reply_count",
+          "own_reply_count",
+          "next_page_token",
+          "record_count",
+          "records",
+          "paths"
+        ],
+        "properties": {
+          "next_page_token": {
+            "type": ["string", "null"],
+            "description": "Pass this as `page_token` to read older records. Null on the last page."
+          },
+          "own_reply_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Replies of the requested session alone, or all replies without a session filter.",
+            "minimum": 0
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnreadPath"
+            },
+            "description": "The files and folders the agent found and can't read, whatever the range, since nothing says\nwhat they hold; empty when one session's records are asked for."
+          },
+          "record_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many records there are, past the ones listed.",
+            "minimum": 0
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UncountedRecord"
+            },
+            "description": "The records, newest first, at most `limit`."
+          },
+          "reply_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many replies the records may be, so that a total of tokens or cost is missing them; the\nrecords of one reply count once.",
+            "minimum": 0
+          }
+        }
+      },
+      "UncountedReason": {
+        "type": "string",
+        "description": "Why a record isn't counted.",
+        "enum": ["damaged", "implausible_tokens", "unknown_kind", "too_large"]
+      },
+      "UncountedRecord": {
+        "type": "object",
+        "description": "One record no total counts.",
+        "required": [
+          "id",
+          "at",
+          "harness",
+          "session_id",
+          "record_kind",
+          "reason",
+          "may_be_reply",
+          "file",
+          "line",
+          "offset"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was written, or when the agent read one that states no time."
+          },
+          "file": {
+            "type": ["string", "null"],
+            "description": "The file it is a line of; null for a record of no file, such as a telemetry event."
+          },
+          "harness": {
+            "type": "string",
+            "description": "The harness that wrote it, such as `codex`."
+          },
+          "id": {
+            "type": "string",
+            "description": "The record's row, as 32 lowercase hex digits."
+          },
+          "line": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The line's number in the file, from 1; null for a line sent before scry counted them.",
+            "minimum": 0
+          },
+          "may_be_reply": {
+            "type": "boolean",
+            "description": "Whether it is a reply, or too damaged to tell."
+          },
+          "offset": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The line's byte offset in the file.",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UncountedReason",
+            "description": "Why it isn't counted."
+          },
+          "record_kind": {
+            "type": ["string", "null"],
+            "description": "Its kind, such as `assistant`; null when it can't be read."
+          },
+          "session_id": {
+            "type": ["string", "null"],
+            "description": "Its session; null when it names none that can be read."
+          }
+        }
+      },
+      "UnreadPath": {
+        "type": "object",
+        "description": "A file or folder the agent found and can't read.",
+        "required": ["path", "harness", "reason"],
+        "properties": {
+          "harness": {
+            "type": "string",
+            "description": "The harness whose sessions it would hold, such as `codex`."
+          },
+          "path": {
+            "type": "string",
+            "description": "The file or folder."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UnreadPathReason",
+            "description": "Why it isn't read."
+          }
+        }
+      },
+      "UnreadPathReason": {
+        "type": "string",
+        "description": "Why a file or folder isn't read.",
+        "enum": ["unreadable", "link_outside", "name_not_utf8"]
+      },
       "UnresolvedReason": {
         "type": "string",
         "description": "Why no stored record resolves a request's message.",
@@ -12424,7 +12671,7 @@
             "items": {
               "$ref": "#/components/schemas/UsageFigure"
             },
-            "description": "One per figure, in the page's order: `usage.cost_estimated`, `scry.tokens`,\n`usage.calls`, `usage.sessions` and `usage.cache_read_share`."
+            "description": "One per figure, in the page's order: `usage.cost_estimated`, `scry.tokens`,\n`usage.calls`, `usage.sessions` and `usage.cache_read_share`; then `usage.unpriced_tokens`,\nthe tokens by model that the first leaves out, which has no series when it leaves out none."
           },
           "first_line_at": {
             "type": ["string", "null"],

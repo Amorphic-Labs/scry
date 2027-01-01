@@ -356,9 +356,9 @@ pub(crate) fn stored_condition(prefix: KeyPrefix<'_>, ids: &str) -> String {
                 (SessionSet::In(sessions), true) => format!(" AND session_id IN {sessions}"),
                 // A row of no session is stored, if at all, among the null sessions the sort key
                 // keeps together, since every `event_id` belongs to one session: the fixture test
-                // `assert_one_session_and_row_per_key` holds it, and `EventId::for_extra_field`
-                // hashes the session into the id of `core_content_extra_fields`, the one
-                // session-sorted table whose `session_id` is Nullable.
+                // `assert_one_session_and_row_per_key` holds it, and `EventId::for_extra_field` and
+                // `EventId::for_uncounted_record` hash the session into the ids of the two
+                // session-sorted tables whose `session_id` is Nullable.
                 (SessionSet::Null, true) => " AND session_id IS NULL".to_owned(),
                 (SessionSet::In(_) | SessionSet::Null, false) | (SessionSet::Any, _) => {
                     String::new()
@@ -410,6 +410,7 @@ pub const fn sorts_by_session(table: CoreTable) -> bool {
         | CoreTable::Message
         | CoreTable::ContentMessages
         | CoreTable::ContentExtraFields
+        | CoreTable::UncountedRecord
         | CoreTable::ToolCall
         | CoreTable::ToolCallEnd
         | CoreTable::ToolCallDecision
@@ -1689,6 +1690,12 @@ impl ClickHouse {
         .await
     }
 
+    #[cfg(feature = "test-util")]
+    /// Whether every shared reader slot is in use.
+    pub fn shared_readers_full(&self) -> bool {
+        self.reader_queries.available_permits() == 0
+    }
+
     /// [`Self::insert_new_core`] stopped after its first `chunk_count` chunks, as a pass that
     /// fails part way through a table leaves it.
     #[cfg(any(test, feature = "test-util"))]
@@ -2300,6 +2307,22 @@ impl ClickHouse {
             related.remove(session);
         }
         Ok(related.into_iter().collect())
+    }
+
+    /// Roots whose running totals include calls from any of these subagent sessions.
+    pub async fn read_subagent_roots(
+        &self,
+        tenant: TenantId,
+        sessions: &BTreeSet<SessionId>,
+    ) -> Result<BTreeSet<SessionId>, ClickHouseError> {
+        let sql = format!(
+            "SELECT DISTINCT lower(hex(assumeNotNull(root_session_id))) AS root FROM core_session \
+             WHERE tenant_id = {{tenant:UUID}} AND event_id IN {IDS} \
+             AND relation = 'subagent' AND root_session_id IS NOT NULL ORDER BY root"
+        );
+        let ids: Vec<String> = sessions.iter().map(ToString::to_string).collect();
+        self.read_chunked_call_sessions(&sql, tenant, &ids, "core_session", |query| query)
+            .await
     }
 
     /// Inserts the pass's batch, its header row and one row per link, in one insert carrying the
@@ -3672,6 +3695,7 @@ per_core_table! {
     Error => CoreError,
     ContentErrors => ContentError,
     ContentExtraFields => ContentExtraField,
+    UncountedRecord => UncountedRecord,
     QuotaSample => QuotaSample,
     ScryMetric => ScryMetric,
     Host => Host,
@@ -3711,6 +3735,7 @@ impl TurnColumn {
             | CoreTable::ContentToolResults
             | CoreTable::ContentErrors
             | CoreTable::ContentExtraFields
+            | CoreTable::UncountedRecord
             | CoreTable::ToolCallShell
             | CoreTable::QuotaSample
             | CoreTable::ScryMetric
@@ -4509,11 +4534,13 @@ mod tests {
             );
         }
         let query = CompiledQuery::<u64>::new("SELECT 1", Vec::new());
-        let waiting = {
-            let ch = Arc::clone(&ch);
-            tokio::spawn(async move { ch.fetch(&query).await })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut waiting = std::pin::pin!(ch.fetch(&query));
+        assert!(
+            waiting
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                .is_pending()
+        );
         assert_eq!(
             requests.try_iter().count(),
             0,
@@ -4522,10 +4549,7 @@ mod tests {
 
         // A turn dropped unended kills its query, then lets the waiting query run.
         turns.pop();
-        assert!(
-            waiting.await.expect("runs").is_err(),
-            "the server refuses it"
-        );
+        assert!(waiting.await.is_err(), "the server refuses it");
         // The kill runs as the store's own user, with no query id of its own, before the query,
         // and the refused query is killed in turn before its turn ends.
         let sent: Vec<String> = requests.try_iter().collect();
