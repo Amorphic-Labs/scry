@@ -27,6 +27,7 @@ use super::*;
 use crate::envelope::{AgentAttributes, Envelope};
 
 mod counters;
+mod lists;
 mod odd_files;
 mod orders;
 
@@ -425,6 +426,7 @@ async fn totals_hold_however_the_files_arrive() {
         .collect();
     let assert_same = |import: &Import, how: &str, compared: fn(Totals) -> Totals| {
         let totals = import.totals();
+        let counted = lists::from_rows(import);
         for Mixed {
             harness,
             seed,
@@ -434,12 +436,18 @@ async fn totals_hold_however_the_files_arrive() {
             for (session, expected) in expected(*harness, history) {
                 let troubles = &history.troubles;
                 assert_eq!(
+                    counted.get(&session),
+                    Some(&expected),
+                    "call lists, {harness:?}, seed {seed}, {troubles:?}: {how}"
+                );
+                assert_eq!(
                     totals.get(&session).copied().map(compared),
                     Some(compared(expected)),
                     "{harness:?}, seed {seed}, {troubles:?}: {how}"
                 );
             }
         }
+        assert_eq!(counted.len(), totals.len(), "sessions, {how}");
         let sessions = histories.iter().map(|mixed| mixed.history.totals().len());
         assert_eq!(totals.len(), sessions.sum::<usize>(), "sessions, {how}");
     };
@@ -456,7 +464,8 @@ async fn totals_hold_however_the_files_arrive() {
 
     // A replay maps the stored records again, here in an order of its own. It leaves out the cost,
     // since a line that repeats a running total counts as the call's own when it comes first, and a
-    // later turn's can name another model.
+    // later turn's can name another model. The call list knows the file offsets, so it can
+    // check the costs too.
     let mut stored = std::mem::take(&mut twice.records);
     while !stored.is_empty() {
         let record = stored.swap_remove(random.index(stored.len()));

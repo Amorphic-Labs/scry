@@ -33,6 +33,9 @@ jobs:
           tools: just github:nextest-rs/nextest
           web: true
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - name: Check the count on two processors
+        if: matrix.zone == 'Asia/Kathmandu'
+        run: just count-budget
       - run: sudo apt-get update && sudo apt-get install --yes libfaketime
       # The first shuffled Rust and web round and the database clients use the
       # shifted wall clock. Database servers, the CLI, agent tests and
