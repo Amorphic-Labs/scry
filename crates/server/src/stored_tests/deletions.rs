@@ -642,6 +642,17 @@ async fn a_deletion_keeps_copies_only_while_it_keeps_usage() {
             rows.get("core_call_copy").copied(),
             (!drop_usage).then_some(1)
         );
+        deletions
+            .sweep(&r.stores, r.tenant_id())
+            .await
+            .expect("sweeps");
+        assert_eq!(r.pending_purges().await, 0, "kept usage is no restore");
+        let (_, rebuilt) = following();
+        rebuilt.seed(&r.stores, r.tenant_id()).await.expect("seeds");
+        let entry = rebuilt
+            .get(EventsHarness::session("a"))
+            .expect("still deleted");
+        assert_eq!(entry.keeps_usage, !drop_usage);
     }
 }
 

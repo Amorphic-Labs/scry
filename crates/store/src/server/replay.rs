@@ -1564,7 +1564,7 @@ impl ClickHouse {
         Ok(rows.into_iter().map(|row| row.session).collect())
     }
 
-    /// Those of `tenant`'s `sessions` that still have any core row, whichever owner wrote it.
+    /// Sessions that still have core rows beyond the usage a purge can keep.
     pub async fn read_sessions_with_rows(
         &self,
         tenant: TenantId,
@@ -1575,6 +1575,8 @@ impl ClickHouse {
         }
         let selects = CoreTable::ALL
             .iter()
+            // Kept copies alone must not bring a deleted session back.
+            .filter(|&&table| table != CoreTable::CallCopy)
             .map(|table| {
                 let session = table.session_column().name();
                 format!(

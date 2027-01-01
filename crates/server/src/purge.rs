@@ -261,7 +261,7 @@ pub(crate) async fn purge_session(
         // A deleted session has no record left, so its usage is found by the list.
         (None, Some(deleted)) if drop_usage => {
             let counted = clickhouse
-                .read_sessions_with_call_lines(tenant, &[session_id])
+                .read_sessions_with_usage(tenant, &[session_id])
                 .await
                 .map_err(Problem::internal)?;
             (!counted.is_empty()).then_some(deleted.harness)

@@ -424,7 +424,7 @@ fn cause_of(requested_by: &str) -> DeletionCause {
     }
 }
 
-/// Those of `tenant`'s `sessions` with a raw record or a core row.
+/// Sessions with a raw record or a core row beyond any kept usage.
 async fn read_stored(
     stores: &Stores,
     tenant: TenantId,
@@ -452,7 +452,7 @@ async fn read_counted(
 ) -> Result<BTreeSet<SessionId>, FollowDeletionsError> {
     stores
         .clickhouse
-        .read_sessions_with_call_lines(tenant, sessions)
+        .read_sessions_with_usage(tenant, sessions)
         .await
         .map_err(FollowDeletionsError::ReadStored)
 }
