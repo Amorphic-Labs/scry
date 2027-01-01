@@ -2,11 +2,13 @@
 //! name becomes a `[secret:<rule>:<index>]` placeholder, and the row keeps the masked text by index
 //! for the reveal.
 
+use std::cell::LazyCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::{Bound, Range};
 
+use aho_corasick::{AhoCorasick, AhoCorasickKind, Anchored, Input, MatchKind, StartKind};
 use scry_schema::{ContentMut, SECRET_PREFIX};
 
 use crate::{SecretMatch, SecretTag, TaggedField};
@@ -87,10 +89,14 @@ impl<'a> TaggedText<'a> {
 pub struct RecordSecrets {
     /// Each tag's rule, which the pieces index.
     rules: Box<[Box<str>]>,
-    /// Each spelling a tagged value may take in a column, with the rule that tagged it.
-    spellings: Box<[(usize, Box<str>)]>,
+    /// The rule of each spelling a tagged value may take in a column, by its pattern in `copies`.
+    spellings: Box<[usize]>,
+    /// Finds the longest spelling that starts at a place.
+    copies: AhoCorasick,
     /// Every piece of [`PIECE_BYTES`] bytes of each spelling, by the rule that tagged it.
     pieces: HashMap<[u8; PIECE_BYTES], usize>,
+    /// Whether a spelling is shorter than a piece, so a copy may start where no piece does.
+    has_spelling_under_piece: bool,
 }
 
 impl RecordSecrets {
@@ -99,7 +105,7 @@ impl RecordSecrets {
         let mut rules: Vec<Box<str>> = Vec::new();
         let mut pieces = HashMap::new();
         let mut seen = HashSet::new();
-        let mut spellings: Vec<(usize, Box<str>)> = Vec::new();
+        let mut rule_by_spelling: HashMap<String, usize> = HashMap::new();
         for TaggedText { rule, text } in tagged {
             let rule = rules
                 .iter()
@@ -116,12 +122,28 @@ impl RecordSecrets {
                 for piece in spelling.as_bytes().array_windows::<PIECE_BYTES>() {
                     pieces.entry(*piece).or_insert(rule);
                 }
-                spellings.push((rule, spelling.into()));
+                rule_by_spelling
+                    .entry(spelling)
+                    .and_modify(|known| *known = rule.min(*known))
+                    .or_insert(rule);
             }
         }
-        (!rules.is_empty()).then(|| Self {
+        if rules.is_empty() {
+            return None;
+        }
+        let (patterns, spellings): (Vec<String>, Vec<usize>) = rule_by_spelling.into_iter().unzip();
+        Some(Self {
             rules: rules.into(),
             spellings: spellings.into(),
+            has_spelling_under_piece: patterns.iter().any(|text| text.len() < PIECE_BYTES),
+            copies: AhoCorasick::builder()
+                .match_kind(MatchKind::LeftmostLongest)
+                .start_kind(StartKind::Anchored)
+                // The automatic choice is a DFA for few patterns, whose memory a long key multiplies
+                // by the alphabet.
+                .kind(Some(AhoCorasickKind::ContiguousNFA))
+                .build(&patterns)
+                .expect("a record's 8 MiB hold far fewer states than an automaton can"),
             pieces,
         })
     }
@@ -136,6 +158,10 @@ impl RecordSecrets {
     pub fn mask(&self, content: ContentMut<'_>) {
         let ContentMut { texts, secrets } = content;
         let mut masked: Vec<Box<str>> = std::mem::take(secrets).into_vec();
+        let mut index_by_secret: HashMap<Box<str>, usize> = HashMap::new();
+        for (index, secret) in masked.iter().enumerate() {
+            index_by_secret.entry(secret.clone()).or_insert(index);
+        }
         for text in texts {
             let runs = self.runs(text);
             if runs.is_empty() {
@@ -159,11 +185,10 @@ impl RecordSecrets {
                 } else {
                     run.to_owned()
                 };
-                let index = masked
-                    .iter()
-                    .position(|known| **known == *secret)
-                    .unwrap_or_else(|| {
-                        masked.push(secret.into());
+                let index = *index_by_secret
+                    .entry(secret.into())
+                    .or_insert_with_key(|secret| {
+                        masked.push(secret.clone());
                         masked.len() - 1
                     });
                 out.push_str(&text[done..start]);
@@ -178,58 +203,71 @@ impl RecordSecrets {
     }
 
     /// The runs of `text` to mask, in order and apart.
+    ///
+    /// Takes time in proportion to `text`, whatever the secrets: a page an agent fetched may hold
+    /// a hundred thousand of them, or one that repeats itself.
     fn runs(&self, text: &str) -> Vec<Run> {
         let bytes = text.as_bytes();
-        let pieces =
-            bytes
-                .array_windows::<PIECE_BYTES>()
-                .enumerate()
-                .filter_map(|(start, piece)| {
-                    let rule = *self.pieces.get(piece)?;
-                    Some(Run {
-                        start,
-                        end: start + PIECE_BYTES,
-                        rule,
-                        is_whole: false,
-                    })
-                });
-        let copies = self.spellings.iter().flat_map(|(rule, spelling)| {
-            starts(text, spelling).map(|start| Run {
-                start,
-                end: start + spelling.len(),
-                rule: *rule,
-                is_whole: true,
-            })
-        });
-        let mut found: Vec<Run> = pieces
-            .chain(copies)
-            .filter_map(|run| {
-                // A piece may cut a character, and a run keeps an escape whole: it starts at the
-                // backslash of one it would start inside, and ends past a `\uXXXX` or before a
-                // backslash and its byte, which may be the `\"` that closes a string.
-                let mut start = text.floor_char_boundary(run.start);
-                let mut end = text.ceil_char_boundary(run.end);
-                if let Some(escape) = escape_around(bytes, start) {
-                    start = escape.start();
-                }
-                if let Some(escape) = escape_around(bytes, end) {
-                    end = match escape {
-                        Escape::Byte { start } => start,
-                        Escape::Unicode { start } => start + UNICODE_ESCAPE_BYTES,
-                    };
-                }
-                (start < end).then_some(Run { start, end, ..run })
-            })
-            .collect();
-        found.sort_unstable_by_key(|run| (run.start, Reverse(run.end), run.rule));
+        let escape_starts = LazyCell::new(|| escape_starts(bytes));
         let mut runs: Vec<Run> = Vec::new();
-        for next in found {
-            match runs.last_mut() {
-                Some(run) if next.start < run.end => {
-                    run.end = next.end.max(run.end);
-                    run.is_whole |= next.is_whole;
+        for start in 0..bytes.len() {
+            let piece = bytes[start..]
+                .first_chunk::<PIECE_BYTES>()
+                .and_then(|piece| self.pieces.get(piece));
+            if piece.is_none() && !self.has_spelling_under_piece {
+                continue;
+            }
+
+            // A piece may cut a character, and a run keeps an escape whole: it starts at the
+            // backslash of one it would start inside, and ends past a `\uXXXX` or before a
+            // backslash and its byte, which may be the `\"` that closes a string.
+            let run_start = {
+                let start = text.floor_char_boundary(start);
+                escape_around(bytes, &escape_starts, start).map_or(start, Escape::start)
+            };
+            let run_end = |end| {
+                let end = text.ceil_char_boundary(end);
+                match escape_around(bytes, &escape_starts, end) {
+                    Some(Escape::Byte { start }) => start,
+                    Some(Escape::Unicode { start }) => start + UNICODE_ESCAPE_BYTES,
+                    None => end,
                 }
-                _ => runs.push(next),
+            };
+
+            // Where a run opens, its rule is the longest copy's. Inside one, the pieces of a copy
+            // over `PIECE_RUN_BYTES_MIN` already cover it, so only a shorter one is looked for:
+            // a secret that repeats itself would be walked to its end from every place.
+            let is_opening = runs
+                .last()
+                .is_none_or(|run| run_start >= run.end || run_start == run.start);
+            let copy_end_max = if is_opening {
+                bytes.len()
+            } else {
+                bytes.len().min(start + PIECE_RUN_BYTES_MIN)
+            };
+            let search = Input::new(bytes)
+                .range(start..copy_end_max)
+                .anchored(Anchored::Yes);
+            let copy = self.copies.find(search).map(|copy| Run {
+                start: run_start,
+                end: run_end(copy.end()),
+                rule: self.spellings[copy.pattern().as_usize()],
+                rule_end: run_end(copy.end()),
+                is_whole: true,
+            });
+            let piece = piece.map(|&rule| Run {
+                start: run_start,
+                end: run_end(start + PIECE_BYTES),
+                rule,
+                rule_end: run_end(start + PIECE_BYTES),
+                is_whole: false,
+            });
+            let found = copy.into_iter().chain(piece);
+            for next in found.filter(|next| next.start < next.end) {
+                match runs.last_mut() {
+                    Some(run) if next.start < run.end => run.join(next),
+                    _ => runs.push(next),
+                }
             }
         }
         runs.retain(|run| run.is_whole || run.end - run.start >= PIECE_RUN_BYTES_MIN);
@@ -246,8 +284,25 @@ struct Run {
     end: usize,
     /// The rule, by its index in [`RecordSecrets::rules`].
     rule: usize,
+    /// The byte after the last of the copy or piece that gave it its rule.
+    rule_end: usize,
     /// Whether it holds a whole copy of a spelling, not only pieces.
     is_whole: bool,
+}
+
+impl Run {
+    /// Takes in `next`, which overlaps this run and starts no earlier. Of two that start together,
+    /// the longer gives the rule, then the one whose rule the record tagged first.
+    fn join(&mut self, next: Self) {
+        if next.start == self.start
+            && (Reverse(next.rule_end), next.rule) < (Reverse(self.rule_end), self.rule)
+        {
+            self.rule = next.rule;
+            self.rule_end = next.rule_end;
+        }
+        self.end = self.end.max(next.end);
+        self.is_whole |= next.is_whole;
+    }
 }
 
 /// The bytes of a `\uXXXX` escape.
@@ -271,11 +326,11 @@ impl Escape {
 }
 
 /// The escape that the place `at` falls inside, past its backslash; `None` when it is inside
-/// none.
-fn escape_around(bytes: &[u8], at: usize) -> Option<Escape> {
+/// none. `escape_starts` is [`escape_starts`] of `bytes`.
+fn escape_around(bytes: &[u8], escape_starts: &[bool], at: usize) -> Option<Escape> {
     let start = (at.saturating_sub(UNICODE_ESCAPE_BYTES - 1)..at)
         .rev()
-        .find(|&start| bytes[start] == b'\\' && !is_escaped(bytes, start))?;
+        .find(|&start| escape_starts[start])?;
     let is_unicode = bytes.get(start + 1) == Some(&b'u')
         && bytes
             .get(start + 2..start + UNICODE_ESCAPE_BYTES)
@@ -287,15 +342,16 @@ fn escape_around(bytes: &[u8], at: usize) -> Option<Escape> {
     }
 }
 
-/// Whether the byte at `at` is the one an odd run of backslashes before it escapes.
-fn is_escaped(bytes: &[u8], at: usize) -> bool {
-    bytes[..at]
+/// Whether each of `bytes` is a backslash that starts an escape: one that no escape before it takes.
+fn escape_starts(bytes: &[u8]) -> Vec<bool> {
+    let mut is_after_start = false;
+    bytes
         .iter()
-        .rev()
-        .take_while(|&&byte| byte == b'\\')
-        .count()
-        % 2
-        == 1
+        .map(|&byte| {
+            is_after_start = byte == b'\\' && !is_after_start;
+            is_after_start
+        })
+        .collect()
 }
 
 /// The text a masked run becomes: `[secret:<rule>:<index>]`, naming the rule that tagged it and
@@ -356,7 +412,8 @@ fn spellings_of(text: &str) -> Vec<String> {
     let mut decoded = vec![text.to_owned()];
     // A range that ends inside an escape, as a token's on the backslash of the `\"` after it does,
     // reads as JSON text only without that escape's start.
-    if let Some(escape) = escape_around(text.as_bytes(), text.len()) {
+    let escape_starts = escape_starts(text.as_bytes());
+    if let Some(escape) = escape_around(text.as_bytes(), &escape_starts, text.len()) {
         decoded.push(text[..escape.start()].to_owned());
     }
     let decodings_end = decoded.len() + DECODINGS_MAX;
@@ -396,19 +453,10 @@ fn encoded(text: &str) -> String {
     quoted[1..quoted.len() - 1].to_owned()
 }
 
-/// Every place `needle` starts in `text`, overlapping copies included.
-fn starts<'t>(text: &'t str, needle: &'t str) -> impl Iterator<Item = usize> + 't {
-    let mut from = 0;
-    std::iter::from_fn(move || {
-        let start = from + text.get(from..)?.find(needle)?;
-        let first = text[start..].chars().next().map_or(1, char::len_utf8);
-        from = start + first;
-        Some(start)
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use proptest::prelude::*;
 
     use super::*;
@@ -712,6 +760,36 @@ mod tests {
         let decoded: String =
             serde_json::from_str(&format!("\"{}\"", texts[0])).expect("still a JSON string");
         assert_eq!(decoded, texts[1]);
+    }
+
+    /// A page an agent fetched may hold 75,000 tokens, or one secret that repeats itself for a
+    /// megabyte; a search per secret, or from every place to a copy's end, takes minutes on them.
+    #[test]
+    fn a_text_dense_with_secrets_masks_in_bounded_time() {
+        let tokens: Vec<String> = (0..75_000_u32)
+            .map(|n| format!("tok_{}_{n:08}", token(ALNUM, 24)))
+            .collect();
+        let many = tokens.join(" ");
+        let repeating = [
+            "x", r"\", r"
+",
+        ]
+        .map(|unit| unit.repeat(1 << 20));
+        let texts = std::iter::once((&many, tokens.iter().collect::<Vec<_>>()))
+            .chain(repeating.iter().map(|text| (text, vec![text])));
+        for (text, values) in texts {
+            let secrets = RecordSecrets::new(values.iter().map(|value| tagged("test-rule", value)))
+                .expect("a secret");
+
+            #[expect(clippy::disallowed_methods, reason = "the test times the masking")]
+            let start = Instant::now();
+            let Masked { kept, .. } = masked(&secrets, &[text]);
+            let elapsed = start.elapsed();
+
+            assert_eq!(kept.len(), values.len());
+            // Under 2 s in a dev build.
+            assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+        }
     }
 
     proptest! {
