@@ -281,6 +281,25 @@ test("keeps unloaded captured turns, unknown prices and unattributed lines disti
   ]);
 });
 
+test("gives what a running total counts past the session's calls a bar of its own", () => {
+  const cost = { included: 0, overflow: 0, metered: 1e9, unknown: 0 };
+  const group = (reason: "unlisted" | "unexplained" | "missing_turn") => ({
+    allocation: { kind: "unattributed" as const, reason },
+    model: "claude-opus-4-1",
+    origin: "own" as const,
+    cost_estimated_nano_usd: cost,
+    priced_line_count: 1,
+    unpriced_line_count: 0,
+  });
+  const chart = turnCostChart(
+    [group("missing_turn"), group("unexplained"), group("unlisted")],
+    [],
+    "total",
+  );
+  expect(chart.categories).toEqual(["Not listed", "Unknown turn", "Unattributed"]);
+  expect(chart.series[0]?.values).toEqual([1, 1, 1]);
+});
+
 test("keeps an unattributed bar separate while bounding a large turn allocation", () => {
   const chart = turnCostChart(
     [

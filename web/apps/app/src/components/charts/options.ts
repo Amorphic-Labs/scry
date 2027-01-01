@@ -328,6 +328,8 @@ export interface CategoryBarsInput extends ChartMoney {
   readonly yTitle?: string;
   readonly reference?: ReferenceLine;
   readonly marks?: readonly CategoryMark[];
+  /** Keep the last label when it names a different kind of bar, even on a narrow chart. */
+  readonly showLastLabel?: boolean;
 }
 
 // Shared pieces.
@@ -650,14 +652,23 @@ function timeAxis({ times, bucket }: BucketedTimes, style: ChartStyle, theme: Ch
   };
 }
 
-function categoryAxis(labels: readonly string[], style: ChartStyle, theme: ChartTheme) {
+function categoryAxis(
+  { data, showLastLabel = false }: CategoryBarsInput,
+  style: ChartStyle,
+  theme: ChartTheme,
+) {
   return {
     type: "category" as const,
-    data: [...labels],
+    data: [...data.categories],
     axisLine: { lineStyle: { color: theme.axis } },
     axisTick: { show: false },
     splitLine: { show: style.gridlines === "both", lineStyle: { color: theme.grid } },
-    axisLabel: { ...axisText(theme), margin: 10, hideOverlap: true },
+    axisLabel: {
+      ...axisText(theme),
+      margin: 10,
+      hideOverlap: true,
+      ...(showLastLabel ? { showMaxLabel: true } : {}),
+    },
   };
 }
 
@@ -1654,7 +1665,7 @@ export function categoryBarsOption(
       }),
       theme,
     ),
-    xAxis: categoryAxis(data.categories, style, theme),
+    xAxis: categoryAxis(input, style, theme),
     tooltip: {
       ...tooltipBox(theme),
       trigger: "axis",

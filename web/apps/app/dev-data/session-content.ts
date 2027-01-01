@@ -1,6 +1,7 @@
 import type {
   CallRequestPage,
   ContentBlock,
+  CostByBillingKind,
   Message,
   SessionTurnCosts,
   TimelineStep,
@@ -248,7 +249,7 @@ export function timelineSteps(world: World, record: SessionRecord): TimelineStep
       });
     }
   }
-  matchSummary(steps, summary);
+  matchSummary(steps, summary, unlistedCost(world, record));
   return steps;
 }
 
@@ -264,11 +265,31 @@ function spread(weights: readonly number[], total: number): number[] {
   });
 }
 
+/** The last day of sample transcripts includes running totals. A compaction accounts for
+ * a quarter of the session's price, already included in the summary. */
+function unlistedCost(world: World, record: SessionRecord): CostByBillingKind | null {
+  const { summary } = record;
+  if (
+    summary.harness !== "claude-code" ||
+    summary.compaction_count === 0 ||
+    summary.parent_session_id !== null ||
+    record.startMs < world.nowMs - 86_400_000
+  )
+    return null;
+  const cost = { ...summary.cost_estimated_nano_usd };
+  for (const kind of BILLING_KINDS) cost[kind] = Math.floor(cost[kind] / 4);
+  return BILLING_KINDS.some((kind) => cost[kind] > 0) ? cost : null;
+}
+
 /**
  * Gives the model calls the summary's failures, tokens and costs, so its figures add up from them.
  * Cache reads move toward the context peak, never past it.
  */
-function matchSummary(steps: TimelineStep[], summary: SessionRecord["summary"]): void {
+function matchSummary(
+  steps: TimelineStep[],
+  summary: SessionRecord["summary"],
+  unlisted: CostByBillingKind | null,
+): void {
   const calls = steps.flatMap((step) =>
     step.detail.kind === "llm_call" ? [{ step, detail: step.detail }] : [],
   );
@@ -322,7 +343,7 @@ function matchSummary(steps: TimelineStep[], summary: SessionRecord["summary"]):
   const model = summary.models[0] ?? "";
   const prices = calls.map(({ detail }) => linePrice(model, detail.tokens));
   for (const kind of BILLING_KINDS) {
-    const costs = spread(prices, summary.cost_estimated_nano_usd[kind]);
+    const costs = spread(prices, summary.cost_estimated_nano_usd[kind] - (unlisted?.[kind] ?? 0));
     for (const [index, { detail }] of calls.entries()) {
       detail.cost_estimated_nano_usd[kind] = costs[index] ?? 0;
     }
@@ -613,6 +634,21 @@ export function turnCosts(world: World, record: SessionRecord): SessionTurnCosts
       },
     ];
   });
+  // A compaction's call is in Claude Code's running total and no transcript lists it.
+  const unlisted = unlistedCost(world, record);
+  const unlistedItems: TurnCostGroup[] =
+    unlisted !== null
+      ? [
+          {
+            allocation: { kind: "unattributed", reason: "unlisted" },
+            model: record.summary.models[0] ?? null,
+            origin: "own",
+            cost_estimated_nano_usd: unlisted,
+            priced_line_count: 1,
+            unpriced_line_count: 0,
+          },
+        ]
+      : [];
   return {
     coverage: [record.summary.id, ...record.childIds].map((sessionId) => ({
       session_id: sessionId,
@@ -621,7 +657,7 @@ export function turnCosts(world: World, record: SessionRecord): SessionTurnCosts
       has_active_replay: false,
       session_facts_settled_at: record.summary.settled_at,
     })),
-    items: [...ownItems, ...childItems],
+    items: [...unlistedItems, ...ownItems, ...childItems],
   };
 }
 
