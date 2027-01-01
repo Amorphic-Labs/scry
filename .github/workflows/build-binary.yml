@@ -24,7 +24,7 @@ jobs:
         with:
           tools: just zig github:rust-cross/cargo-zigbuild github:EmbarkStudios/cargo-about
           web: true
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
       - run: just build-release
       # So a dependency without a licence text, or under a licence deny.toml doesn't accept, fails
       # here, on the commit that brings it, and not at the next release.

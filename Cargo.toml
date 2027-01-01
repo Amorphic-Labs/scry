@@ -55,7 +55,7 @@ async-compression = { version = "0.4.51", default-features = false, features = [
 async-trait = "0.1.92"
 axum = "0.8.9"
 backon = { version = "1.6.0", default-features = false, features = ["std", "tokio-sleep"] }
-base64 = "0.22.1"
+base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 clickhouse = { version = "0.15.3", default-features = false, features = ["uuid", "chrono"] }
@@ -68,7 +68,7 @@ listenfd = "1.0.2"
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "logs", "trace", "metrics", "with-serde"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 prost = "0.14.4"
-quick-xml = "0.41.0"
+quick-xml = "0.43.0"
 regex = "1.13.1"
 rmcp = { version = "3.8.0", default-features = false }
 # 0.39: the newest on libsqlite3-sys 0.37, which sqlx pins; one crate may link sqlite3.
@@ -82,8 +82,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 # Exact: young, mostly one maintainer, and it parses untrusted text.
-shuck-ast = "=0.2.8"
-shuck-parser = "=0.2.8"
+shuck-ast = "=0.2.13"
+shuck-parser = "=0.2.13"
 sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros", "uuid", "chrono"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
