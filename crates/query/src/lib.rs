@@ -55,7 +55,7 @@ pub use metric::{
 };
 pub use price_catalog::{
     CatalogModel, CatalogPrice, MatchRule, ParsePriceCatalogError, ParseTokenBucketError,
-    PriceCatalog, PriceSpeed, PromptTier, TokenBucket, epoch_day, price_catalog,
+    PriceCatalog, PriceSpeed, PromptTier, TokenBucket, call_tokens_max, epoch_day, price_catalog,
 };
 pub use project::{project_params, project_sql};
 pub use range::{

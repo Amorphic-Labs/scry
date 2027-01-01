@@ -116,8 +116,10 @@ static QUEUED_AT: LazyLock<AttributeKey> = LazyLock::new(|| {
 /// with no `forkedFrom` (measured on 2.1.346 and 2.1.358). The run queues its prompt before it
 /// writes them, so a conversation line dated before that is a copy, and so is every line up to the
 /// first one dated after it. An attachment can't open the copies: a session's own `SessionStart`
-/// hooks end before its prompt is queued. The first reply that names no requester also ends the
-/// copies once one of them named its own ([`NAMES_REQUESTER`]).
+/// hooks end before its prompt is queued. A reply of the run's own ends the copies too, since a clock
+/// set back after the prompt was queued dates the run's own lines before it: the first that names no
+/// requester once one of them named its own ([`NAMES_REQUESTER`]), or in a version that names them
+/// ([`LineContext::is_own_answer`]).
 pub(crate) static HEADLESS_FORK_COPY: LazyLock<AttributeKey> = LazyLock::new(|| {
     "claude-code.fork_copy"
         .parse()
@@ -147,7 +149,13 @@ where
 /// line Claude Code writes in a session carries (a resumed session's later lines can name a
 /// newer one), the `promptId` of its prompt, and whether a headless fork copied it.
 #[derive(Deserialize)]
-struct LineContext {
+struct LineContext<'a> {
+    #[serde(default, deserialize_with = "lenient")]
+    uuid: Option<NativeId>,
+    #[serde(default, rename = "apiBlockIndex")]
+    block: Option<u32>,
+    #[serde(borrow)]
+    message: Option<&'a serde_json::value::RawValue>,
     #[serde(default, rename = "type", deserialize_with = "lenient")]
     kind: Option<String>,
     /// As written, which sorts by time: Claude Code writes every one with `toISOString`.
@@ -157,8 +165,94 @@ struct LineContext {
     version: Option<HarnessVersion>,
     #[serde(default, rename = "promptId", deserialize_with = "lenient")]
     prompt_id: Option<NativeId>,
+    #[serde(default, rename = "requestId", deserialize_with = "lenient")]
+    request_id: Option<NativeId>,
     #[serde(default, rename = "requestSessionId", deserialize_with = "lenient")]
     request_session_id: Option<NativeId>,
+}
+
+/// The key chosen for the first block of a reply. Later blocks can omit either id and
+/// still carry the final usage.
+pub(crate) static REPLY_KEY: LazyLock<AttributeKey> =
+    LazyLock::new(|| "claude-code.reply_key".parse().expect("a valid key"));
+static MESSAGE_ID: LazyLock<AttributeKey> =
+    LazyLock::new(|| "claude-code.message_id".parse().expect("a valid key"));
+
+/// A gateway may use the same request id for successive, distinct messages.
+static REUSED_REQUEST: LazyLock<AttributeKey> =
+    LazyLock::new(|| "claude-code.reused_request".parse().expect("a valid key"));
+
+#[derive(Deserialize)]
+struct Reply {
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<NativeId>,
+}
+
+impl LineContext<'_> {
+    fn mark_reply(&self, ctx: &mut FileContext) {
+        if self.kind.as_deref() != Some("assistant") {
+            return;
+        }
+        let message = self
+            .message
+            .and_then(|text| serde_json::from_str::<Reply>(text.get()).ok())
+            .and_then(|reply| reply.id);
+        let previous = ctx.get(&MESSAGE_ID);
+        let key = ctx.get(&REPLY_KEY);
+        let prior_request = ctx
+            .get(&REUSED_REQUEST)
+            .or(key.filter(|id| Some(*id) != previous));
+        let request = self.request_id.as_ref().map(NativeId::as_str);
+        let same = previous
+            .zip(message.as_ref())
+            .map(|(old, new)| old == new.as_str());
+        let continues = match same {
+            Some(true) => request
+                .zip(prior_request)
+                .is_none_or(|(new, old)| new == old),
+            Some(false) => false,
+            None => self.block.is_some_and(|index| index > 0),
+        };
+        if !continues || key.is_none() {
+            let reused = same == Some(false) && request.is_some() && request == prior_request;
+            ctx.remove(&REUSED_REQUEST);
+            if let Some(request) = request.filter(|_| reused) {
+                ctx.set(REUSED_REQUEST.clone(), request.to_owned());
+            }
+            ctx.remove(&REPLY_KEY);
+            ctx.remove(&MESSAGE_ID);
+            let first = self
+                .uuid
+                .as_ref()
+                .filter(|_| self.block.unwrap_or_default() == 0);
+            let key = self
+                .request_id
+                .as_ref()
+                .filter(|_| !reused)
+                .or(message.as_ref())
+                .or(first);
+            if let Some(key) = key {
+                ctx.set(REPLY_KEY.clone(), key.to_string());
+            }
+        }
+        if let Some(message) = message {
+            ctx.set(MESSAGE_ID.clone(), message.to_string());
+        }
+    }
+
+    /// Whether it is an answer this session asked for: from 2.1.346 on, the copy of another's names
+    /// that session as `requestSessionId`.
+    fn is_own_answer(&self) -> bool {
+        let names_askers = self.version.as_ref().is_some_and(|version| {
+            let parts: Vec<u32> = version
+                .as_str()
+                .split('.')
+                .map_while(|part| part.parse().ok())
+                .collect();
+            parts.as_slice() >= [2, 1, 346].as_slice()
+        });
+        names_askers && self.request_id.is_some() && self.request_session_id.is_none()
+    }
 }
 
 pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileContext) {
@@ -170,6 +264,7 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
         return;
     };
     mark_fork_copy(&line, ctx);
+    line.mark_reply(ctx);
     if let Some(version) = line.version
         && ctx.harness_version() != Some(&version)
     {
@@ -183,7 +278,7 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
 }
 
 /// Keeps [`QUEUED_AT`] and [`HEADLESS_FORK_COPY`] for `line`.
-fn mark_fork_copy(line: &LineContext, ctx: &mut FileContext) {
+fn mark_fork_copy(line: &LineContext<'_>, ctx: &mut FileContext) {
     // A damaged time would sort anywhere.
     let Some(timestamp) = &line.timestamp else {
         return;
@@ -200,7 +295,7 @@ fn mark_fork_copy(line: &LineContext, ctx: &mut FileContext) {
             let is_reply = kind == "assistant";
             let names_requester = is_reply && line.request_session_id.is_some();
             let did_name = ctx.get(&HEADLESS_FORK_COPY) == Some(NAMES_REQUESTER);
-            let is_own_reply = is_reply && did_name && !names_requester;
+            let is_own_reply = is_reply && did_name && !names_requester || line.is_own_answer();
             if timestamp.as_str() < queued_at && !is_own_reply {
                 let value = if did_name || names_requester {
                     NAMES_REQUESTER
@@ -653,6 +748,26 @@ mod tests {
         );
         // A time that isn't one dates nothing.
         assert_eq!(fork("2026-12-24T0Q:27:40.225Z", "assistant"), [false; 6]);
+    }
+
+    #[test]
+    fn a_runs_own_answer_is_no_copy_when_the_clock_was_set_back_after_its_prompt() {
+        let mut ctx = FileContext::default();
+        let mut is_copy = |line: &str| {
+            file_context(transcript_surface(), line.as_bytes(), &mut ctx);
+            ctx.get(&HEADLESS_FORK_COPY).is_some()
+        };
+        is_copy(r#"{"type":"queue-operation","timestamp":"2026-12-24T05:27:40.225Z"}"#);
+        let answer = |second: u32, asker: &str| {
+            format!(
+                r#"{{"type":"assistant","version":"2.1.358","requestId":"req_1","timestamp":"2026-12-24T05:27:{second:02}.225Z"{asker}}}"#
+            )
+        };
+        assert!(is_copy(&answer(10, r#","requestSessionId":"s-0""#)));
+        assert!(!is_copy(&answer(11, "")), "the run's own");
+        assert!(!is_copy(
+            r#"{"type":"user","version":"2.1.358","timestamp":"2026-12-24T05:27:12.225Z"}"#
+        ));
     }
 
     #[test]

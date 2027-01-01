@@ -2374,6 +2374,7 @@ dependencies = [
  "proptest",
  "rustix",
  "scry-pipeline",
+ "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "serde",

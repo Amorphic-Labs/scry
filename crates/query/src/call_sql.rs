@@ -15,8 +15,9 @@
 //! stored call; a change to that rule changes it too.
 
 use scry_schema::{
-    CALL_LINE_COLUMNS, CALL_LINE_TABLE, CLAUDE_CODE_RETRY_LINKER, CODEX_SPAN_LINKER,
-    CODEX_TIER_LINKER, CoreTable, IdentityKind, SessionId,
+    CALL_LINE_COLUMNS, CALL_LINE_TABLE, CLAUDE_CODE_RETRY_LINKER,
+    CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE, CODEX_SPAN_LINKER, CODEX_TIER_LINKER, CoreTable,
+    IdentityKind, SessionId,
 };
 
 use crate::link_health::current_links_sql;
@@ -45,7 +46,10 @@ const CODEX_CALL_KEY_SQL: &str = "session_id, ifNull(requested_model, '')";
 /// The calls are each `core_llm_call` row and two kinds of `core_llm_call_otel` facet, whose check
 /// buckets are that call's tokens:
 /// - a Claude Code facet with no call of its `event_id`, a side request the transcript doesn't
-///   record; both are keyed on the request id, so a facet whose call landed never counts;
+///   record; both are keyed on the request id, so a facet whose call landed never counts. A
+///   response a cloud provider or a gateway sent without one leaves the two with keys of their own
+///   ([`CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE`]), so such a facet counts only while its session has no
+///   transcript call at all;
 /// - a Codex facet unless its session has a rollout call of the same requested model: no OTel
 ///   event names the `response_id` that keys a rollout call, so once the session's rollout calls
 ///   of a model land its facets of that model stop counting, while its side models' still count.
@@ -61,6 +65,7 @@ const CODEX_CALL_KEY_SQL: &str = "session_id, ifNull(requested_model, '')";
 /// `claude_code_api_request_id`, `served_model`, `claude_code_inference_geo` or `speed`.
 pub fn calls_sql(tenant_condition: TenantCondition, row_condition: &str) -> String {
     let facets = format!("core_llm_call_otel WHERE {tenant_condition} AND ({row_condition})");
+    let is_unkeyed = format!("mapContains(attributes, '{CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE}')");
     format!(
         "SELECT tenant_id, event_id, ts, host, stream, session_id, root_session_id, turn_id, \
             start_time, end_time, claude_code_api_request_id, requested_model, served_model, \
@@ -77,7 +82,10 @@ pub fn calls_sql(tenant_condition: TenantCondition, row_condition: &str) -> Stri
            AND ((startsWith(stream, 'claude-code.') \
                  AND event_id NOT IN (SELECT event_id FROM core_llm_call \
                     WHERE {tenant_condition} AND startsWith(stream, 'claude-code.') \
-                    AND event_id IN (SELECT event_id FROM {facets}))) \
+                    AND event_id IN (SELECT event_id FROM {facets})) \
+                 AND NOT ({is_unkeyed} AND session_id IN (SELECT session_id FROM core_llm_call \
+                    WHERE {tenant_condition} AND startsWith(stream, 'claude-code.') \
+                    AND session_id IN (SELECT session_id FROM {facets} AND {is_unkeyed})))) \
              OR (startsWith(stream, 'codex.') \
                  AND ({CODEX_CALL_KEY_SQL}) NOT IN (SELECT {CODEX_CALL_KEY_SQL} FROM core_llm_call \
                     WHERE {tenant_condition} AND startsWith(stream, 'codex.') \
@@ -358,7 +366,7 @@ pub const CALL_LINES_CONSUMER: &str = "core.call_lines";
 
 /// The version of [`call_lines_insert_sql`]'s rule. A change to the rule, or to anything it
 /// reads, bumps it, which stores every session again.
-pub const CALL_LINES_VERSION: u32 = 10;
+pub const CALL_LINES_VERSION: u32 = 11;
 
 /// The `ts` of each row of the bound tenant's `sessions` in the two call tables, as a subquery:
 /// every call [`calls_sql`] counts is a row of one of them.

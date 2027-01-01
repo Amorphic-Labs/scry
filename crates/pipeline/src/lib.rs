@@ -36,7 +36,7 @@ pub use harness::{
     Connector, Detection, DuplicateRangeStartError, Harness, HarnessDef, HookSurface, HostContext,
     Install, JsonlTail, NativeIds, OtlpSurface, RootSpec, Roots, SettingCheck, SurfaceSpec,
     TelemetryPlan, VersionRange, VersionRanges, is_compressed, milliseconds, record_session,
-    record_text_session, seconds, version_output,
+    record_text_session, seconds, token_count, version_output,
 };
 pub use inventory::{
     Counted, FlagCheck, KindDeclaration, Normalized, RecordOutcome, SetupFlag, StreamInventory,

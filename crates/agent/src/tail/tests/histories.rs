@@ -694,16 +694,18 @@ fn assert_intact_calls_count_once(
     ) && has(Trouble::OlderRelease)
         && files().any(|(index, (file, original))| is_fork(index) && file != original);
     let changed: Vec<_> = files()
-        .flat_map(|(_, (file, original))| &whole_lines(&file.bytes) - &whole_lines(&original.bytes))
+        .flat_map(|(_, (file, original))| &all_lines(file) - &all_lines(original))
         .map(String::from_utf8_lossy)
         .collect();
     for (index, (file, original)) in files() {
         let held = whole_lines(&file.bytes);
         for call in history.calls.iter().filter(|call| call.file == index) {
             let up_to_it = up_to_line(original, call.line);
-            // A running total says what the lines before it make of it, and any other line what it
-            // says itself.
-            let needs_what_precedes = has(Trouble::OlderRelease) || can_hide && is_fork(index);
+            // A running total says what the lines before it make of it, a line of a run whose clock
+            // stepped back is its own once an answer says so, and any other line says it itself.
+            let needs_what_precedes = has(Trouble::OlderRelease)
+                || can_hide && is_fork(index)
+                || has(Trouble::ClockStepInHeadlessRun) && index == 0;
             let is_held = if needs_what_precedes {
                 file.bytes.starts_with(up_to_it)
             } else {
@@ -711,8 +713,20 @@ fn assert_intact_calls_count_once(
                     &up_to_it[line_start(up_to_it, up_to_it.len() - 1)..up_to_it.len() - 1],
                 )
             };
-            // A line that changed and still names the call may say something else of it.
-            if !is_held || changed.iter().any(|line| line.contains(&call.id)) {
+            if !is_held {
+                continue;
+            }
+            // A changed line that still names the reply, by its call's id or by its message's, may
+            // say something else of it, or leave it the other id. The reply's own line still counts.
+            let message = message_id(up_to_it);
+            let names = [Some(call.id.as_str()), message.as_deref()];
+            let names_it = |text: &str| names.iter().flatten().any(|name| text.contains(name));
+            if changed.iter().any(|line| names_it(line)) {
+                let is_counted = counted.iter().any(|counted| names_it(counted.id.as_str()));
+                assert!(
+                    is_counted,
+                    "{harness:?}, {DAMAGE_SEED}={seed}: {call:?} isn't counted"
+                );
                 continue;
             }
             // A reply without an id of its own goes by all its running totals, the last of which is
@@ -742,10 +756,23 @@ fn assert_intact_calls_count_once(
     }
 }
 
+/// The id of the message the last line of `bytes` holds, if it is one of Claude Code's.
+fn message_id(bytes: &[u8]) -> Option<String> {
+    let line = bytes.strip_suffix(b"\n")?;
+    let line = &line[line_start(line, line.len())..];
+    let line: serde_json::Value = serde_json::from_slice(line).ok()?;
+    Some(line.pointer("/message/id")?.as_str()?.to_owned())
+}
+
 /// The bytes of `file` up to the end of its line `number`, counted from 1.
 fn up_to_line(file: &HistoryFile, number: usize) -> &[u8] {
     let lines = file.bytes.split_inclusive(|byte| *byte == b'\n');
     &file.bytes[..lines.take(number).map(<[u8]>::len).sum()]
+}
+
+/// The lines of `file`, its last one too when that has no newline.
+fn all_lines(file: &HistoryFile) -> HashSet<&[u8]> {
+    file.bytes.split(|byte| *byte == b'\n').collect()
 }
 
 /// The lines of `bytes` that end with a newline, without it.
