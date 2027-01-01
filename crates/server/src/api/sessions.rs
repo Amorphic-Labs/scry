@@ -2308,7 +2308,7 @@ pub(crate) async fn search(
     } = page;
     let after = after_token.as_deref().map(parse_page_token).transpose()?;
     let size = PageSize::new(limit);
-    let query = sessions::search_messages(range, &q, after, size.fetch());
+    let query = sessions::search_messages(range, &q, None, after, size.fetch());
     let hits = app
         .stores
         .clickhouse
@@ -2624,6 +2624,7 @@ pub(crate) async fn messages(
         tenant,
         session: session_id,
         after,
+        skip: 0,
         limit: size.fetch(),
     };
     let messages_query = page.messages();

@@ -9,7 +9,7 @@ use scry_feature_tools::{
     RefusalRule, error_groups,
 };
 use scry_query::TimeRange;
-use scry_schema::{TenantId, ToolCategory, ToolKind};
+use scry_schema::{SessionId, TenantId, ToolCategory, ToolKind};
 use scry_store::test_util::{HttpClickHouse as ClickHouse, id_literal as id};
 
 /// A time on 2026-01-01 at `minute` past midnight, as a ClickHouse literal.
@@ -41,7 +41,7 @@ fn hex(n: u32) -> String {
 fn groups(ch: &ClickHouse, tenant: TenantId, is_actionable_only: bool) -> ErrorGroupList {
     let rows = ch
         .reading(tenant)
-        .fetch_rows(&error_groups(range(), is_actionable_only));
+        .fetch_rows(&error_groups(range(), is_actionable_only, None));
     let ids: HashSet<_> = rows.iter().map(|row| row.id.as_str()).collect();
     assert_eq!(ids.len(), rows.len(), "an id names more than one row");
     let mut list = ErrorGroupList::from_read(rows);
@@ -198,6 +198,21 @@ fn error_groups_gather_each_fingerprints_failures_newest_first() {
     );
     assert!(!list.is_truncated);
     assert_eq!(list.probe_counts, []);
+
+    // Some sessions' groups hold their failures alone.
+    let [one, two, none] = [100, 200, 300].map(|n| hex(n).parse().expect("a session id"));
+    let counts = |sessions: &[SessionId]| {
+        let rows = ch
+            .reading(tenant)
+            .fetch_rows(&error_groups(range(), false, Some(sessions)));
+        rows.iter()
+            .map(|row| (row.fingerprint, row.failure_count, row.session_count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&[two]), [(10, 1, 1), (7, 1, 1)]);
+    assert!(counts(&[one, two]).contains(&(7, 2, 2)));
+    assert_eq!(counts(&[none]), []);
+    assert_eq!(counts(&[]), []);
 }
 
 #[test]
@@ -221,7 +236,9 @@ fn a_range_with_more_groups_than_the_list_reads_one_more_to_say_so() {
         &[],
     );
 
-    let rows = ch.reading(tenant).fetch_rows(&error_groups(range(), false));
+    let rows = ch
+        .reading(tenant)
+        .fetch_rows(&error_groups(range(), false, None));
     assert_eq!(rows.len(), read_max);
     let list = ErrorGroupList::from_read(rows);
     assert_eq!(
