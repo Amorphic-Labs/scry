@@ -3,6 +3,7 @@
 mod backup;
 mod config;
 mod docker;
+mod export;
 mod files;
 mod fixture;
 mod harnesses;
@@ -124,6 +125,8 @@ enum Command {
     /// Answer an agent's MCP messages on standard input from the running server; a harness runs
     /// it.
     Mcp,
+    /// Write a session as Markdown, or a range's sessions or usage as CSV, to standard output.
+    Export(export::ExportArgs),
     /// List each harness scry reads and the settings to add for it; changes nothing.
     Harnesses {
         /// Print the API's JSON, with each file to change and the exact text to add.
@@ -349,6 +352,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             )
             .await?;
         }
+        Command::Export(args) => export::export(port, &sign_in_key()?, args).await?,
         Command::Harnesses { json } => {
             let format = if json {
                 harnesses::Format::Json
