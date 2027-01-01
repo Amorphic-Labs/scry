@@ -559,7 +559,7 @@ fn transcripts(prompt_id: &str, [first, delegated, last]: &[Call; 3]) -> Transcr
     let command = lines.entry("system", json!({ "subtype": "local_command", "level": "info", "isMeta": false, "content": "<command-name>/cost</command-name>" }));
     lines.entry("system", json!({ "subtype": "compact_boundary", "level": "info", "isMeta": false, "content": "Conversation compacted", "logicalParentUuid": command, "compactMetadata": { "trigger": "manual", "preTokens": 18_812, "postTokens": 2_100, "durationMs": 9_000 } }));
     lines.entry("user", json!({ "isCompactSummary": true, "isVisibleInTranscriptOnly": true, "message": { "role": "user", "content": "Summary: the helper was renamed." } }));
-    lines.bare("cost-state", json!({ "totalCostUSD": 0.25, "totalAPIDuration": 9_000, "totalAPIDurationWithoutRetries": 8_500, "totalDuration": 60_000, "totalToolDuration": 1_000, "totalLinesAdded": 1, "totalLinesRemoved": 1, "hasUnknownModelCost": false, "modelUsage": {}, "startTime": timestamp(0, 0) }));
+    lines.bare("cost-state", json!({ "totalCostUSD": 0.25, "totalAPIDuration": 9_000, "totalAPIDurationWithoutRetries": 8_500, "totalDuration": 60_000, "totalToolDuration": 1_000, "totalLinesAdded": 1, "totalLinesRemoved": 1, "hasUnknownModelCost": false, "modelUsage": { MODEL: { "inputTokens": 12, "outputTokens": 30, "thinkingTokens": 8, "cacheReadInputTokens": 900, "cacheCreationInputTokens": 400, "cacheCreationEphemeral5mInputTokens": 100, "cacheCreationEphemeral1hInputTokens": 300, "webSearchRequests": 0, "costUSD": 0.25 } }, "startTime": 1_767_225_600_000_i64 }));
     lines.bare("fork-context-ref", json!({ "agentId": AGENT_ID, "parentSessionId": SESSION_ID, "parentLastUuid": delegating.uuid, "contextLength": 3 }));
 
     hook_lines(&mut lines);

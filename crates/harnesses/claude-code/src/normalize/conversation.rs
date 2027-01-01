@@ -8,6 +8,7 @@ mod hook;
 mod metric;
 mod otel;
 mod quota;
+mod session_tokens;
 mod transcript;
 pub(crate) use transcript::live::follow;
 

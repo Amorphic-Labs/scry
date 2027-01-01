@@ -424,397 +424,445 @@
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_antigravity_generation",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_antigravity_generation",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_claude_code_api_request",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_claude_code_api_request",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_claude_code_llm_call_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_claude_code_llm_call_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_claude_code_llm_call_iteration",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_claude_code_llm_call_iteration",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_codex_llm_call_span",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_codex_llm_call_span",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_llm_call",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_llm_call",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_llm_call_otel",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_llm_call_otel",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_quota_sample",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_quota_sample",
-      "version": 11
+      "version": 12
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_session",
+      "version": 12
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_session",
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_session_billing",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_session_billing",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_session_end",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_session_end",
-      "version": 11
+      "version": 12
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_session_metric",
+      "version": 12
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_session_metric",
+      "version": 12
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_tool_call_end",
+      "version": 12
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_tool_call_end",
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "live",
       "table": "core_turn",
-      "version": 11
+      "version": 12
     },
     {
       "consumer": "core.call_lines",
       "pass": "backfill",
       "table": "core_turn",
-      "version": 11
+      "version": 12
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "live",
+      "table": "core_uncounted_record",
+      "version": 12
+    },
+    {
+      "consumer": "core.call_lines",
+      "pass": "backfill",
+      "table": "core_uncounted_record",
+      "version": 12
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_artifact",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_artifact",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_codex_tool_call_cell",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_codex_tool_call_cell",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_codex_tool_call_item",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_codex_tool_call_item",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_codex_turn_cost",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_codex_turn_cost",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_compaction",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_compaction",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_error",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_error",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_hook_run",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_hook_run",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_llm_call",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_llm_call",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_llm_call_otel",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_llm_call_otel",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_message",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_message",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_billing",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_billing",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_end",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_end",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_event",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_event",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_hook",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_hook",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_session_orchestrator",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_session_orchestrator",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_tool_call",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_tool_call",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_tool_call_end",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_tool_call_end",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_tool_call_shell",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_tool_call_shell",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_turn",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_turn",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_wait",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_wait",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "live",
       "table": "core_wait_end",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_facts",
       "pass": "backfill",
       "table": "core_wait_end",
-      "version": 9
+      "version": 10
     },
     {
       "consumer": "core.session_steps",
@@ -1144,7 +1192,7 @@
       "scan_version": null,
       "streams": ["claude-code.transcript"],
       "table": "raw_otel_logs",
-      "version": 19
+      "version": 20
     },
     {
       "id": "claude-code.tools.hook",

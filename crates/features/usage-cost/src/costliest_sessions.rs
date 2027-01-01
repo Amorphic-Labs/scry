@@ -2,7 +2,7 @@
 //! tree-root rule ([`TreeLines`]) and ranking tuple ([`ranking_sql`]) that the work costs share.
 
 use scry_query::{
-    BillingKind, CompiledQuery, Param, ParamValue, SpendBasis, TENANT_SQL, TimeRange,
+    BillingKind, CompiledQuery, Param, ParamValue, SpendBasis, TENANT_SQL, TimeRange, is_call_sql,
     kinds_sum_sql, sessions_in_range_sql, tenant_and_range_sql,
 };
 use scry_schema::SESSION_FACT_TABLE;
@@ -350,7 +350,7 @@ fn costliest_sql(rollup: Rollup, basis: SpendBasis) -> String {
             sum(model_spend.per_model_new_tokens) AS new_token_count, {kind_columns}, \
             sum(model_spend.per_model_unpriced_lines) AS unpriced_line_count{columns} \
          FROM (SELECT {ranked} AS ranked_id, line_model, any(harness) AS per_model_harness, \
-                uniqExactState(llm_call_id) AS per_model_calls, sum({tokens}) AS per_model_tokens, \
+                uniqExactStateIf(llm_call_id, {is_call}) AS per_model_calls, sum({tokens}) AS per_model_tokens, \
                 sum({new_tokens}) AS per_model_new_tokens, {costs_by_kind}{spend}, \
                 countIf(cost_estimated_nano_usd IS NULL) AS per_model_unpriced_lines \
                FROM {lines} GROUP BY ranked_id, line_model) AS model_spend \
@@ -364,6 +364,7 @@ fn costliest_sql(rollup: Rollup, basis: SpendBasis) -> String {
          ORDER BY {ranking} DESC, session_id \
          LIMIT {{limit:UInt32}}",
         kind_columns = per_kind_columns(""),
+        is_call = is_call_sql("source"),
         model_ranking = ranking_sql(basis, "model_spend.per_model_", ""),
         ranking = ranking_sql(basis, "", "_nano_usd"),
         costs_by_kind = per_kind_sums("", "", "ifNull(cost_estimated_nano_usd, 0)"),

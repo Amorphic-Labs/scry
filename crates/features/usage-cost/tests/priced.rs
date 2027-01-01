@@ -511,6 +511,443 @@ fn iterations_replace_the_calls_usage_each_at_its_own_model() {
     );
 }
 
+/// Writes `tenant`'s Claude Code sessions with a running total: 1, whose subagent is 2 and whose
+/// total is ahead of the calls the two list, 3, whose total is behind its call, 4, a fork that counts
+/// on from its parent's total, and 5, a fork that counts from zero, as its copied reply is older than
+/// its count.
+fn write_running_totals(ch: &ClickHouse, tenant: TenantId, m: &str) {
+    let [root, child, behind, fork, own_fork] = [1, 2, 3, 4, 5].map(id);
+    // The root's call, its subagent's, whose usage its iteration replaces, and a call of each other
+    // session.
+    ch.run(
+        &format!(
+            "INSERT INTO core_llm_call (tenant_id, event_id, ts, stream, session_id, \
+                root_session_id, source_offset, served_model, input_uncached, cache_write_1h, output) VALUES \
+             ('{tenant}', {}, '2026-11-01 09:00:00', 'claude-code.transcript', {root}, NULL, 100, '{m}', 10, 5, 5), \
+             ('{tenant}', {}, '2026-11-01 09:05:00', 'claude-code.transcript', {child}, {root}, 900, '{m}', 1, 0, NULL), \
+             ('{tenant}', {}, '2026-11-01 09:00:00', 'claude-code.transcript', {behind}, NULL, 100, '{m}', 50, 0, 5), \
+             ('{tenant}', {}, '2026-11-01 09:00:00', 'claude-code.transcript', {fork}, NULL, 100, '{m}', 50, 0, 5), \
+             ('{tenant}', {}, '2026-11-01 09:00:00', 'claude-code.transcript', {own_fork}, NULL, 100, '{m}', 50, 0, 5)",
+            id(11),
+            id(12),
+            id(13),
+            id(14),
+            id(15),
+        ),
+        &[],
+    );
+    ch.run(
+        &format!(
+            "INSERT INTO core_claude_code_llm_call_iteration (tenant_id, event_id, ts, stream, \
+                session_id, parent_event_id, iteration, model, input_uncached, output) VALUES \
+             ('{tenant}', {}, '2026-11-01 09:05:00', 'claude-code.transcript', {child}, {}, 0, '{m}', 20, 2)",
+            id(21),
+            id(12),
+        ),
+        &[],
+    );
+    ch.run(
+        &format!(
+            "INSERT INTO core_session (tenant_id, event_id, ts, stream, native_id, harness, \
+                root_session_id, relation) VALUES \
+             ('{tenant}', {child}, '2026-11-01 09:05:00', 'claude-code.transcript', 'a', 'claude-code', {root}, 'subagent'), \
+             ('{tenant}', {fork}, '2026-11-01 08:30:00', 'claude-code.transcript', 'f', 'claude-code', NULL, 'fork'), \
+             ('{tenant}', {own_fork}, '2026-11-01 08:30:00', 'claude-code.transcript', 'o', 'claude-code', NULL, 'fork')"
+        ),
+        &[],
+    );
+    // The root's total by model and type, which grows from 09:00 and starts again at 10:00. The
+    // model is named as a session of its 1M context names it.
+    let totals: Vec<String> = (31..)
+        .zip([
+            (&root, 200, "09:00", "[1m]", "input", 40),
+            (&root, 300, "09:00", "[1m]", "input", 200),
+            (&root, 300, "09:00", "[1m]", "cache_write", 55),
+            (&root, 300, "09:00", "[1m]", "cache_write_1h", 25),
+            (&root, 300, "09:00", "[1m]", "output", 47),
+            (&root, 400, "10:00", "[1m]", "input", 30),
+            (&root, 400, "10:00", "-other", "output", 7),
+            (&behind, 200, "09:00", "", "input", 30),
+            (&behind, 200, "09:00", "", "output", 9),
+            (&fork, 200, "08:00", "", "input", 900),
+            (&own_fork, 200, "08:45", "", "input", 51),
+            (&own_fork, 200, "08:45", "", "output", 5),
+        ])
+        .map(|(n, (session, offset, start, suffix, kind, value))| {
+            format!(
+                "('{tenant}', {}, '2027-01-01 00:00:00', 'claude-code.transcript', {session}, \
+                 'cost-state.modelUsage', 'cumulative', true, '2026-11-01 {start}:00', {value}, \
+                 map('model', '{m}{suffix}', 'type', '{kind}'), \
+                 map('claude-code.source_offset', '{offset}'))",
+                id(n)
+            )
+        })
+        .collect();
+    ch.run(
+        &format!(
+            "INSERT INTO core_session_metric (tenant_id, event_id, ts, stream, session_id, metric, \
+                temporality, is_monotonic, series_start, value, metric_attributes, attributes) \
+             VALUES {}",
+            totals.join(", ")
+        ),
+        &[],
+    );
+}
+
+// Claude Code's running total of a session counts calls its transcripts don't list, so what it
+// holds past the listed calls, its subagents' too, is a line of its own.
+#[test]
+#[ignore = "needs the services"]
+fn a_running_totals_rest_is_a_line_of_its_own_that_no_count_of_calls_holds() {
+    let ch = connect();
+    let m = model("claude-m");
+    seed_prices(
+        &ch,
+        &supplement(
+            &m,
+            "long_prompt_above_tokens = 100",
+            r#"input_uncached = "1"
+cache_write_5m = "2"
+cache_write_1h = "4"
+output = "10"
+"#,
+        ),
+    );
+    let tenant = ch.new_tenant();
+    write_running_totals(&ch, tenant, &m);
+    let unlisted = lines(
+        &ch,
+        tenant,
+        "source, lower(hex(session_id)), ts, line_model, input_uncached, cache_read, \
+         cache_write_5m, cache_write_1h, output, call_prompt_tokens, prompt_tier, \
+         cost_estimated_nano_usd",
+        DAY.0,
+        DAY.1,
+    );
+    // 230 input tokens less the 30 listed, 50 writes of which 20 for an hour, and 40 output, over two
+    // readings. None of them is one prompt, so the base prices apply.
+    let at_last_call = |n: u32| format!("unlisted\t{}\t2026-11-01 09:00:00.000000000", session(n));
+    assert_eq!(
+        unlisted
+            .iter()
+            .filter(|line| line.starts_with("unlisted"))
+            .collect::<Vec<_>>(),
+        [
+            &format!(
+                "{}\t{m}-other\t0\t0\t0\t0\t7\t0\tbase\t\\N",
+                at_last_call(1)
+            ),
+            &format!(
+                "{}\t{m}[1m]\t30\t0\t0\t0\t0\t0\tbase\t30000",
+                at_last_call(1)
+            ),
+            &format!(
+                "{}\t{m}[1m]\t170\t0\t30\t20\t40\t0\tbase\t710000",
+                at_last_call(1)
+            ),
+            &format!("{}\t{m}\t1\t0\t0\t0\t0\t0\tbase\t1000", at_last_call(5)),
+        ]
+    );
+    let calls = metric(&ch, tenant, "usage.calls", DAY, None);
+    assert_eq!(
+        calls,
+        [format!(
+            "{TOTAL}\t{m}\tclaude-code\t\tunknown\t\t\t\t\trecorded\t5"
+        )]
+    );
+    // A remainder without a price is no call without one, and its tokens are named.
+    assert_eq!(
+        metric(&ch, tenant, "usage.coverage", DAY, None),
+        [format!("{TOTAL}\tpriced\t{m}\tclaude-code\t5")]
+    );
+    assert_eq!(
+        metric(&ch, tenant, "usage.unpriced_tokens", DAY, None),
+        [format!("{TOTAL}\t{m}-other\tclaude-code\t7")]
+    );
+}
+
+/// A line of a Claude Code session's file that its running total is compared by.
+enum TranscriptLine<'a> {
+    /// A call: its time, its model, its input tokens and its output.
+    Call(&'a str, &'a str, u64, u64),
+    /// A reading of the total: when its count started, and each model's tokens of a type.
+    Total(&'a str, &'a [(&'a str, &'a str, u64)]),
+    /// A reply at a time, left out for a count its model can't have.
+    Refused(&'a str),
+}
+
+/// Writes `lines` to the file of `tenant`'s session `session`, the first at the offset `first`.
+fn write_transcript(
+    ch: &ClickHouse,
+    tenant: TenantId,
+    session: u32,
+    first: u32,
+    lines: &[TranscriptLine<'_>],
+) {
+    for (line, offset) in lines.iter().zip((first..).step_by(100)) {
+        let row = |n: u32| id(session * 100_000 + offset + n);
+        let values = |columns: &str| format!("({columns}) VALUES ('{tenant}', {}", row(0));
+        let of_session = format!("'claude-code.transcript', {}", id(session));
+        let statement = match line {
+            TranscriptLine::Call(at, model, input, output) => format!(
+                "INSERT INTO core_llm_call {}, '{at}', {of_session}, {offset}, '{model}', {input}, {output})",
+                values(
+                    "tenant_id, event_id, ts, stream, session_id, source_offset, served_model, \
+                     input_uncached, output"
+                )
+            ),
+            TranscriptLine::Refused(at) => format!(
+                "INSERT INTO core_uncounted_record {}, '{at}', {of_session}, {offset}, 'assistant', \
+                 'implausible_tokens')",
+                values(
+                    "tenant_id, event_id, ts, stream, session_id, source_offset, record_kind, reason"
+                )
+            ),
+            TranscriptLine::Total(start, counts) => {
+                let points: Vec<String> = counts
+                    .iter()
+                    .zip(0..)
+                    .map(|((model, kind, count), n)| {
+                        format!(
+                            "('{tenant}', {}, '2027-01-01 00:00:00', {of_session}, \
+                             'cost-state.modelUsage', 'cumulative', true, '{start}', {count}, \
+                             map('model', '{model}', 'type', '{kind}'), \
+                             map('claude-code.source_offset', '{offset}'))",
+                            row(n)
+                        )
+                    })
+                    .collect();
+                format!(
+                    "INSERT INTO core_session_metric (tenant_id, event_id, ts, stream, session_id, \
+                        metric, temporality, is_monotonic, series_start, value, metric_attributes, \
+                        attributes) VALUES {}",
+                    points.join(", ")
+                )
+            }
+        };
+        ch.run(&statement, &[]);
+    }
+}
+
+/// `tenant`'s lines of what Claude Code's running totals hold past the listed calls: each one's
+/// session, time, model, input tokens and output.
+fn unlisted(ch: &ClickHouse, tenant: TenantId) -> Vec<String> {
+    lines(
+        ch,
+        tenant,
+        "source, lower(hex(session_id)), ts, line_model, input_uncached, output",
+        DAY.0,
+        "2026-11-03T00:00:00Z",
+    )
+    .iter()
+    .filter_map(|line| line.strip_prefix("unlisted\t").map(str::to_owned))
+    .collect()
+}
+
+// A session's later calls and readings say nothing of its past days, whose costs stay.
+#[test]
+#[ignore = "needs the services"]
+fn a_session_that_goes_on_leaves_what_a_past_day_didnt_list_on_that_day() {
+    let ch = connect();
+    let tenant = ch.new_tenant();
+    let (m, start) = (&model("claude-m"), "2026-11-01 08:00:00");
+    write_transcript(
+        &ch,
+        tenant,
+        1,
+        100,
+        &[
+            TranscriptLine::Call("2026-11-01 09:00:00", m, 10, 5),
+            TranscriptLine::Total(start, &[(m, "input", 1_010), (m, "output", 5)]),
+        ],
+    );
+    let past = format!(
+        "{}\t2026-11-01 09:00:00.000000000\t{m}\t1000\t0",
+        session(1)
+    );
+    assert_eq!(unlisted(&ch, tenant), [past.as_str()]);
+
+    write_transcript(
+        &ch,
+        tenant,
+        1,
+        300,
+        &[TranscriptLine::Call("2026-11-02 09:00:00", m, 20, 5)],
+    );
+    assert_eq!(
+        unlisted(&ch, tenant),
+        [past.as_str()],
+        "behind the new call"
+    );
+
+    let counts = [(m.as_str(), "input", 1_040), (m, "output", 10)];
+    write_transcript(
+        &ch,
+        tenant,
+        1,
+        400,
+        &[TranscriptLine::Total(start, &counts)],
+    );
+    let present = format!("{}\t2026-11-02 09:00:00.000000000\t{m}\t10\t0", session(1));
+    assert_eq!(unlisted(&ch, tenant), [past, present]);
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn a_call_on_a_new_day_does_not_spend_a_previous_days_remainder() {
+    let ch = connect();
+    let tenant = ch.new_tenant();
+    let m = &model("claude-m");
+    // The previous day's remainder alone could cover both buckets of the next call.
+    write_transcript(
+        &ch,
+        tenant,
+        1,
+        100,
+        &[
+            TranscriptLine::Call("2026-11-01 09:00:00", m, 10, 5),
+            TranscriptLine::Total(
+                "2026-11-01 08:00:00",
+                &[(m, "input", 1_010), (m, "output", 105)],
+            ),
+            TranscriptLine::Call("2026-11-02 09:00:00", m, 20, 5),
+        ],
+    );
+    assert_eq!(
+        unlisted(&ch, tenant),
+        [format!(
+            "{}\t2026-11-01 09:00:00.000000000\t{m}\t1000\t100",
+            session(1)
+        )]
+    );
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn the_last_call_before_a_reading_follows_file_order_after_a_clock_step() {
+    let ch = connect();
+    let tenant = ch.new_tenant();
+    let m = &model("claude-m");
+    write_transcript(
+        &ch,
+        tenant,
+        1,
+        100,
+        &[
+            TranscriptLine::Call("2026-11-02 10:00:00", m, 10, 0),
+            TranscriptLine::Call("2026-11-01 09:00:00", m, 20, 0),
+            TranscriptLine::Total("2026-11-01 08:00:00", &[(m, "input", 40)]),
+        ],
+    );
+    assert_eq!(
+        unlisted(&ch, tenant),
+        [format!(
+            "{}\t2026-11-01 09:00:00.000000000\t{m}\t10\t0",
+            session(1)
+        )]
+    );
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn a_running_total_counts_no_token_twice() {
+    let ch = connect();
+    let (m, side) = (&model("claude-m"), &model("claude-side"));
+    let (start, nine, ten) = (
+        "2026-11-01 08:00:00",
+        "2026-11-01 09:00:00",
+        "2026-11-01 10:00:00",
+    );
+    let arn = "arn:aws:bedrock:us-east-2:000000000000:application-inference-profile/a1b2c3";
+    let case = |name, lines: &[TranscriptLine<'_>], rest: &[(&str, u64, u64)]| {
+        // Each case has a tenant of its own, whose first session it is.
+        let tenant = ch.new_tenant();
+        write_transcript(&ch, tenant, 1, 100, lines);
+        let mut rest: Vec<String> = rest
+            .iter()
+            .map(|(model, input, output)| {
+                format!(
+                    "{}\t{nine}.000000000\t{model}\t{input}\t{output}",
+                    session(1)
+                )
+            })
+            .collect();
+        rest.sort();
+        assert_eq!(unlisted(&ch, tenant), rest, "{name}");
+    };
+    let unchanged = [(m.as_str(), "input", 30)];
+    let mut late = vec![
+        TranscriptLine::Call(nine, m, 10, 0),
+        TranscriptLine::Total(start, &unchanged),
+        TranscriptLine::Call(nine, m, 20, 0),
+    ];
+    case("a late reply before the next reading", &late, &[]);
+    late.push(TranscriptLine::Total(start, &unchanged));
+    case("the next reading holds no new tokens", &late, &[]);
+    case(
+        "the same tokens were reported under another model that also has a call",
+        &[
+            TranscriptLine::Call(nine, m, 100, 0),
+            TranscriptLine::Call(nine, side, 1, 0),
+            TranscriptLine::Total(start, &[(m, "input", 1), (side, "input", 101)]),
+        ],
+        &[],
+    );
+    case(
+        "the total holds the refused reply too",
+        &[
+            TranscriptLine::Call(nine, m, 10, 5),
+            TranscriptLine::Total(start, &[(m, "input", 17), (m, "output", 5)]),
+            TranscriptLine::Refused(ten),
+            TranscriptLine::Total(start, &[(m, "input", 30), (m, "output", 90_000_000_005)]),
+        ],
+        &[(m, 7, 0)],
+    );
+    case(
+        "the total names the listed call's model otherwise",
+        &[
+            TranscriptLine::Call(nine, m, 1_000_000, 200),
+            TranscriptLine::Total(
+                start,
+                &[
+                    (arn, "input", 1_000_000),
+                    (arn, "output", 200),
+                    (side, "output", 50),
+                ],
+            ),
+        ],
+        &[],
+    );
+    case(
+        "the line of a call the total counts comes after it",
+        &[
+            TranscriptLine::Call(nine, m, 10, 5),
+            TranscriptLine::Total(start, &[(m, "input", 30), (m, "output", 5)]),
+            TranscriptLine::Call(nine, m, 20, 0),
+            TranscriptLine::Total(start, &[(m, "input", 31), (m, "output", 6)]),
+        ],
+        &[(m, 1, 0), (m, 0, 1)],
+    );
+    case(
+        "the total lacks an earlier call, as after a count that started again",
+        &[
+            TranscriptLine::Call(nine, m, 100, 0),
+            TranscriptLine::Total(start, &[(m, "input", 60), (side, "input", 7)]),
+        ],
+        &[],
+    );
+    case(
+        "a total behind the listed calls says nothing of an earlier one",
+        &[
+            TranscriptLine::Call(nine, m, 10, 0),
+            TranscriptLine::Total(start, &[(m, "input", 30)]),
+            TranscriptLine::Call(nine, m, 100, 0),
+            TranscriptLine::Total(ten, &[(m, "input", 50)]),
+        ],
+        &[(m, 20, 0)],
+    );
+}
+
 #[test]
 #[ignore = "needs the services"]
 fn a_call_with_no_output_of_its_own_takes_its_end_facts() {
@@ -3378,13 +3815,14 @@ fn session(n: u32) -> String {
 fn the_call_and_session_counts_count_each_once_per_series() {
     let ch = connect();
     let (tenant, m, _, u) = metrics_fixture(&ch);
-    // Dimensions: model, harness, speed, billing kind, account, account kind, starter, person.
+    // Dimensions: model, harness, speed, billing kind, account, account kind, starter, person,
+    // source.
     assert_eq!(
         metric(&ch, tenant, "usage.calls", DAY, None),
         [
-            format!("{TOTAL}\t{m}\tclaude-code\t\tunknown\t\t\t\t\t3"),
-            format!("{TOTAL}\t{m}\tcodex\t\tmetered\t\t\t\t\t1"),
-            format!("{TOTAL}\t{u}\tclaude-code\t\tunknown\t\t\t\t\t1"),
+            format!("{TOTAL}\t{m}\tclaude-code\t\tunknown\t\t\t\t\trecorded\t3"),
+            format!("{TOTAL}\t{m}\tcodex\t\tmetered\t\t\t\t\trecorded\t1"),
+            format!("{TOTAL}\t{u}\tclaude-code\t\tunknown\t\t\t\t\trecorded\t1"),
         ]
     );
     // Dimensions: model, harness, billing kind, account, account kind, person.
@@ -3407,8 +3845,8 @@ fn the_cost_metrics_keep_each_billing_kind_and_harness_apart() {
     assert_eq!(
         metric(&ch, tenant, "usage.cost_estimated", DAY, None),
         [
-            format!("{TOTAL}\t{m}\tclaude-code\t\tunknown\t\t\t\t\t386000"),
-            format!("{TOTAL}\t{m}\tcodex\t\tmetered\t\t\t\t\t1000000"),
+            format!("{TOTAL}\t{m}\tclaude-code\t\tunknown\t\t\t\t\trecorded\t386000"),
+            format!("{TOTAL}\t{m}\tcodex\t\tmetered\t\t\t\t\trecorded\t1000000"),
         ]
     );
     assert_eq!(

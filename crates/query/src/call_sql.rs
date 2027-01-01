@@ -5,24 +5,26 @@
 //! are read, [`call_lines_insert_sql`] the one place its lines and billing kind are computed, which
 //! the link loop stores per session, and [`stored_call_lines_sql`] and [`priced_call_lines_sql`]
 //! the one place a stored line's person and estimated cost are read. The records views copy them:
-//! core's `llm_calls` (`scry-store`'s `20261228105809_records_views.sql`) and `llm_usage_lines`
-//! (`20270101070128_model_names.sql`) the stored lines' read, person and prices, and usage-cost's
-//! `llm_call_idle_gaps` and `reported_costs` the counting rule. A change to any of them goes into a migration that replaces
-//! those views too. [`calls_without_otel_facet_sql`] alone reads `core_llm_call` rather than
+//! core's `llm_calls` and `llm_usage_lines` (`scry-store`'s `20270101084347_call_sources.sql`) the stored
+//! lines' read, person and prices, and usage-cost's `llm_call_idle_gaps` and `reported_costs` the
+//! counting rule. A change to any of them goes into a migration that replaces those views too. [`calls_without_otel_facet_sql`] alone reads `core_llm_call` rather than
 //! [`calls_sql`]: it asks which calls a transcript or rollout recorded lack a facet, and a call
 //! counted from its facet has one. `scry-feature-changes`' `changes` reads both call tables for
 //! each value's first use, and copies [`calls_sql`]'s rule that leaves out a Claude Code facet of a
 //! stored call; a change to that rule changes it too.
 
+mod unlisted;
+
 use scry_schema::{
     CALL_LINE_COLUMNS, CALL_LINE_TABLE, CLAUDE_CODE_RETRY_LINKER,
     CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE, CODEX_SPAN_LINKER, CODEX_TIER_LINKER, CoreTable,
-    IdentityKind, SessionId,
+    IdentityKind, SessionId, USAGE_SOURCE_ATTRIBUTE, UsageSource,
 };
 
 use crate::link_health::current_links_sql;
 use crate::metric::{TENANT_SQL, TenantCondition, tenant_and_range_sql, ts_in_range_sql};
 use crate::price_catalog::{MODEL_SPELLING, TokenBucket};
+use unlisted::{totals_sql, unlisted_lines_sql};
 
 /// The harness that wrote a row: its stream's owner, the label before the first dot.
 // shortcut: a dotted harness kind (`acme.agent`) reads as its first label (`acme`); upgrade with
@@ -61,23 +63,28 @@ const CODEX_CALL_KEY_SQL: &str = "session_id, ifNull(requested_model, '')";
 /// `session_id`, `root_session_id`, `turn_id`, `start_time`, `end_time`,
 /// `claude_code_api_request_id`, `requested_model`, `served_model`, `reasoning_effort`, the five
 /// buckets, `output_reasoning`, `service_tier`, `claude_code_inference_geo`, `speed` and
-/// `requested_speed`; a facet has no `root_session_id`, `start_time`, `end_time`,
-/// `claude_code_api_request_id`, `served_model`, `claude_code_inference_geo` or `speed`.
+/// `requested_speed`, `cache_write_unspecified`, `usage_source`, a [`UsageSource`], and
+/// `source_offset`; a facet has no `root_session_id`, `start_time`, `end_time`,
+/// `claude_code_api_request_id`, `served_model`, `claude_code_inference_geo`, `speed` or
+/// `source_offset`.
 pub fn calls_sql(tenant_condition: TenantCondition, row_condition: &str) -> String {
     let facets = format!("core_llm_call_otel WHERE {tenant_condition} AND ({row_condition})");
     let is_unkeyed = format!("mapContains(attributes, '{CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE}')");
+    let recorded = UsageSource::Recorded.as_str();
     format!(
         "SELECT tenant_id, event_id, ts, host, stream, session_id, root_session_id, turn_id, \
             start_time, end_time, claude_code_api_request_id, requested_model, served_model, \
             reasoning_effort, input_uncached, cache_read, cache_write_5m, cache_write_1h, output, \
             output_reasoning, service_tier, claude_code_inference_geo, speed, requested_speed, \
-            toUInt64OrNull(attributes['grok-build.cache_creation_tokens']) AS cache_write_unspecified \
+            toUInt64OrNull(attributes['grok-build.cache_creation_tokens']) AS cache_write_unspecified, \
+            ifNull(nullIf(attributes['{USAGE_SOURCE_ATTRIBUTE}'], ''), '{recorded}') AS usage_source, \
+            source_offset \
          FROM core_llm_call WHERE {tenant_condition} AND ({row_condition}) \
          UNION ALL \
          SELECT tenant_id, event_id, ts, host, stream, session_id, NULL, turn_id, NULL, NULL, NULL, \
             requested_model, NULL, reasoning_effort, check_input_uncached, check_cache_read, \
             check_cache_write_5m, check_cache_write_1h, check_output, output_reasoning, service_tier, \
-            NULL, NULL, requested_speed, NULL \
+            NULL, NULL, requested_speed, NULL, '{recorded}', NULL \
          FROM {facets} \
            AND ((startsWith(stream, 'claude-code.') \
                  AND event_id NOT IN (SELECT event_id FROM core_llm_call \
@@ -166,7 +173,11 @@ pub(crate) const EFFECTIVE_TURN_SQL: &str = "coalesce(rewind.replacement, call.t
 /// `scry.person` its OTel record's sender named); `started_by` (its turn's); `turn_start`, its
 /// turn's start, else its own `ts`; the call's six token buckets as stored; its OTel or Antigravity
 /// facet's `facet_duration_ms` and `ttft_ms` (nullable), a Codex rollout call's TTFT through
-/// `tier_of`; and `has_own_attempt`, whether its row names its own Claude Code attempt.
+/// `tier_of`; `has_own_attempt`, whether its row names its own Claude Code attempt; and its
+/// `usage_source`.
+///
+/// A row whose `usage_source` isn't a call's ([`UsageSource::is_call`]) is the remainder of a running
+/// total that a Codex rollout's normalizer wrote.
 fn attributed_calls(tenant_condition: TenantCondition, sessions: &str, links: &str) -> String {
     let calls_where = format!("session_id IN {sessions}");
     let (login, install) = (AccountKind::Login.as_str(), AccountKind::Install.as_str());
@@ -203,7 +214,8 @@ fn attributed_calls(tenant_condition: TenantCondition, sessions: &str, links: &s
             call.cache_write_unspecified AS cache_write_unspecified, \
             call.output AS output, coalesce(otel.duration_ms, generation.duration_ms) AS facet_duration_ms, \
             coalesce(otel.ttft_ms, generation.ttft_ms) AS ttft_ms, \
-            call.claude_code_api_request_id IS NOT NULL AS has_own_attempt \
+            call.claude_code_api_request_id IS NOT NULL AS has_own_attempt, \
+            call.usage_source AS usage_source \
          FROM calls AS call {rewind} \
          {generation} \
          LEFT JOIN otel ON otel.call_id = call.event_id \
@@ -366,7 +378,7 @@ pub const CALL_LINES_CONSUMER: &str = "core.call_lines";
 
 /// The version of [`call_lines_insert_sql`]'s rule. A change to the rule, or to anything it
 /// reads, bumps it, which stores every session again.
-pub const CALL_LINES_VERSION: u32 = 11;
+pub const CALL_LINES_VERSION: u32 = 12;
 
 /// The `ts` of each row of the bound tenant's `sessions` in the two call tables, as a subquery:
 /// every call [`calls_sql`] counts is a row of one of them.
@@ -391,9 +403,13 @@ pub fn has_calls_sql(sessions: &str) -> String {
 /// The core tables whose rows change a session's call lines, as [`call_lines_insert_sql`] reads
 /// them, and the session's end fact, which settles it at once.
 ///
-/// The rule also reads `core_link`, whose batches queue their session themselves.
-pub const CALL_LINES_READS: [CoreTable; 11] = [
+/// The main query also reads `core_link`, whose batches queue their session themselves, and
+/// the lines of the batch before. The server also queues tool results for the separate lookup
+/// of missing subagents before the main query runs.
+pub const CALL_LINES_READS: [CoreTable; 14] = [
+    CoreTable::Session,
     CoreTable::SessionEnd,
+    CoreTable::SessionMetric,
     CoreTable::SessionBilling,
     CoreTable::Turn,
     CoreTable::LlmCall,
@@ -404,6 +420,7 @@ pub const CALL_LINES_READS: [CoreTable; 11] = [
     CoreTable::ClaudeCodeApiRequest,
     CoreTable::CodexLlmCallSpan,
     CoreTable::QuotaSample,
+    CoreTable::UncountedRecord,
 ];
 
 /// The `INSERT` that stores, as one batch, the lines of every call of the sessions `sessions`
@@ -423,12 +440,16 @@ pub const CALL_LINES_READS: [CoreTable; 11] = [
 /// else its Codex `codex.sampling` span's through `span_of`, null when the span ends before it
 /// starts; `ttft_ms`, its facet's, else its Codex `response.completed` facet's through `tier_of`;
 /// and `attempts`, 1 plus its `attempt_of` children for a call whose row names its own attempt,
-/// else null. A line's output, and the call's, is its row's, else its Claude Code end fact's.
+/// else null. A line's output, and the call's, is its row's, else its Claude Code end fact's. Its
+/// `source` says where its tokens come from, a [`UsageSource`]: the remainder of a running total
+/// stands as a line of its own, whose `call_prompt_tokens` is 0, since no one prompt held them.
 ///
 /// A session someone deleted or that expired can keep its lines without a call row
 /// ([`kept_call_lines_insert_sql`]). Each batch carries them on, but those whose call's row is back.
 /// Until it is, a kept line also stands for the call wherever an OTel facet of it counts as one, as
-/// a Claude Code subagent's does in the session that ran it.
+/// a Claude Code subagent's does in the session that ran it. No call's row is ever a remainder's, and
+/// a total still holds what a deletion took from its tree, so a tree a deletion reached keeps the
+/// remainders it has and gets no new one ([`totals_sql`]).
 pub fn call_lines_insert_sql(sessions: &str) -> String {
     lines_insert_sql(sessions, false)
 }
@@ -449,9 +470,10 @@ fn lines_insert_sql(sessions: &str, is_kept: bool) -> String {
     let carried_columns = CALL_LINE_COLUMNS
         .iter()
         .map(|column| match column.name {
-            "linker_version" => "{linker_version:UInt32} AS linker_version",
-            "generation" => "{generation:UInt64} AS generation",
-            name => name,
+            "linker_version" => "{linker_version:UInt32} AS linker_version".to_owned(),
+            "generation" => "{generation:UInt64} AS generation".to_owned(),
+            "is_kept" => format!("carried.is_kept OR {is_kept} AS is_kept"),
+            name => name.to_owned(),
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -504,19 +526,26 @@ fn lines_insert_sql(sessions: &str, is_kept: bool) -> String {
             AND llm_call_id IN (SELECT event_id FROM core_llm_call_otel WHERE {calls_where}) \
             AND llm_call_id NOT IN (SELECT event_id FROM core_llm_call WHERE {calls_where}))"
     );
-    let kept_lines = current_lines_sql(
-        tenant_condition,
-        &format!("session_id IN {sessions} AND is_kept"),
-        &format!(
-            "(SELECT session_id FROM {CALL_LINE_TABLE} \
-                WHERE {tenant_condition} AND session_id IN {sessions} AND is_kept)"
-        ),
-    );
+    let carried_lines = carried_lines_sql(tenant_condition, sessions);
+    // A tree is deleted from its subagents up, so by the time its root is, the total holds more than
+    // the calls still listed explain: the remainders stored before stay as they are.
+    let (totals, unlisted, keeps_remainder) = if is_kept {
+        (String::new(), String::new(), "true")
+    } else {
+        (
+            format!("{}, ", totals_sql(tenant_condition, sessions)),
+            format!(
+                " UNION ALL {}",
+                unlisted_lines_sql(tenant_condition, sessions)
+            ),
+            "session_id IN reduced_roots",
+        )
+    };
     // The `INSERT` maps columns by position, so each `SELECT` lists them as the table's columns,
     // by name from the inner one.
     format!(
         "INSERT INTO {CALL_LINE_TABLE} ({columns}) \
-         WITH attributed AS {attributed}, {kept_calls}, {call_facts}, {samples} \
+         WITH {totals}attributed AS {attributed}, {kept_calls}, {call_facts}, {samples} \
          SELECT {columns} FROM ( \
          SELECT {columns} FROM ( \
          SELECT tenant_id, session_id, llm_call_id, toUInt32(line_number) AS line, \
@@ -531,18 +560,34 @@ fn lines_insert_sql(sessions: &str, is_kept: bool) -> String {
             entry.cache_write_5m AS cache_write_5m, entry.cache_write_1h AS cache_write_1h, \
             cache_write_unspecified, entry.output AS output, call_input_uncached, call_cache_read, call_cache_write_5m, \
             call_cache_write_1h, call_output, call_prompt_tokens, duration_ms, ttft_ms, attempts, \
-            {is_kept} AS is_kept \
+            {is_kept} AS is_kept, usage_source AS source \
          FROM ({billed}) \
-         ARRAY JOIN lines AS entry, arrayEnumerate(lines) AS line_number) \
+         ARRAY JOIN lines AS entry, arrayEnumerate(lines) AS line_number{unlisted}) \
          UNION ALL \
-         SELECT {carried_columns} FROM {kept_lines} \
-         WHERE (session_id, llm_call_id) NOT IN ( \
-            SELECT session_id, event_id FROM core_llm_call WHERE {calls_where})) \
+         SELECT {carried_columns} FROM {carried_lines} AS carried \
+         WHERE if(carried.is_kept, (session_id, llm_call_id) NOT IN ( \
+            SELECT session_id, event_id FROM core_llm_call WHERE {calls_where}), {keeps_remainder})) \
          ORDER BY session_id, llm_call_id, line",
         attributed = attributed_calls(tenant_condition, sessions, &session_links),
         call_facts = call_facts_sql(tenant_condition, sessions, &session_links, &turn_links),
         samples = samples_sql(tenant_condition, sessions, &calls_start, &calls_end),
         billed = billed_calls_sql(),
+    )
+}
+
+/// The lines of the newest batches of the sessions `sessions` names that can be in the next ones
+/// without a call row: those a deletion kept, and the remainders of a running total.
+fn carried_lines_sql(tenant_condition: TenantCondition, sessions: &str) -> String {
+    let carried = format!(
+        "session_id IN {sessions} AND (is_kept OR source = '{}')",
+        UsageSource::Unlisted.as_str()
+    );
+    current_lines_sql(
+        tenant_condition,
+        &carried,
+        &format!(
+            "(SELECT session_id FROM {CALL_LINE_TABLE} WHERE {tenant_condition} AND {carried})"
+        ),
     )
 }
 
@@ -663,7 +708,7 @@ pub fn priced_session_call_lines_sql(sessions: &str) -> String {
 
 /// The stored line's columns a priced call line keeps before its person: its call's attribution.
 const PRICED_LINE_ATTRIBUTION: &str = "tenant_id, ts, llm_call_id, line, iteration, session_id, turn_id, host, \
-    stream, harness, requested_model, speed, service_tier, region, account, account_kind, \
+    stream, source, harness, requested_model, speed, service_tier, region, account, account_kind, \
     started_by";
 
 /// The stored line's columns a priced call line keeps after its person: its call's billing kind,
@@ -672,9 +717,25 @@ const PRICED_LINE_USAGE: &str = "billing_kind, line_count, call_model, line_mode
     input_uncached, cache_read, cache_write_5m, cache_write_1h, cache_write_unspecified, output, call_prompt_tokens";
 
 /// A priced call line's prompt tier, for [`priced_rows_sql`]: `long` when its input side passes
-/// its priced model's threshold on its day, else `base`.
+/// its priced model's threshold on its day, else `base`, as is a line of more than one call, whose
+/// prompts' sizes nothing tells.
 fn line_prompt_tier_sql() -> String {
-    format!("if(ifNull(prompt_tokens > {LONG_PROMPT_ABOVE_SQL}, 0), 'long', 'base')")
+    format!(
+        "if({is_call} AND ifNull(prompt_tokens > {LONG_PROMPT_ABOVE_SQL}, 0), 'long', 'base')",
+        is_call = is_call_sql("source")
+    )
+}
+
+/// Whether the SQL expression `source`, a stored call line's [`UsageSource`], is one of a call's own
+/// ([`UsageSource::is_call`]).
+pub fn is_call_sql(source: &str) -> String {
+    let calls = UsageSource::ALL
+        .iter()
+        .filter(|source| source.is_call())
+        .map(|source| format!("'{}'", source.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("({source} IN ({calls}))")
 }
 
 /// The ClickHouse dictionaries a cost is priced with: the prices, models, aliases and model rules
@@ -789,7 +850,7 @@ impl TokenBucket {
 /// name, beside `named_model`.
 ///
 /// `PriceCatalog::resolve` names the same catalog model, and the `llm_usage_lines` view
-/// (`scry-store`'s `20270101070128_model_names.sql`) copies it.
+/// (`scry-store`'s `20270101084347_call_sources.sql`) copies it.
 fn priced_model_sql() -> String {
     let has_prices = |model: &str| {
         format!(
@@ -891,9 +952,7 @@ fn call_facts_sql(
     // A `codex.sampling` span is the one Codex span that names its session, its call's, so it is
     // found by the sessions through the table's session index; the table is keyed by trace.
     format!(
-        "call_end AS (SELECT event_id AS call_id, any(output) AS output \
-          FROM core_claude_code_llm_call_end \
-          WHERE {tenant_condition} AND event_id IN {call_ids} GROUP BY call_id), \
+        "call_end AS ({call_end}), \
          sampling AS (SELECT link.call_id AS call_id, \
             any(if(span.end_time < span.start_time, NULL, \
                 toNullable(toUInt64(dateDiff('millisecond', span.start_time, span.end_time))))) \
@@ -908,14 +967,34 @@ fn call_facts_sql(
          failed_attempts AS (SELECT assumeNotNull(parent_event_id) AS call_id, \
             uniqExact(child_event_id) AS failed_count \
           FROM {session_links} WHERE kind = 'attempt_of' GROUP BY call_id), \
-         iterations AS (SELECT parent_event_id AS call_id, \
-            arraySort(line -> line.1, groupArray(CAST((iteration, model, input_uncached, cache_read, \
-                cache_write_5m, cache_write_1h, output), '{LINE_TYPE}'))) AS lines \
-          FROM core_claude_code_llm_call_iteration \
-          WHERE {tenant_condition} AND session_id IN {sessions} GROUP BY call_id), \
+         iterations AS ({iterations}), \
          billing AS (SELECT event_id AS billing_session_id, provider, auth_mode FROM core_session_billing \
           WHERE {tenant_condition} AND event_id IN {sessions})",
+        call_end = call_end_sql(tenant_condition, sessions),
+        iterations = iterations_sql(tenant_condition, sessions),
+    )
+}
+
+/// The output (`output`) a Claude Code end fact gives each call (`call_id`) of the sessions
+/// `sessions` names, looked up by the calls' ids since a fact can name another session than its
+/// call's.
+fn call_end_sql(tenant_condition: TenantCondition, sessions: &str) -> String {
+    format!(
+        "SELECT event_id AS call_id, any(output) AS output FROM core_claude_code_llm_call_end \
+         WHERE {tenant_condition} AND event_id IN {call_ids} GROUP BY call_id",
         call_ids = call_ids_sql(tenant_condition, &format!("session_id IN {sessions}")),
+    )
+}
+
+/// The Claude Code iterations (`lines`, each a [`LINE_TYPE`]) of each call (`call_id`) of the
+/// sessions `sessions` names that has any.
+fn iterations_sql(tenant_condition: TenantCondition, sessions: &str) -> String {
+    format!(
+        "SELECT parent_event_id AS call_id, \
+            arraySort(line -> line.1, groupArray(CAST((iteration, model, input_uncached, cache_read, \
+                cache_write_5m, cache_write_1h, output), '{LINE_TYPE}'))) AS lines \
+         FROM core_claude_code_llm_call_iteration \
+         WHERE {tenant_condition} AND session_id IN {sessions} GROUP BY call_id"
     )
 }
 
@@ -1066,9 +1145,9 @@ fn billed_calls_sql() -> String {
                 attributed.cache_write_5m AS call_cache_write_5m, \
                 attributed.cache_write_1h AS call_cache_write_1h, \
                 coalesce(attributed.output, call_end.output) AS call_output, \
-                ifNull(attributed.input_uncached, 0) + ifNull(attributed.cache_read, 0) \
+                if({is_call}, ifNull(attributed.input_uncached, 0) + ifNull(attributed.cache_read, 0) \
                     + ifNull(attributed.cache_write_5m, 0) + ifNull(attributed.cache_write_1h, 0) \
-                    + ifNull(attributed.cache_write_unspecified, 0) \
+                    + ifNull(attributed.cache_write_unspecified, 0), 0) \
                     AS call_prompt_tokens, \
                 NOT empty(iterations.lines) AS has_iterations, \
                 if(empty(iterations.lines), \
@@ -1099,6 +1178,7 @@ fn billed_calls_sql() -> String {
          ASOF LEFT JOIN by_session AS first_after \
             ON first_after.session_key = call.session_id AND call.ts <= first_after.fetched_at",
         billing_kind = billing_kind_sql(),
+        is_call = is_call_sql("attributed.usage_source"),
     )
 }
 
@@ -1330,7 +1410,7 @@ fn billing_kind_sql() -> String {
     );
     format!(
         "multiIf( \
-            call.harness = 'claude-code' AND match(call.requested_model, '(^|\\\\.)anthropic\\\\.|@'), {metered}, \
+            call.harness = 'claude-code' AND {is_cloud_model}, {metered}, \
             call.harness = 'codex' AND (ifNull(call.auth_mode = 'ApiKey', 0) \
                 OR ifNull(lower(call.provider) != 'openai', 0) OR ifNull({snapshot_usage_based}, 0)), {metered}, \
             call.account_kind = '{install}', {metered}, \
@@ -1348,8 +1428,15 @@ fn billing_kind_sql() -> String {
             call.harness = 'codex' AND {snapshot} AND snapshot.plan_type IS NOT NULL \
                 AND ifNull(snapshot.used_max < 10000, 0), {included}, \
             call.harness = 'codex' AND {codex_first_after_included}, {included}, \
-            {unknown})"
+            {unknown})",
+        is_cloud_model = is_cloud_model_sql("call.requested_model"),
     )
+}
+
+/// Whether the SQL expression `model`, a Claude Code call's, is one as Amazon Bedrock or Vertex AI names
+/// it, which bill each token.
+fn is_cloud_model_sql(model: &str) -> String {
+    format!(r"match({model}, '(^|\\.)anthropic\\.|@')")
 }
 
 /// The price in force for one bucket of the current line, nano-dollars per million tokens, or

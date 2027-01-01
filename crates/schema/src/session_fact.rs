@@ -9,7 +9,7 @@ pub const SESSION_FACTS_CONSUMER: &str = "core.session_facts";
 
 /// The version of the sessions feature's `session_facts_insert_sql` rule. A change to the rule,
 /// or to anything it reads, bumps it, which stores every session again.
-pub const SESSION_FACTS_VERSION: u32 = 9;
+pub const SESSION_FACTS_VERSION: u32 = 10;
 
 /// The stored session facts' ClickHouse table.
 pub const SESSION_FACT_TABLE: &str = "core_session_fact";

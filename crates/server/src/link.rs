@@ -25,9 +25,10 @@ use scry_query::{
     stale_session_steps_sql,
 };
 use scry_schema::{
-    CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE, CoreRow, CoreTable, EventId, ExtId, HarnessKind, Link,
-    LinkerId, MarkKind, MessageRole, MessageRow, RawRef, RawTable, SESSION_FACTS_CONSUMER,
-    SESSION_FACTS_VERSION, SessionId, StreamName, TenantId, TraceId, TurnId, Unit, UnitKind,
+    CLAUDE_CODE_SESSION_TOKENS_METRIC, CLAUDE_CODE_WORKFLOW_RUN_ID_ATTRIBUTE, CoreRow, CoreTable,
+    EventId, ExtId, HarnessKind, Link, LinkerId, MarkKind, MessageRole, MessageRow, RawRef,
+    RawTable, SESSION_FACTS_CONSUMER, SESSION_FACTS_VERSION, SessionId, StreamName, TenantId,
+    TraceId, TurnId, UncountedReason, Unit, UnitKind,
 };
 use scry_store::server::purge::PurgedTable;
 use scry_store::{
@@ -503,7 +504,17 @@ impl LinkConsumer {
     fn reads(&self) -> &[CoreTable] {
         match self {
             Self::Linker { linker, .. } => linker.reads(),
-            Self::CallLines(_) => &CALL_LINES_READS,
+            Self::CallLines(_) => {
+                // The scalar lookup of missing subagents runs before the main query. A tool
+                // result can arrive after the running total that includes the agent's calls.
+                static READS: LazyLock<Vec<CoreTable>> = LazyLock::new(|| {
+                    CALL_LINES_READS
+                        .into_iter()
+                        .chain([CoreTable::ToolCallEnd])
+                        .collect()
+                });
+                &READS
+            }
             Self::SessionFacts(_) => &SESSION_FACTS_READS,
             Self::SessionSteps(_) => &SESSION_STEPS_READS,
             Self::SlowThresholds(_) => &[],
@@ -1662,6 +1673,7 @@ impl LinkConsumer {
         };
         rows.iter()
             .filter(|row| owner.is_none_or(|owner| owner.writes(&row.header().stream)))
+            .filter(|row| !matches!(self, Self::CallLines(_)) || !is_read_by_no_call_line(row))
             .filter_map(|row| {
                 Some(Enqueue {
                     tenant_id: row.header().tenant_id,
@@ -1722,9 +1734,9 @@ impl LinkConsumer {
 
     /// The units related to `rows` that this consumer queues besides their own: the sessions
     /// below a late ancestor for a linker that reads them, the sessions whose call lines a quota
-    /// sample, a call's other half or the turn their calls name changes, the sessions whose
-    /// last activity or steps a call's other half changes, or the sessions below one whose tool
-    /// call started a Claude Code Workflow run, whose agents' facts name that call.
+    /// sample, a call's other half, the turn their calls name or a subagent's call changes, the
+    /// sessions whose last activity or steps a call's other half changes, or the sessions below one
+    /// whose tool call started a Claude Code Workflow run, whose agents' facts name that call.
     async fn read_related(
         &self,
         clickhouse: &ClickHouse,
@@ -1756,6 +1768,16 @@ impl LinkConsumer {
                 let mut related = Self::read_sample_sessions(clickhouse, rows, seen_at).await?;
                 related.extend(Self::read_call_sessions(clickhouse, rows, seen_at).await?);
                 related.extend(Self::read_sessions_naming_turns(clickhouse, rows, seen_at).await?);
+                related.extend(totalling_sessions(rows, seen_at));
+                // A stop line, iteration or refusal can arrive in a different batch from the
+                // call itself. Those rows carry the subagent's session but lack its root.
+                for (tenant_id, sessions) in possible_subagents(rows) {
+                    let roots = clickhouse
+                        .read_subagent_roots(tenant_id, &sessions)
+                        .await
+                        .map_err(|source| PassError::ReadCallSessions { tenant_id, source })?;
+                    related.extend(related_sessions(tenant_id, roots, seen_at));
+                }
                 Ok(related)
             }
             Self::SessionFacts(_) => {
@@ -1993,6 +2015,71 @@ fn related_sessions(
         seen_at,
         ended: false,
     })
+}
+
+/// The root sessions of the Claude Code calls in `rows` that a subagent made: what the root's running
+/// total holds past its tree's listed calls is a line of its own, which each of them changes.
+fn totalling_sessions(
+    rows: &[CoreRow],
+    seen_at: DateTime<Utc>,
+) -> impl Iterator<Item = Enqueue> + '_ {
+    let claude_code = ExtId::from(&HarnessKind::ClaudeCode);
+    let roots: BTreeSet<(TenantId, SessionId)> = rows
+        .iter()
+        .filter_map(|row| match row {
+            CoreRow::LlmCall(call) if claude_code.writes(&call.header.stream) => {
+                Some((call.header.tenant_id, call.step.root_session_id?))
+            }
+            // A session can arrive after its calls. Only now does the tree include them.
+            CoreRow::Session(session)
+                if session.relation == Some(scry_schema::Relation::Subagent)
+                    && claude_code.writes(&session.header.stream) =>
+            {
+                Some((session.header.tenant_id, session.root_session_id?))
+            }
+            _ => None,
+        })
+        .collect();
+    roots
+        .into_iter()
+        .flat_map(move |(tenant_id, root)| related_sessions(tenant_id, [root], seen_at))
+}
+
+/// Sessions whose rows can change a root's remainder without naming the root.
+fn possible_subagents(rows: &[CoreRow]) -> BTreeMap<TenantId, BTreeSet<SessionId>> {
+    let claude = ExtId::from(&HarnessKind::ClaudeCode);
+    let mut sessions = BTreeMap::<_, BTreeSet<_>>::new();
+    for row in rows {
+        if matches!(
+            row,
+            CoreRow::ClaudeCodeLlmCallEnd(_)
+                | CoreRow::ClaudeCodeLlmCallIteration(_)
+                | CoreRow::ToolCallEnd(_)
+                | CoreRow::UncountedRecord(_)
+                | CoreRow::LlmCallOtel(_)
+        ) && claude.writes(&row.header().stream)
+            && !is_read_by_no_call_line(row)
+            && let Some(session) = row.session_id()
+        {
+            sessions
+                .entry(row.header().tenant_id)
+                .or_default()
+                .insert(session);
+        }
+    }
+    sessions
+}
+
+/// Whether no call line reads `row`, though lines read others of its table: a point of a metric other
+/// than Claude Code's running total, such as the time a session was worked in, which arrives every
+/// minute, or a record that isn't a reply left out for its counts.
+fn is_read_by_no_call_line(row: &CoreRow) -> bool {
+    match row {
+        CoreRow::SessionMetric(point) => point.metric.as_str() != CLAUDE_CODE_SESSION_TOKENS_METRIC,
+        CoreRow::ToolCallEnd(end) => end.spawned_session_id.is_none(),
+        CoreRow::UncountedRecord(record) => record.reason != UncountedReason::ImplausibleTokens,
+        _ => false,
+    }
 }
 
 /// One tenant's due day `entries` in day order, cut into runs that each span under
@@ -2655,7 +2742,10 @@ pub(crate) fn now() -> DateTime<Utc> {
 mod tests {
     use scry_pipeline::RawRecord;
     use scry_pipeline::envelope::OFFSET;
-    use scry_schema::{EventId, SessionId, StepStatus, TenantId, TokenBuckets, TurnEndRow, TurnId};
+    use scry_schema::{
+        EventId, MetricPoint, PointValue, SessionId, SessionMetricRow, StepStatus, TenantId,
+        TokenBuckets, TurnEndRow, TurnId, UncountedRecordRow,
+    };
 
     use super::*;
     use crate::fixtures::{RowOrigin, SessionLinker, transcript_record};
@@ -2966,6 +3056,97 @@ mod tests {
                 row.table()
             );
         }
+    }
+
+    #[test]
+    fn a_late_tool_result_can_identify_a_missing_subagent() {
+        assert!(
+            LinkConsumer::call_lines()
+                .reads()
+                .contains(&CoreTable::ToolCallEnd)
+        );
+    }
+
+    #[test]
+    fn a_late_subagent_session_changes_which_calls_the_root_subtracts() {
+        let mut row = origin("claude-code").session(session_id(3), Some(session_id(2)));
+        if let CoreRow::Session(session) = &mut row {
+            session.root_session_id = Some(session_id(2));
+            session.relation = Some(scry_schema::Relation::Subagent);
+        }
+        let roots: Vec<_> = totalling_sessions(&[row], DateTime::UNIX_EPOCH)
+            .map(|entry| entry.unit)
+            .collect();
+        assert_eq!(roots, [Unit::Session(session_id(2))]);
+    }
+
+    #[test]
+    fn a_claude_code_subagents_call_queues_the_root_whose_running_total_counts_it() {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        let call = |harness: &str, root: Option<u8>| {
+            let mut row = origin(harness).llm_call(
+                EventId::from_bytes([1; 16]),
+                session_id(1),
+                None,
+                TokenBuckets::default(),
+            );
+            if let CoreRow::LlmCall(call) = &mut row {
+                call.step.root_session_id = root.map(session_id);
+            }
+            row
+        };
+        let rows = [
+            call("claude-code", Some(2)),
+            call("claude-code", Some(2)),
+            call("claude-code", None),
+            call("codex", Some(3)),
+        ];
+        let roots: Vec<Unit> = totalling_sessions(&rows, at)
+            .map(|entry| entry.unit)
+            .collect();
+        assert_eq!(roots, [Unit::Session(session_id(2))]);
+    }
+
+    #[test]
+    fn a_running_totals_point_and_a_refused_reply_queue_their_sessions_call_lines() {
+        let claude_code = origin("claude-code");
+        let uncounted = |reason| {
+            CoreRow::UncountedRecord(Box::new(UncountedRecordRow {
+                header: claude_code.header(EventId::from_bytes([1; 16])),
+                session_id: Some(session_id(1)),
+                record_kind: None,
+                llm_call_id: None,
+                reason,
+                file: None,
+                line: None,
+                source_offset: None,
+            }))
+        };
+        let point = |metric: &str| {
+            CoreRow::SessionMetric(Box::new(SessionMetricRow {
+                header: claude_code.header(EventId::from_bytes([1; 16])),
+                session_id: session_id(1),
+                metric: metric.parse().expect("a valid name"),
+                point: MetricPoint::Gauge,
+                value: PointValue(1.0),
+                metric_attributes: BTreeMap::new(),
+            }))
+        };
+        let queued = |row: CoreRow| {
+            LinkConsumer::call_lines()
+                .enqueues(&[row], DateTime::UNIX_EPOCH)
+                .len()
+        };
+        assert_eq!(queued(point(CLAUDE_CODE_SESSION_TOKENS_METRIC)), 1);
+        assert_eq!(queued(point("claude_code.active_time.total")), 0);
+        assert_eq!(queued(uncounted(UncountedReason::ImplausibleTokens)), 1);
+        assert_eq!(queued(uncounted(UncountedReason::Damaged)), 0);
+        let children = possible_subagents(&[uncounted(UncountedReason::ImplausibleTokens)]);
+        assert_eq!(
+            children.values().flatten().copied().collect::<Vec<_>>(),
+            [session_id(1)]
+        );
+        assert!(possible_subagents(&[uncounted(UncountedReason::Damaged)]).is_empty());
     }
 
     #[test]

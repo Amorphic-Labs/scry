@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use scry_query::{
     CalendarBucket, CompileError, CompiledQuery, EmptyBucket, MetricDef, MetricQuery, MetricRow,
     PAGE_SIZE_MAX, Page, PageSize, Param, ParamValue, QueryShape, TENANT_SQL, TimeRange, TimeZone,
-    TokenBucket,
+    TokenBucket, is_call_sql,
 };
 use serde::Deserialize;
 use thiserror::Error;
@@ -171,11 +171,11 @@ impl Figure {
                         .join(" + "),
                 ),
             )],
-            // The metric's `toFloat64(uniqExact(llm_call_id))` over the lines.
+            // The metric's `toFloat64(uniqExact(llm_call_id))` over the lines that are calls' own.
             Self::Calls => vec![answer(
                 None,
-                "calls",
-                &format!("toFloat64({})", calls_sql("calls")),
+                "counted_calls",
+                &format!("toFloat64({})", calls_sql("counted_calls")),
             )],
             // The metric's `toFloat64(uniqExact(session_id))` over the lines: the merge of the
             // call rows' exact session sets.
@@ -769,7 +769,8 @@ fn call_rows_sql(bucket: CalendarBucket, in_periods: &str) -> String {
     format!(
         "SELECT period, indexOfAssumeSorted(`figures.grids`[period], {bucket_start}) AS bucket, \
             {dimensions}, if(line_count > 1, sample, NULL) AS call, \
-            if(call IS NULL, count(), 1) AS calls, {priced_calls} AS priced_calls, \
+            if(call IS NULL, count(), 1) AS calls, {counted_calls} AS counted_calls, \
+            {priced_calls} AS priced_calls, \
             uniqExactState(line_session_id) AS sessions, \
             sum({COST_ESTIMATED_SQL}) AS cost{kind_columns}, \
             {calls_with_tokens} AS `calls.tokens`, sum(prompt_tokens) AS prompt_token_count, \
@@ -783,6 +784,8 @@ fn call_rows_sql(bucket: CalendarBucket, in_periods: &str) -> String {
             'a bucket start is missing from the series grid') = 0",
         bucket_start = bucket.start_sql("ts"),
         dimensions = call_dimensions_sql(),
+        // A dimension's column is nullable, and no count is.
+        counted_calls = calls_where(&format!("ifNull({}, 0)", is_call_sql("source"))),
         priced_calls = calls_where(IS_PRICED_SQL),
         calls_with_tokens = calls_where(&format!("({has_any_tokens})")),
         unpriced_calls = calls_where(&format!("(NOT ({IS_PRICED_SQL}) AND {all_tokens} > 0)")),

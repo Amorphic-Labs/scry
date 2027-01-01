@@ -12,8 +12,8 @@ use chrono::{DateTime, Utc};
 use scry_query::{
     AccountKind, BillingKind, CompiledQuery, LONG_PROMPT_ABOVE_SQL, NEWEST_ROW_ORDER, Param,
     ParamValue, PersonColumns, TENANT_PARAM_SQL, TenantCondition, TokenBucket,
-    antigravity_summary_order_sql, codex_tool_call_facets_sql, host_names_sql, person_sql,
-    price_digest_sql, priced_rows_sql, project_params, project_sql, session_titles_sql,
+    antigravity_summary_order_sql, codex_tool_call_facets_sql, host_names_sql, is_call_sql,
+    person_sql, price_digest_sql, priced_rows_sql, project_params, project_sql, session_titles_sql,
     stored_session_call_lines_sql, tool_call_status_sql, wait_ends_sql, wait_links_sql,
 };
 use scry_schema::{
@@ -164,9 +164,11 @@ fn call_facts_sql(sessions: &str) -> String {
     // A call has a line per Claude Code iteration, each repeating its model, so the models rank by
     // their calls, then by name.
     format!(
-        "(SELECT session_id AS called_session, uniqExact(llm_call_id) AS llm_call_count, \
+        "(SELECT session_id AS called_session, \
+            uniqExactIf(llm_call_id, {is_call}) AS llm_call_count, \
             arrayMap(model -> model.1, arraySort(model -> (-toInt64(model.2), model.1), \
-                CAST(uniqExactMap(map(call_model, llm_call_id)), 'Array(Tuple(String, UInt64))'))) \
+                CAST(uniqExactMapIf(map(call_model, llm_call_id), {is_call}), \
+                    'Array(Tuple(String, UInt64))'))) \
                 AS models, \
             arraySort(groupUniqArrayIf(account, account_kind = '{login}')) AS accounts, \
             arraySort(groupUniqArrayIf(account, account_kind = '{install}')) AS installs, \
@@ -176,6 +178,7 @@ fn call_facts_sql(sessions: &str) -> String {
          FROM {lines} GROUP BY called_session)",
         login = AccountKind::Login.as_str(),
         install = AccountKind::Install.as_str(),
+        is_call = is_call_sql("source"),
         lines = stored_session_call_lines_sql(sessions),
     )
 }
@@ -249,15 +252,16 @@ fn priced_costs_sql(sessions: &str) -> String {
 }
 
 /// A stored call line's prompt band: how many of the long-prompt thresholds the models hold
-/// ([`PROMPT_THRESHOLDS_SQL`]) its input side passes. A cost group finds its prompt tier from its
+/// ([`PROMPT_THRESHOLDS_SQL`]) its input side passes, none for a line of more than one call. A cost group finds its prompt tier from its
 /// band and its priced model's threshold ([`prompt_tier_sql`]), since the priced model, and so its
 /// threshold, is known only once the group is priced.
 fn prompt_band_sql() -> String {
     format!(
-        "toUInt8(arrayCount(threshold -> ifNull(input_uncached, 0) + ifNull(cache_read, 0) \
-            + ifNull(cache_write_5m, 0) + ifNull(cache_write_1h, 0) \
+        "toUInt8({is_call} * arrayCount(threshold -> ifNull(input_uncached, 0) \
+            + ifNull(cache_read, 0) + ifNull(cache_write_5m, 0) + ifNull(cache_write_1h, 0) \
             + ifNull(cache_write_unspecified, 0) > threshold, \
-            {PROMPT_THRESHOLDS_SQL}))"
+            {PROMPT_THRESHOLDS_SQL}))",
+        is_call = is_call_sql("source"),
     )
 }
 

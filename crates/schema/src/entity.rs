@@ -50,12 +50,14 @@ pub use link::{
 };
 pub use llm_call::{
     AntigravityGenerationRow, CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE,
+    CLAUDE_CODE_SESSION_TOKENS_METRIC, CLAUDE_CODE_SOURCE_OFFSET_ATTRIBUTE,
     CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE, ClaudeCodeApiRequestRow, ClaudeCodeAttribution,
     ClaudeCodeLlmCallEndRow, ClaudeCodeLlmCallIterationRow, ClaudeCodeModelFallbackRow,
     ClaudeCodeRequestPartKind, ClaudeCodeRequestPartRow, CodexLlmCallSpanRow, CodexSpanKind,
     ContentClaudeCodeRequestPartRow, ContentClaudeCodeRequestRow, InferenceGeo,
     InvalidRequestBaseError, LlmCallOtelRow, LlmCallRow, ModelFallbackScope, ReasoningEffort,
-    RequestBase, ServiceTier, Speed, TokenBuckets, TokenCheck, USAGE_SOURCE_ATTRIBUTE, UsageSource,
+    RequestBase, ServiceTier, SessionTokenType, Speed, TokenBuckets, TokenCheck,
+    USAGE_SOURCE_ATTRIBUTE, UsageSource,
 };
 pub use message::{
     CLAUDE_CODE_ATTACHMENT_TYPE, CaptureSetting, ContentMessageRow, MessageRole, MessageRow,

@@ -1758,7 +1758,7 @@ fn every_conversation_normalizer_is_at_its_version() {
         .map(|normalizer| (normalizer.id().to_string(), normalizer.version()))
         .collect();
     let expected = [
-        ("transcript", 19),
+        ("transcript", 20),
         ("otel", 17),
         ("hook", 4),
         ("metric", 2),
@@ -2454,7 +2454,8 @@ fn a_forked_sessions_copied_lines_keep_no_extra_fields() {
     );
 }
 
-// A fork copies every line but a request replay record, which no fork's file holds.
+// A fork copies every line but a request replay record, which no fork's file holds, and the running
+// total, which each session writes of its own.
 #[test]
 fn a_fork_copy_of_each_read_kind_writes_only_the_forks_session() {
     let read_kinds = super::ReadKind::ALL.into_iter().filter(|kind| {
@@ -2463,6 +2464,7 @@ fn a_fork_copy_of_each_read_kind_writes_only_the_forks_session() {
             super::ReadKind::ApiRequest
                 | super::ReadKind::ApiRequestBlob
                 | super::ReadKind::ApiRequestShape
+                | super::ReadKind::CostState
         )
     });
     for kind in read_kinds.map(super::ReadKind::as_str) {
