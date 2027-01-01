@@ -15,18 +15,19 @@ use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue};
 use opentelemetry_proto::tonic::metrics::v1::metric::Data;
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use scry_pipeline::{
-    DeletedSessions, DeletionCause, Harness, RawLog, RawMetric, RawRecord, RawSignal, RawSpan,
-    envelope, record_text_session,
+    Connector, DeletedSessions, DeletionCause, Harness, Normalizer, RawLog, RawMetric, RawRecord,
+    RawSignal, RawSpan, envelope, record_rows, record_text_session,
 };
-use scry_schema::{ExtId, MetricPoint, PointValue, SessionId, TenantId};
+use scry_schema::{CoreRow, ExtId, MetricPoint, PointValue, SessionId, TenantId};
 use tracing::error;
 use uuid::Uuid;
 
-/// The deleted sessions, with the harnesses that tell whose a record is.
+/// The deleted sessions, with the harnesses and connectors that tell whose a record is.
 #[derive(Clone, Default)]
 pub(crate) struct Withheld {
     deleted: Arc<DeletedSessions>,
     harnesses: Arc<[Arc<dyn Harness>]>,
+    connectors: Arc<[Arc<dyn Connector>]>,
 }
 
 impl fmt::Debug for Withheld {
@@ -38,10 +39,15 @@ impl fmt::Debug for Withheld {
 }
 
 impl Withheld {
-    pub(crate) fn new(deleted: Arc<DeletedSessions>, harnesses: &[Arc<dyn Harness>]) -> Self {
+    pub(crate) fn new(
+        deleted: Arc<DeletedSessions>,
+        harnesses: &[Arc<dyn Harness>],
+        connectors: &[Arc<dyn Connector>],
+    ) -> Self {
         Self {
             deleted,
             harnesses: harnesses.into(),
+            connectors: connectors.into(),
         }
     }
 
@@ -132,9 +138,8 @@ impl Withheld {
         }
     }
 
-    /// The harness whose stream `resource` names. `None` while no session is deleted, which costs
-    /// a request nothing, and for a stream no harness writes, such as scry's own or a
-    /// connector's.
+    /// Who writes the stream `resource` names. `None` while no session is deleted, which costs a
+    /// request nothing, and for a stream no harness or connector writes.
     fn sender(&self, resource: Option<&Resource>) -> Option<Sender<'_>> {
         if self.deleted.listed().is_empty() {
             return None;
@@ -144,14 +149,23 @@ impl Withheld {
         let harness = self
             .harnesses
             .iter()
-            .find(|harness| ExtId::from(&harness.def().kind).writes(&stream))?;
+            .find(|harness| ExtId::from(&harness.def().kind).writes(&stream));
+        let writer = match harness {
+            Some(harness) => Writer::Harness(&**harness),
+            None => Writer::Connector(
+                self.connectors
+                    .iter()
+                    .find(|connector| connector.id().writes(&stream))?
+                    .normalizers(),
+            ),
+        };
         Some(Sender {
             deleted: &self.deleted,
-            harness: &**harness,
+            writer,
             record: RawRecord {
                 block: 0,
                 offset: 0,
-                // No harness reads a session from its tenant, host or version.
+                // None of them reads a session from its tenant, host or version.
                 tenant_id: TenantId::from_uuid(Uuid::nil()),
                 stream,
                 resource,
@@ -170,20 +184,39 @@ impl Withheld {
     }
 }
 
-/// One resource's sender: its harness, and a record of the resource that each signal it sent
+/// What wrote a resource's stream, which says whose its records are.
+enum Writer<'a> {
+    /// A harness, by its ids.
+    Harness(&'a dyn Harness),
+    /// A connector, by the sessions of the rows its normalizers make.
+    Connector(Vec<Box<dyn Normalizer>>),
+}
+
+/// One resource's sender: its writer, and a record of the resource that each signal it sent
 /// fills in turn.
 struct Sender<'a> {
     deleted: &'a DeletedSessions,
-    harness: &'a dyn Harness,
+    writer: Writer<'a>,
     record: RawRecord,
 }
 
 impl Sender<'_> {
-    /// Whether `signal` belongs to a deleted session. An expired one that its harness has written
-    /// to since is in use again, so it comes off the list and the signal stays.
+    /// Whether `signal` belongs to deleted sessions alone. An expired one that its harness has
+    /// written to since is in use again, so it comes off the list and the signal stays; a
+    /// connector's record says nothing of its session's use.
     fn withholds(&mut self, signal: RawSignal) -> bool {
         self.record.signal = signal;
-        let Some(session) = record_text_session(self.harness, &self.record) else {
+        let harness = match &self.writer {
+            Writer::Harness(harness) => *harness,
+            Writer::Connector(normalizers) => {
+                let rows = rows_of(normalizers, &self.record);
+                let listed = self.deleted.listed();
+                let mut sessions = rows.iter().filter_map(CoreRow::session_id).peekable();
+                return sessions.peek().is_some()
+                    && sessions.all(|session| listed.get(session).is_some());
+            }
+        };
+        let Some(session) = record_text_session(harness, &self.record) else {
             return false;
         };
         let Some(deleted) = self.deleted.listed().get(session).cloned() else {
@@ -191,44 +224,50 @@ impl Sender<'_> {
         };
         let is_resumed = match deleted.cause {
             DeletionCause::Asked => false,
-            DeletionCause::Expired => was_written_since(&self.record, deleted.deleted_at),
+            DeletionCause::Expired => was_written_since(harness, &self.record, deleted.deleted_at),
         };
-        if is_resumed {
-            take_back(self.deleted, session);
-        }
-        !is_resumed
+        !is_resumed || !take_back(self.deleted, session)
     }
 }
 
-/// Whether `record` shows its session in use after `since`: a hook's or OTel's record always
-/// does, a file's line when the file was written later. A database's row doesn't say, since a
-/// source reads old rows again after a restore.
-fn was_written_since(record: &RawRecord, since: DateTime<Utc>) -> bool {
+/// Whether `record` of `harness` shows its session in use after `since`: a hook's or OTel's record
+/// always does, a file's line when the file was written later, and a database's row when what it
+/// records happened later, since a source reads old rows again after a restore.
+fn was_written_since(harness: &dyn Harness, record: &RawRecord, since: DateTime<Utc>) -> bool {
     let RawSignal::Log(log) = &record.signal else {
         return true;
     };
-    match log.attributes.get(envelope::FILE) {
-        Some(file) => fs::metadata(file)
+    if let Some(file) = log.attributes.get(envelope::FILE) {
+        return fs::metadata(file)
             .and_then(|metadata| metadata.modified())
-            .is_ok_and(|modified| modified > SystemTime::from(since)),
-        None => !log.attributes.contains_key(envelope::CURSOR),
+            .is_ok_and(|modified| modified > SystemTime::from(since));
     }
+    !log.attributes.contains_key(envelope::CURSOR)
+        || rows_of(&harness.normalizers(), record)
+            .iter()
+            .any(|row| row.header().ts > since)
 }
 
-fn take_back(deleted: &DeletedSessions, session: SessionId) {
+fn rows_of(normalizers: &[Box<dyn Normalizer>], record: &RawRecord) -> Vec<CoreRow> {
+    record_rows(normalizers.iter().map(|normalizer| &**normalizer), record)
+}
+
+fn take_back(deleted: &DeletedSessions, session: SessionId) -> bool {
     #[expect(
         clippy::disallowed_methods,
         reason = "the list notes when the session was in use again"
     )]
     let now = DateTime::from(SystemTime::now());
     // The entry stays when the write fails, and the next record of the session tries again.
-    if let Err(error) = deleted.take_back(session, now) {
+    if let Err(error) = deleted.resume_expired(session, now) {
         error!(
             error = &error as &dyn std::error::Error,
             %session,
             "cannot take a session in use again off the list of deleted sessions"
         );
+        return false;
     }
+    deleted.listed().get(session).is_none()
 }
 
 /// The text of `value`, which is where a harness's ids sit; `None` for a list, a map or bytes.
@@ -262,7 +301,9 @@ mod tests {
         Gauge, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
     };
     use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span};
+    use scry_connector_t3code::T3Code;
     use scry_harness_claude_code::ClaudeCode;
+    use scry_harness_grok_build::GrokBuild;
     use scry_pipeline::DeletedSession;
     use scry_sanitizer::Policy;
     use scry_schema::{HarnessKind, Owner};
@@ -274,17 +315,30 @@ mod tests {
 
     const NONE: [&str; 0] = [];
 
-    fn session(native: &str) -> SessionId {
+    fn session_of(harness: &HarnessKind, native: &str) -> SessionId {
         let native = native.parse().expect("a valid native id");
-        SessionId::derive(Owner::Harness(&HarnessKind::ClaudeCode), &[&native])
+        SessionId::derive(Owner::Harness(harness), &[&native])
+    }
+
+    fn session(native: &str) -> SessionId {
+        session_of(&HarnessKind::ClaudeCode, native)
     }
 
     /// A list holding Claude Code's session `gone`, deleted at `deleted_at` for `cause`.
     fn list(cause: DeletionCause, deleted_at: SystemTime) -> Arc<DeletedSessions> {
+        list_of(HarnessKind::ClaudeCode, cause, deleted_at)
+    }
+
+    /// A list holding `harness`'s session `gone`, deleted at `deleted_at` for `cause`.
+    fn list_of(
+        harness: HarnessKind,
+        cause: DeletionCause,
+        deleted_at: SystemTime,
+    ) -> Arc<DeletedSessions> {
         let list = DeletedSessions::default();
         list.add(DeletedSession {
-            session_id: session("gone"),
-            harness: HarnessKind::ClaudeCode,
+            session_id: session_of(&harness, "gone"),
+            harness,
             deleted_at: deleted_at.into(),
             cause,
             keeps_usage: true,
@@ -294,9 +348,13 @@ mod tests {
     }
 
     fn sanitizer(list: &Arc<DeletedSessions>) -> Sanitizer {
-        let harnesses: [Arc<dyn Harness>; 1] = [Arc::new(ClaudeCode::default())];
-        Sanitizer::new(Arc::new(Policy::local()))
-            .withholding(Withheld::new(Arc::clone(list), &harnesses))
+        let harnesses: [Arc<dyn Harness>; 2] =
+            [Arc::new(ClaudeCode::default()), Arc::new(GrokBuild)];
+        Sanitizer::new(Arc::new(Policy::local())).withholding(Withheld::new(
+            Arc::clone(list),
+            &harnesses,
+            &[Arc::new(T3Code)],
+        ))
     }
 
     fn resource(stream: &str) -> Resource {
@@ -308,17 +366,31 @@ mod tests {
 
     /// Transcript lines read from `file`.
     fn lines(file: &str, lines: &[&str]) -> ExportLogsServiceRequest {
+        logs(
+            "claude-code.transcript",
+            &string_attribute(envelope::FILE, file),
+            lines,
+        )
+    }
+
+    /// Rows of a database that `stream`'s source reads.
+    fn database_rows(stream: &str, rows: &[&str]) -> ExportLogsServiceRequest {
+        logs(stream, &string_attribute(envelope::CURSOR, "1"), rows)
+    }
+
+    /// A log of `stream` for each of `bodies`, each with the attribute `position`.
+    fn logs(stream: &str, position: &KeyValue, bodies: &[&str]) -> ExportLogsServiceRequest {
         ExportLogsServiceRequest {
             resource_logs: vec![ResourceLogs {
-                resource: Some(resource("claude-code.transcript")),
+                resource: Some(resource(stream)),
                 scope_logs: vec![ScopeLogs {
-                    log_records: lines
+                    log_records: bodies
                         .iter()
                         .map(|line| LogRecord {
                             body: Some(AnyValue {
                                 value: Some(Value::StringValue((*line).to_owned())),
                             }),
-                            attributes: vec![string_attribute(envelope::FILE, file)],
+                            attributes: vec![position.clone()],
                             ..LogRecord::default()
                         })
                         .collect(),
@@ -436,5 +508,54 @@ mod tests {
         // One a person deleted stays deleted however it goes on.
         let asked = list(DeletionCause::Asked, written - second);
         assert_eq!(sent(&asked, lines(file, &[line])).await, NONE);
+    }
+
+    // A database's row names no file to ask, so the run it records says when it was written.
+    #[tokio::test]
+    async fn an_expired_session_of_a_database_comes_back_with_its_next_run_alone() {
+        let expired_at: DateTime<Utc> = "2026-02-01T00:00:00Z".parse().expect("a valid time");
+        let run = |id: &str, month: u32| {
+            format!(
+                r#"{{"run_id":"{id}","agent_id":"gone","turn_number":1,"status":"FINISHED","result":"Done","started_at":"2026-{month:02}-01T00:00:00Z","finished_at":"2026-{month:02}-01T00:05:00Z"}}"#
+            )
+        };
+        let (before, after) = (run("one", 1), run("two", 3));
+        let list = list_of(
+            HarnessKind::GrokBuild,
+            DeletionCause::Expired,
+            expired_at.into(),
+        );
+        let again = database_rows("grok-build.sdk", &[&before]);
+        assert_eq!(sent(&list, again).await, NONE, "read again after a restore");
+        let next = database_rows("grok-build.sdk", &[&after]);
+        assert_eq!(sent(&list, next).await, [after]);
+        assert!(list.listed().is_empty(), "it is off the list");
+    }
+
+    // T3 Code's record of a thread holds its title, which is its sessions' text.
+    #[tokio::test]
+    async fn a_connectors_record_is_left_out_once_every_session_it_names_is_deleted() {
+        let thread = |natives: &[&str]| {
+            let provider_threads = natives
+                .iter()
+                .map(|native| {
+                    format!(r#"{{"id":"p","driver":"claudeAgent","native_id":"{native}"}}"#)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                r#"{{"sequence":1,"thread":{{"id":"t","title":"a title","provider_instance_id":null,"runtime_mode":"full-access","interaction_mode":"default","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","archived_at":null,"deleted_at":null,"created_by":null,"creation_source":null,"model":null,"branch":null,"worktree_path":null,"parent_thread_id":null,"relationship_to_parent":null,"root_thread_id":null,"side_chat":null,"pinned_at":null,"settled_override":null,"settled_at":null,"snoozed_until":null}},"provider_threads":[{provider_threads}],"subagent":null,"pull_requests":[],"parent":null,"sender":null}}"#
+            )
+        };
+        let (gone, both, neither) = (thread(&["gone"]), thread(&["gone", "kept"]), thread(&[]));
+        let request = database_rows("t3code.state", &[&gone, &both, &neither]);
+        for cause in [DeletionCause::Asked, DeletionCause::Expired] {
+            let list = list(cause, SystemTime::UNIX_EPOCH);
+            assert_eq!(
+                sent(&list, request.clone()).await,
+                [both.clone(), neither.clone()]
+            );
+            assert!(list.listed().get(session("gone")).is_some());
+        }
     }
 }

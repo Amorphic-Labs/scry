@@ -204,9 +204,10 @@ impl Scan {
         };
         let range = plan.range();
 
-        // A session purge keeps a connector's raw records, so a connector's pass writes no row of
-        // a purged session from a record up to the block its purge reached, as a connector replay
-        // stages none. The purge stores its reach under this cursor's lock, so the read finds it.
+        // A session purge keeps a connector's record that also names a session still stored, so a
+        // connector's pass writes no row of a purged session from a record up to the block its
+        // purge reached, as a connector replay stages none. The purge stores its reach under this
+        // cursor's lock, so the read finds it.
         let tenants: BTreeSet<TenantId> = records.iter().map(|record| record.tenant_id).collect();
         let mut purge_reach = match &self.harness {
             Some(_) => PurgeReach::default(),

@@ -19,7 +19,7 @@ use clickhouse::{RowOwned, RowRead};
 use scry_pipeline::{RawRecord, RawSignal};
 use scry_schema::{
     CoreRow, CoreTable, EventId, ExtId, HarnessKind, LinkRow, PipelineRangeRow, RawRef, RawTable,
-    SECRET_PREFIX, SessionBlockRow, SessionId, TenantId,
+    SECRET_PREFIX, SessionBlockRow, SessionColumn, SessionId, TenantId,
 };
 use sqlx::FromRow;
 use thiserror::Error;
@@ -30,11 +30,11 @@ use crate::clickhouse::{
     BLOCK_RANGE, IDS, IDS_PER_QUERY, SESSIONS, call_sessions_sql, refusal_code,
 };
 use crate::postgres::{LockKey, XACT_LOCK_SQL};
-use crate::server::expiry;
 use crate::server::replay::{
     ListedBlock, ReplayId, ReplayKey, ReplayScope, ReplayStall, ReplayStep, ReplayTrigger,
     ReplayTriggerKind, STEP_COUNTS, StartedReplay, block_steps,
 };
+use crate::server::{deleted, expiry};
 use crate::{BlockRange, ClickHouse, ClickHouseError, Postgres, PostgresError, RawRead};
 
 /// The tables a certified match plan reads whose rows its views join by `event_id` alone, across
@@ -619,6 +619,14 @@ pub struct PurgedRows {
 }
 
 impl PurgedRows {
+    /// Adds `other`'s rows and partitions.
+    pub fn merge(&mut self, other: Self) {
+        for (table, count) in other.counts {
+            *self.counts.entry(table).or_default() += count;
+        }
+        self.partitions.extend(other.partitions);
+    }
+
     /// Adds `count` rows of `table`, none when 0, and `partitions`, the partitions of `table`
     /// holding them.
     pub fn add(
@@ -902,6 +910,48 @@ impl ClickHouse {
                 .await?;
         }
         self.clear_staging().await
+    }
+
+    /// `tenant`'s rows of no session that came from `records` of `table`, lines that name none of a
+    /// session being purged, as [`Self::read_purged_rows`] counts a session's.
+    pub async fn read_sessionless_rows(
+        &self,
+        table: RawTable,
+        tenant: TenantId,
+        records: &[RawPlace],
+    ) -> Result<PurgedRows, ClickHouseError> {
+        let mut rows = PurgedRows::default();
+        let condition = format!("tenant_id = {{tenant:UUID}} AND {SESSIONLESS_ROWS}");
+        for core in sessionless_tables() {
+            for chunk in records.chunks(REFS_PER_QUERY) {
+                let bind = records_params(table, tenant, chunk);
+                let count = self.count_rows(core, &condition, &bind).await?;
+                let partitions = self.read_partition_ids(core, &condition, &bind).await?;
+                rows.add(core, count, partitions);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Deletes every row [`Self::read_sessionless_rows`] counts. It runs before the records go,
+    /// since a retry finds the rows by them.
+    pub async fn delete_sessionless_rows(
+        &self,
+        table: RawTable,
+        tenant: TenantId,
+        records: &[RawPlace],
+    ) -> Result<(), ClickHouseError> {
+        for core in sessionless_tables() {
+            let sql = format!(
+                "DELETE FROM {core} WHERE tenant_id = {{tenant:UUID}} AND {SESSIONLESS_ROWS}"
+            );
+            for chunk in records.chunks(REFS_PER_QUERY) {
+                let bind = records_params(table, tenant, chunk);
+                self.retry_transient(|| bind(self.lightweight_delete(&sql)).execute())
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Deletes `tenant`'s rows of `session` that `condition`, with the `{session:String}`
@@ -1356,6 +1406,35 @@ impl ClickHouse {
 /// parameter.
 fn session_condition(column: &str) -> String {
     format!("{column} = toFixedString(unhex({{session:String}}), 16)")
+}
+
+/// The condition picking the rows of no session that came from the records
+/// [`records_params`] binds.
+const SESSIONLESS_ROWS: &str = "session_id IS NULL AND raw_ref.table = {raw_table:String} \
+     AND (raw_ref.block, raw_ref.offset) IN {records:Array(Tuple(UInt64, UInt64))}";
+
+/// The core tables that hold rows of no session.
+fn sessionless_tables() -> impl Iterator<Item = PurgedTable> {
+    CoreTable::ALL
+        .iter()
+        .filter(|table| table.session_column() == SessionColumn::NullableSessionId)
+        .map(|&table| PurgedTable::Core(table))
+}
+
+/// Binds the `{tenant:UUID}`, `{raw_table:String}` and `{records:…}` parameters to `tenant`'s
+/// `records` of `table`, which one parameter carries up to [`REFS_PER_QUERY`] of.
+fn records_params(
+    table: RawTable,
+    tenant: TenantId,
+    records: &[RawPlace],
+) -> impl Fn(Query) -> Query + Sync {
+    let records = place_tuples(records);
+    move |query| {
+        query
+            .param("tenant", tenant.to_string())
+            .param("raw_table", table.as_str())
+            .param("records", &records)
+    }
 }
 
 /// Binds the `{tenant:UUID}` and `{session:String}` parameters to `tenant` and `session`.
@@ -1860,8 +1939,9 @@ impl Postgres {
     }
 
     /// The purges whose run has done its last step and whose partitions aren't rewritten yet,
-    /// oldest first. Expiry's wait until no other of its steps is left but held ones, since a
-    /// batch's sessions share partitions, which one rewrite then covers.
+    /// oldest first. Expiry's wait until no other of its steps is left but held ones, and those of
+    /// sessions that came back do alike, since a batch's sessions share partitions, which one
+    /// rewrite then covers.
     pub async fn read_unrewritten_purges(&self) -> Result<Vec<UnrewrittenPurge>, PostgresError> {
         let sql = format!(
             "SELECT p.replay_id, r.run_key, \
@@ -1872,14 +1952,15 @@ impl Postgres {
              FROM purges p JOIN replays r USING (replay_id) {STEP_COUNTS} \
              LEFT JOIN purge_partitions t USING (replay_id) \
              WHERE r.ended_at IS NULL AND n.steps_done = n.steps_total \
-               AND NOT (p.requested_by = $1 AND EXISTS ( \
+               AND NOT (p.requested_by = ANY($1) AND EXISTS ( \
                  SELECT FROM purges q JOIN replay_steps s USING (replay_id) \
-                 WHERE q.requested_by = $1 AND s.state <> 'done' AND s.held_at IS NULL)) \
+                 WHERE q.requested_by = p.requested_by AND s.state <> 'done' \
+                   AND s.held_at IS NULL)) \
              GROUP BY p.replay_id, r.run_key ORDER BY p.replay_id"
         );
         let rows: Vec<(i64, Uuid, Vec<String>, Vec<String>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(expiry::REQUESTED_BY)
+                .bind([expiry::REQUESTED_BY, deleted::REQUESTED_BY])
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|e| self.error(e))?;

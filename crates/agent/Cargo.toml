@@ -36,8 +36,10 @@ libc.workspace = true
 [dev-dependencies]
 flate2.workspace = true
 proptest.workspace = true
+scry-connector-t3code.workspace = true
 scry-harness-claude-code = { workspace = true, features = ["test-util"] }
 scry-harness-codex.workspace = true
+scry-harness-grok-build.workspace = true
 scry-known-totals.workspace = true
 scry-pipeline = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

@@ -37,7 +37,7 @@ pub use harness::{
 };
 pub use inventory::{
     Counted, FlagCheck, KindDeclaration, Normalized, RecordOutcome, SetupFlag, StreamInventory,
-    WriterOutcome, metric_kind,
+    WriterOutcome, metric_kind, record_rows,
 };
 pub use link::{FileLine, LinkInput, Linker, RawLines, Related, SessionLines};
 pub use live::{

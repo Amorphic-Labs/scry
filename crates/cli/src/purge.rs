@@ -61,7 +61,7 @@ pub(crate) async fn purge(
             drop_usage,
         } => SessionPurgeRequest {
             session_id: *session,
-            keep_usage: !drop_usage,
+            drop_usage: *drop_usage,
         }
         .to_http(key),
         PurgeRequest::Secret { rule } => SecretPurgeRequest {

@@ -7027,6 +7027,7 @@ async fn a_started_server_serves_its_build_and_the_api_until_cancelled() {
             states: Arc::default(),
             open_feeds: watch::Sender::default(),
             deleted_sessions: Arc::default(),
+            restore_pending: false,
         },
         cancel.clone(),
     ));
@@ -7091,6 +7092,7 @@ async fn a_server_refuses_to_start_with_a_metric_time_zone_clickhouse_doesnt_kno
             states: Arc::default(),
             open_feeds: watch::Sender::default(),
             deleted_sessions: Arc::default(),
+            restore_pending: false,
         },
         CancellationToken::new(),
     )

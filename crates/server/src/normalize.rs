@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
     Counted, ExtraField, Harness, Normalized, Normalizer, RawRecord, RecordOutcome, RowContext,
-    RuleName, SetupFlag, SkipRule, VersionRanges, WriterOutcome, record_session,
+    RuleName, SetupFlag, SkipRule, VersionRanges, WriterOutcome,
 };
 use scry_schema::{
     CoreRow, CoreTable, CountedIn, EventId, HarnessVersion, NormalizerId, PipelineRangeRow,
@@ -85,7 +85,7 @@ pub(crate) fn note_purged_writers(
 pub(crate) struct MappedRange {
     pub(crate) tables: Vec<TableRows>,
     /// The session index of every harness record, including those that mapped to no rows.
-    /// An empty harness range has an empty index. A connector range has `None`.
+    /// A connector indexes only the records a deletion still has to remove.
     pub(crate) session_blocks: Option<Vec<SessionBlockRow>>,
     pub(crate) counts: NormalizerCounts,
     /// The records that count as the writers of the rows left out: of each event, the first
@@ -367,6 +367,58 @@ pub(crate) fn range_count_rows<CountId: Fn(&RangeCountKey) -> EventId>(
     rows
 }
 
+/// A connector can write after the purge took its last look. Index the block before the cursor
+/// advances so the sweep finds it even after a crash. A record a kept session shares stays.
+fn returned_blocks(
+    records: &[RawRecord],
+    purged: &[CoreRow],
+    kept: &[CoreRow],
+    reach: &PurgeReach,
+) -> Option<Vec<SessionBlockRow>> {
+    if purged.is_empty() {
+        return None;
+    }
+    let shared: BTreeSet<_> = kept
+        .iter()
+        .filter(|row| row.session_id().is_some())
+        .map(|row| row.header().raw_ref)
+        .collect();
+    let mut blocks = BTreeMap::new();
+    for row in purged {
+        let header = row.header();
+        let tenant_id = header.tenant_id;
+        let Some(session) = row.session_id() else {
+            continue;
+        };
+        let Some(harness) = reach.withheld(tenant_id, session) else {
+            continue;
+        };
+        let place = header.raw_ref;
+        if shared.contains(&place) {
+            continue;
+        }
+        let i = records
+            .binary_search_by_key(&(place.block, place.offset), |r| (r.block, r.offset))
+            .expect("a mapped row names its record");
+        let record = &records[i];
+        blocks.insert(
+            (tenant_id, session, &record.stream, place.block),
+            SessionBlockRow {
+                tenant_id,
+                harness: harness.clone(),
+                session_id: Some(session),
+                raw_table: place.table,
+                stream: record.stream.clone(),
+                block: place.block,
+                record_count: 0,
+                index_version: crate::session_index::SESSION_INDEX_VERSION,
+                ts: record_time(record),
+            },
+        );
+    }
+    (!blocks.is_empty()).then(|| blocks.into_values().collect())
+}
+
 impl MappedRange {
     /// Maps `records`, read in (`_block_number`, `_block_offset`) order, with `normalizers`, as
     /// [`map_records`] does, indexing each harness record by session and leaving out rows removed by
@@ -381,21 +433,18 @@ impl MappedRange {
         let mut counts = NormalizerCounts::new();
         let mut index = SessionBlocks::default();
         let rows = map_records(normalizers, records, &mut counts, |record| {
-            let harness = harness?;
-            let session = record_session(harness, record);
-            index.add(record, session);
-            session
+            index.add(harness?, record)
         });
-        let session_blocks = harness.map(|harness| {
-            records.first().map_or_else(Vec::new, |first| {
-                index.into_rows(harness, first.signal.table())
-            })
-        });
-
         // A connector replay stages no row of a purged session from a record up to the purge's
         // reach, so the rows go before each event's first row is kept, as the replay does.
         let (purged, kept): (Vec<CoreRow>, Vec<CoreRow>) =
             rows.into_iter().partition(|row| purge_reach.is_purged(row));
+        let session_blocks = match harness {
+            Some(harness) => Some(records.first().map_or_else(Vec::new, |first| {
+                index.into_rows(harness, first.signal.table())
+            })),
+            None => returned_blocks(records, &purged, &kept, purge_reach),
+        };
 
         // The first record of each event left out is the one a pass that wrote the row would have
         // counted as its writer, as a connector replay counts it.

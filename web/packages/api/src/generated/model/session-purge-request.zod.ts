@@ -8,7 +8,7 @@
 import * as zod from 'zod';
 
 export const SessionPurgeRequest = zod.object({
-  "keep_usage": zod.boolean().optional().describe('Whether its tokens and cost stay in the totals, without any of its text. A session deleted\nbefore can be purged again without it, to drop what its deletion kept.'),
+  "drop_usage": zod.boolean().optional().describe('Whether its tokens and cost go too, which otherwise stay in the totals, without any of its\ntext. A session deleted before can be purged again with it, to drop what its deletion kept.'),
   "session_id": zod.string().describe('The session, by the id the API and the web app show.')
 }).describe('The session to purge.')
 
