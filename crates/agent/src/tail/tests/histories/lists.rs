@@ -175,14 +175,14 @@ async fn the_lists_match_the_invented_sessions() {
                 let history = History::invent(harness, troubles, seed);
                 let expected = expected(harness, &history);
                 for reversed in [false, true] {
-                    let mut import = Import::new();
+                    // One file at a time, since a folder lists files written together in any order.
+                    let mut files: Vec<_> = history.files.iter().collect();
                     if reversed {
-                        for file in history.files.iter().rev() {
-                            import.write(harness, &file.path, &file.bytes);
-                            import.read().await;
-                        }
-                    } else {
-                        import.write_history(harness, &history);
+                        files.reverse();
+                    }
+                    let mut import = Import::new();
+                    for file in files {
+                        import.write(harness, &file.path, &file.bytes);
                         import.read().await;
                     }
                     let today = import.totals();
@@ -210,9 +210,9 @@ async fn the_lists_match_the_invented_sessions() {
                                 ]
                         )
                     );
-                    if !still_wrong || today == expected {
-                        assert_eq!(lists, expected, "{case}");
-                    } else if troubles == [Trouble::InteractiveForkWithoutRequester] {
+                    if troubles == [Trouble::InteractiveForkWithoutRequester] {
+                        // Nothing marks the copies, so which file is read first decides whether
+                        // today's rows are right, and only the sum is sure.
                         let all = |sessions: &BTreeMap<_, Totals>| {
                             sessions
                                 .values()
@@ -222,6 +222,8 @@ async fn the_lists_match_the_invented_sessions() {
                                 })
                         };
                         assert_eq!(all(&lists), all(&expected), "{case}");
+                    } else if !still_wrong || today == expected {
+                        assert_eq!(lists, expected, "{case}");
                     } else {
                         assert_eq!(lists, today, "{case}");
                     }
