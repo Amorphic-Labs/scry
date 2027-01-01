@@ -572,6 +572,13 @@ raw-sample hours: services-up
 data-health:
     DATA_HEALTH_SECRETS="{{state_dir}}/secrets.env" deploy/data-health/run.sh
 
+# Compare offline readers on invented sessions (Linux x86-64, bubblewrap, Python 3.12+).
+# To refresh a pin and print changed entries, run e.g. `just other-counters ccusage@20.1.4`.
+other-counters update="":
+    @command -v bwrap >/dev/null || { echo 'Install bubblewrap to run other-counters on Linux. No readers ran.' >&2; exit 1; }
+    python3 -B -m unittest discover -s tools/counters
+    python3 -B tools/counters/run.py {{quote(update)}}
+
 # Counts Claude Code's and Codex's session files on this machine with a program that shares no code
 # with scry's readers, and prints both totals and, for each session they part on, the file and line
 # of the first call that differs. It fails when one does, and compares nothing when the install's
