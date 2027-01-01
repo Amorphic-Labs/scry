@@ -1101,6 +1101,7 @@ async function settle(log: readonly Read[]) {
   let seen = -1;
   while (seen !== log.length) {
     seen = log.length;
+    // test-wait: measure a quiet interval without another read.
     // oxlint-disable-next-line no-await-in-loop -- each wait ends before the next read count is checked
     await new Promise((resolve) => setTimeout(resolve, 300));
   }

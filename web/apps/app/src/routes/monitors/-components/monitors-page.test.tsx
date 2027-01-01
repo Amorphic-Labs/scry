@@ -22,7 +22,6 @@ import { MonitorPatch, NewMute } from "@scry/api/model";
 import type { InboxMuteOutput, MonitorOutput } from "@scry/api/model";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
 import {
-  act,
   cleanup,
   configure,
   fireEvent,
@@ -287,15 +286,18 @@ test(
         await released;
       }),
     );
-    renderSettings();
+    const router = getRouter();
+    renderSettings(router);
 
     // The mutes list names the monitor once the monitors read lands.
     await unmuteOf("monitor Agent looping");
     await waitFor(() => {
       expect(isAlertsAnswered).toBe(true);
     });
-    // Long enough for the answered reads to reach the page.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    // Only the response held above should still be pending.
+    await waitFor(() => {
+      expect(router.options.context.queryClient.isFetching()).toBe(1);
+    });
     expect(screen.getByText("Loading Monitors by state")).toBeTruthy();
     expect(screen.queryByRole("switch", { name: "Agent looping runs" })).toBeNull();
 

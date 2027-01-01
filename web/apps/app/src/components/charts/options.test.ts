@@ -1480,8 +1480,13 @@ async function drawnPoints(
   const resting = visible();
   chart.dispatchAction({ type: "highlight", seriesIndex, dataIndex: hoveredIndex });
   // ECharts applies a hover's states on its next frame.
-  await new Promise((resolve) => {
-    setTimeout(resolve, 50);
+  await new Promise<void>((resolve) => {
+    const animation = chart.getZr().animation;
+    const onFrame = () => {
+      animation.off("frame", onFrame);
+      resolve();
+    };
+    animation.on("frame", onFrame);
   });
   const hovered = visible();
   chart.dispose();

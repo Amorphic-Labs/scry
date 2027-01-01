@@ -1794,6 +1794,7 @@ test(
 /** How long the preview waits for the form to stop changing before it reads, and a little more. */
 function settledDelay(): Promise<void> {
   return new Promise((resolve) => {
+    // test-wait: observe the entire debounce interval for unintended previews.
     setTimeout(resolve, 700);
   });
 }
@@ -2179,11 +2180,7 @@ test(
     // of the first metric must not be drawn as the second's.
     fireEvent.click(await screen.findByRole("combobox", { name: "Metric" }));
     const option = await screen.findByRole("option", { name: "tools.calls" });
-    // The select takes a pick from the pointer's whole press once it has opened.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    fireEvent.pointerDown(option);
-    fireEvent.mouseDown(option);
-    fireEvent.pointerUp(option);
+    fireEvent.keyDown(option, { key: "Enter" });
     fireEvent.mouseUp(option);
     fireEvent.click(option);
     // The form shows the new metric's values, and the page hasn't failed.

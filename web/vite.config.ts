@@ -255,7 +255,7 @@ export default defineConfig({
     ],
   },
   // DOM tests use happy-dom by default; pure logic opts into `node` per file (web/STYLE.md Tests 8).
-  test: { environment: "happy-dom", setupFiles: ["./apps/app/src/test-setup.ts"] },
+  test: { retry: 0, environment: "happy-dom", setupFiles: ["./apps/app/src/test-setup.ts"] },
   run: {
     cache: true,
   },
