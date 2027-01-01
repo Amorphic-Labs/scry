@@ -697,9 +697,11 @@ fn assert_intact_calls_count_once(
         first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
     };
     let can_hide = is_miscounted(*harness, &[Trouble::UnmarkedFork]);
+    // A clock set back before the fork makes the copied turns look like its own, so only their usage
+    // records, ahead of their totals, still tell.
     let is_counted_from_totals = has(Trouble::OlderRelease) || has(Trouble::MissingUsageRecords);
     let can_repeat = is_miscounted(*harness, &[Trouble::ForkWithoutFirstLine])
-        && is_counted_from_totals
+        && (is_counted_from_totals || has(Trouble::ClockStep))
         && files().any(|(index, (file, original))| is_fork(index) && file != original);
     let changed: Vec<_> = files()
         .flat_map(|(_, (file, original))| &all_lines(file) - &all_lines(original))

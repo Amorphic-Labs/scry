@@ -1025,6 +1025,31 @@ fn a_record_after_its_total_counts_the_response_once() {
 }
 
 #[test]
+fn a_record_names_the_last_of_the_responses_its_total_holds() {
+    let both = FIRST.plus(SECOND);
+    let record = line_at(
+        6,
+        "token_usage_record",
+        &json!({
+            "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-2",
+            "usage": SECOND.usage(), "thread_token_usage": both.usage()
+        }),
+    );
+    let mapped = normalize(&without_records(
+        "0.170.0",
+        vec![token_count(5, both, SECOND), record],
+    ));
+    assert_eq!(
+        sourced(&mapped),
+        [
+            (SECOND, None, Some(MODEL_NAME), true),
+            (FIRST, Some("worked_out"), Some(MODEL_NAME), true),
+        ]
+    );
+    assert_eq!(calls(&mapped)[0].request_id.as_str(), "resp-2");
+}
+
+#[test]
 fn a_damaged_last_response_cannot_take_the_next_records_usage() {
     let mut bad = SECOND.usage();
     bad["input_tokens"] = json!(-1);

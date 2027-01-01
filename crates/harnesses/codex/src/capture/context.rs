@@ -290,7 +290,7 @@ impl UsageRecord {
         if counts_calls(ctx) {
             ctx.set(HAS_USAGE_RECORDS.clone(), "true".to_owned());
         } else {
-            if let Some((response, _)) = self.covered_by(before, ctx) {
+            if let Some(response) = self.covered_by(before, ctx) {
                 ctx.set(COUNTED_RESPONSE.clone(), response.to_string());
             }
             ctx.remove(&COUNTED_TOTAL);
@@ -298,21 +298,17 @@ impl UsageRecord {
     }
 
     /// Only the first pair can cross the switch. A repeated baseline on resume has no increase.
-    fn covered_by(
-        &self,
-        before: Option<&Reading>,
-        ctx: &FileContext,
-    ) -> Option<(&NativeId, [u64; 5])> {
+    fn covered_by(&self, before: Option<&Reading>, ctx: &FileContext) -> Option<&NativeId> {
         self.thread_id.as_ref()?;
         let turn = self.turn_id.as_ref()?;
         let after = ctx.get(&COUNTED_TOTAL)?.parse::<Reading>().ok()?;
         let rise = difference(after.counts, before?.counts)?;
         let usage = self.usage.as_ref()?.counts()?;
-        let rest = difference(rise, usage)?;
+        difference(rise, usage)?;
         (self.thread_token_usage.as_ref()?.counts()? == after.counts
             && ctx.get(&TURN_ID).is_none_or(|id| id == turn.as_str())
             && !is_past_a_call(usage, self.model.as_deref().or_else(|| ctx.get(&MODEL))))
-        .then_some((self.response_id.as_ref()?, rest))
+        .then_some(self.response_id.as_ref()?)
     }
 }
 
@@ -323,8 +319,7 @@ pub(crate) fn prefer_record(ctx: &mut FileContext, next: &[u8]) {
         && let Some(before) = ctx
             .get(&PREVIOUS_TOTAL)
             .and_then(|s| s.parse::<Reading>().ok())
-        && let Some((response, rest)) = record.covered_by(Some(&before), ctx)
-        && rest == [0; 5]
+        && let Some(response) = record.covered_by(Some(&before), ctx)
         && serde_json::from_slice::<Written>(next).is_ok()
     {
         ctx.set(COUNTED_RESPONSE.clone(), response.to_string());
