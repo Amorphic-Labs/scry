@@ -2285,6 +2285,7 @@ dependencies = [
  "scry-query",
  "scry-schema",
  "scry-store",
+ "serde",
 ]
 
 [[package]]

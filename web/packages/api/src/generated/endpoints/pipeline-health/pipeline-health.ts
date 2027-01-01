@@ -21,10 +21,12 @@ import type {
 } from '@tanstack/react-query';
 
 import {
-  HarnessList
+  HarnessList,
+  UncountedList
 } from '../../model';
 import type {
-  Problem
+  Problem,
+  UncountedParams
 } from '../../model';
 
 import { apiFetch } from '../../../fetch.ts';
@@ -161,6 +163,143 @@ export function useHarnesses<TData = Awaited<ReturnType<typeof harnesses>>, TErr
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getHarnessesQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type uncountedResponse200 = {
+  data: UncountedList
+  status: 200
+}
+
+export type uncountedResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type uncountedResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type uncountedResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type uncountedResponseSuccess = (uncountedResponse200) & {
+  headers: Headers;
+};
+export type uncountedResponseError = (uncountedResponse400 | uncountedResponse500 | uncountedResponse503) & {
+  headers: Headers;
+};
+
+export const getUncountedUrl = (params: UncountedParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/uncounted?${stringifiedParams}` : `/api/v0/uncounted`
+}
+
+/**
+ * @summary Lists what no total counts: the range's records with their file, line and reason, and the files
+and folders the agent can't read.
+ */
+export const uncounted = async (params: UncountedParams, options?: Parameters<typeof apiFetch>[1]): Promise<uncountedResponseSuccess> => {
+
+  return apiFetch<uncountedResponseSuccess>(getUncountedUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+    ,
+    schema: UncountedList
+  }
+);}
+
+
+
+
+
+export const getUncountedQueryKey = (params?: UncountedParams,) => {
+    return [
+    `/api/v0/uncounted`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getUncountedQueryOptions = <TData = Awaited<ReturnType<typeof uncounted>>, TError = ErrorType<Problem>>(params: UncountedParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof uncounted>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getUncountedQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof uncounted>>> = ({ signal }) => uncounted(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof uncounted>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type UncountedQueryResult = NonNullable<Awaited<ReturnType<typeof uncounted>>>
+export type UncountedQueryError = ErrorType<Problem>
+
+
+export function useUncounted<TData = Awaited<ReturnType<typeof uncounted>>, TError = ErrorType<Problem>>(
+ params: UncountedParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof uncounted>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof uncounted>>,
+          TError,
+          Awaited<ReturnType<typeof uncounted>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useUncounted<TData = Awaited<ReturnType<typeof uncounted>>, TError = ErrorType<Problem>>(
+ params: UncountedParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof uncounted>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof uncounted>>,
+          TError,
+          Awaited<ReturnType<typeof uncounted>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useUncounted<TData = Awaited<ReturnType<typeof uncounted>>, TError = ErrorType<Problem>>(
+ params: UncountedParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof uncounted>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Lists what no total counts: the range's records with their file, line and reason, and the files
+and folders the agent can't read.
+ */
+
+export function useUncounted<TData = Awaited<ReturnType<typeof uncounted>>, TError = ErrorType<Problem>>(
+ params: UncountedParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof uncounted>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getUncountedQueryOptions(params,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

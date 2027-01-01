@@ -47,7 +47,7 @@ use axum::Router;
 use axum::middleware;
 use axum::routing::{get, post, put};
 use scry_pipeline::envelope::Build;
-use scry_pipeline::{Connector, DeletedSessions, Harness, HostContext, SessionExpiry};
+use scry_pipeline::{Connector, DeletedSessions, Harness, HostContext, SessionExpiry, UnreadPaths};
 use scry_platform::{Principal, ResolveTenantError, TenantResolver};
 use scry_query::{InvalidRegistryError, InvalidTimeZonesError, Registry, TimeZones};
 use scry_schema::{CoreTable, ExtId, LinkerId, RawTable, TenantId};
@@ -80,7 +80,10 @@ use crate::replay::Runner;
 use crate::reprice::PendingReprice;
 use crate::scan::Scan;
 
-pub use crate::api::pipeline_health::{HarnessInstall, HarnessList, HarnessStatus, SettingsEdit};
+pub use crate::api::pipeline_health::{
+    HarnessInstall, HarnessList, HarnessStatus, SettingsEdit, UncountedList, UncountedReason,
+    UncountedRecord, UnreadPath, UnreadPathReason,
+};
 pub use crate::api::usage_cost::{HostPerson, record_host_person};
 pub use crate::deletions::FollowDeletionsError;
 pub use crate::expiry::ExpiryError;
@@ -165,6 +168,7 @@ use crate::sign_in::SignInScheme;
         api::attention::unmute,
         api::attention::list_mutes,
         api::pipeline_health::harnesses,
+        api::pipeline_health::uncounted,
         purge::purge_session,
         purge::purge_secret,
         purge::list_purges,
@@ -632,6 +636,8 @@ pub struct Listeners {
     pub deleted_sessions: Arc<DeletedSessions>,
     /// A restore still has both previous stores set aside for undo.
     pub restore_pending: bool,
+    /// The files and folders the agent of this process can't read, which it keeps current.
+    pub unread_paths: UnreadPaths,
 }
 
 /// The roles the server runs: their normalizers and linkers, each harness's detection for
@@ -775,6 +781,7 @@ pub async fn run(
         freshness: Freshness::default(),
         live: feed,
         open_feeds,
+        unread_paths: listeners.unread_paths.clone(),
         harnesses,
         connectors: connectors.into(),
         owners,
@@ -1234,6 +1241,7 @@ async fn serve(
         open_feeds: _,
         deleted_sessions: _,
         restore_pending: _,
+        unread_paths: _,
     } = listeners;
     let (shutdown, admin_shutdown) = (cancel.clone(), cancel.clone());
     let api_router = sign_in::api_behind_sign_in(router(Arc::clone(&app)), &sign_in_key);
@@ -1297,6 +1305,8 @@ pub(crate) struct App {
     /// What each harness's detection reads about this host; the lag builds each harness's
     /// sources under its roots for their stream roles.
     pub(crate) host: HostContext,
+    /// The files and folders the agent of this process can't read now.
+    pub(crate) unread_paths: UnreadPaths,
     /// The server's build ([`ServerConfig::build`]).
     pub(crate) build: Option<Build>,
     /// When the server deletes sessions ([`ServerConfig::delete_sessions_after_days`]).
@@ -1443,6 +1453,7 @@ fn api_routes() -> Router<Arc<App>> {
         .route("/api/v0/tools/error-groups", get(api::tools::error_groups))
         .route("/api/v0/changes", get(api::changes::change_markers))
         .route("/api/v0/harnesses", get(api::pipeline_health::harnesses))
+        .route("/api/v0/uncounted", get(api::pipeline_health::uncounted))
         .route("/api/v0/purges", get(purge::list_purges))
         .route("/api/v0/purges/sessions", post(purge::purge_session))
         .route("/api/v0/purges/secrets", post(purge::purge_secret))

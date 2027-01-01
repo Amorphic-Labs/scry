@@ -14,6 +14,7 @@ mod expiry;
 mod purge;
 mod request;
 mod slow_thresholds;
+mod uncounted;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
@@ -28,7 +29,7 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, TimeZone as _, Utc};
 use scry_pipeline::envelope::Build;
 use scry_pipeline::{
     Connector, Harness, HostContext, LinkInput, Linker, MapOutcome, Normalizer, RawLines,
-    RawRecord, Related, Roots, RowContext,
+    RawRecord, Related, Roots, RowContext, UnreadPaths,
 };
 use scry_platform::SingleTenant;
 use scry_query::test_util::time_zones;
@@ -1711,6 +1712,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         live: live::record(broadcast::channel(1).1, 1).0,
         states: (tenant, watch::Sender::default().subscribe()),
         open_feeds: watch::Sender::default(),
+        unread_paths: UnreadPaths::default(),
         harnesses: Vec::new().into(),
         connectors: Vec::new().into(),
         owners: Box::new([]),
@@ -7136,6 +7138,7 @@ async fn a_started_server_serves_its_build_and_the_api_until_cancelled() {
             open_feeds: watch::Sender::default(),
             deleted_sessions: Arc::default(),
             restore_pending: false,
+            unread_paths: UnreadPaths::default(),
         },
         cancel.clone(),
     ));
@@ -7201,6 +7204,7 @@ async fn a_server_refuses_to_start_with_a_metric_time_zone_clickhouse_doesnt_kno
             open_feeds: watch::Sender::default(),
             deleted_sessions: Arc::default(),
             restore_pending: false,
+            unread_paths: UnreadPaths::default(),
         },
         CancellationToken::new(),
     )

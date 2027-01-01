@@ -15,14 +15,16 @@ import type {
 } from 'msw';
 
 import type {
-  HarnessList
+  HarnessList,
+  UncountedList
 } from '../../model';
 
 import {
-  getHarnessesResponseMock
+  getHarnessesResponseMock,
+  getUncountedResponseMock
 } from './pipeline-health.faker.ts';
 
-export { getHarnessesResponseMock } from './pipeline-health.faker.ts';
+export { getHarnessesResponseMock, getUncountedResponseMock } from './pipeline-health.faker.ts';
 
 
 export const getHarnessesMockHandler = (overrideResponse?: HarnessList | ((info: Parameters<HttpResponseResolver>[0]) => Promise<HarnessList> | HarnessList), options?: RequestHandlerOptions) => {
@@ -36,6 +38,19 @@ export const getHarnessesMockHandler = (overrideResponse?: HarnessList | ((info:
       })
   }, options)
 }
+
+export const getUncountedMockHandler = (overrideResponse?: UncountedList | ((info: Parameters<HttpResponseResolver>[0]) => Promise<UncountedList> | UncountedList), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/uncounted', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getUncountedResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
 export const getPipelineHealthMock = () => [
-  getHarnessesMockHandler()
+  getHarnessesMockHandler(),
+  getUncountedMockHandler()
 ]
