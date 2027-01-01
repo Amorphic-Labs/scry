@@ -18,6 +18,7 @@ Record a decision's reason in the pull request, and in the comment beside the co
 - **Recording**: the session files of scripted runs of one version of a harness, played against a stand-in for the model's API, with the replies the stand-in sent. Its texts are replaced before it is committed.
 - **Invented history**: session files that `scry-known-totals` writes as a harness would, with their calls, tokens and cost chosen first. A **trouble** is what one holds beside ordinary sessions, such as a fork or a cut line.
 - **Raw**: every record as it arrived. **Core**: the tables normalizers and linkers build from raw, rebuilt by a replay.
+- **List of deleted sessions**: the file beside the stores, and in no backup, that says which sessions a person deleted or expiry did. Capture leaves out what it lists, and the server deletes it again wherever it comes back.
 
 # Everything committed is public
 

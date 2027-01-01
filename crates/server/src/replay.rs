@@ -17,7 +17,7 @@ use axum::middleware;
 use axum::routing::{MethodRouter, post};
 use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate, Utc};
-use scry_pipeline::{Connector, Harness, Linker, Normalizer, RawRecord, Related};
+use scry_pipeline::{Connector, Harness, Linker, Normalizer, RawRecord, Related, record_session};
 use scry_schema::{
     CoreRow, CoreTable, EventId, ExtId, LinkerId, PipelineRangeRow, RawRef, RawTable, SessionId,
     StreamName, TableRows, TenantId, Unit, UnitKind,
@@ -58,7 +58,7 @@ use crate::normalize::{
 };
 use crate::repeat::Progress;
 use crate::scan::{PassBlocks, read_fitting};
-use crate::session_index::{SESSION_INDEX_VERSION, record_session, record_time, session_blocks};
+use crate::session_index::{SESSION_INDEX_VERSION, record_time, session_blocks};
 use crate::{App, Problem, ProblemKind, ServerConfig, SignInKey, Stores};
 use crate::{expiry, host, link};
 

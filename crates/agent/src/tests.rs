@@ -611,6 +611,7 @@ impl Agent {
             roots: Roots::new(home.to_owned(), |_| None, None),
             receive_limit_bytes: AgentConfig::default().receive_limit_bytes,
             expiry: None,
+            deleted_sessions: Arc::default(),
             state_disk: None,
             build: None,
             host_name: None,

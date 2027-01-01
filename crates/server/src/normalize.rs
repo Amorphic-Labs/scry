@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
     Counted, ExtraField, Harness, Normalized, Normalizer, RawRecord, RecordOutcome, RowContext,
-    RuleName, SetupFlag, SkipRule, VersionRanges, WriterOutcome,
+    RuleName, SetupFlag, SkipRule, VersionRanges, WriterOutcome, record_session,
 };
 use scry_schema::{
     CoreRow, CoreTable, CountedIn, EventId, HarnessVersion, NormalizerId, PipelineRangeRow,
@@ -18,7 +18,7 @@ use scry_schema::{
 use scry_store::Written;
 use scry_store::server::purge::PurgeReach;
 
-use crate::session_index::{SessionBlocks, record_session, record_time};
+use crate::session_index::{SessionBlocks, record_time};
 
 /// The streams `normalizers` read, per raw table: a harness's or a connector's, which its scans
 /// and replays read.

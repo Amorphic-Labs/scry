@@ -12,12 +12,12 @@ use crate::{HookFact, LiveReader, TurnFold};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use scry_schema::HookId;
-use scry_schema::{ExtId, HarnessKind, HarnessVersion, NativeId, StreamName};
+use scry_schema::{ExtId, HarnessKind, HarnessVersion, NativeId, Owner, SessionId, StreamName};
 use serde::{Deserialize, Deserializer};
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use crate::{FileContext, Linker, Normalizer, RawRecord, Source};
+use crate::{FileContext, Linker, Normalizer, RawRecord, RawSignal, Source, envelope};
 
 /// Everything about one harness: a bundle of its declared surfaces, custom sources,
 /// normalizers and linking rules, and what it knows about its own install.
@@ -542,6 +542,32 @@ pub struct NativeIds {
     pub call: Option<NativeId>,
     /// The tool call.
     pub tool_call: Option<NativeId>,
+}
+
+/// The session `harness`'s ids place `record` in, with the id its normalizers derive; `None`
+/// when they name none.
+pub fn record_session(harness: &dyn Harness, record: &RawRecord) -> Option<SessionId> {
+    let native = harness.ids(record).session?;
+    Some(SessionId::derive(
+        Owner::Harness(&harness.def().kind),
+        &[&native],
+    ))
+}
+
+/// The session deleting `record` belongs to: the one its ids name, else the one its file is named
+/// after, since a line can hold a session's text and name none, as Claude Code's `summary` does.
+pub fn record_text_session(harness: &dyn Harness, record: &RawRecord) -> Option<SessionId> {
+    record_session(harness, record).or_else(|| {
+        let RawSignal::Log(log) = &record.signal else {
+            return None;
+        };
+        let file = Path::new(log.attributes.get(envelope::FILE)?);
+        let native: NativeId = file.file_stem()?.to_str()?.parse().ok()?;
+        Some(SessionId::derive(
+            Owner::Harness(&harness.def().kind),
+            &[&native],
+        ))
+    })
 }
 
 #[cfg(test)]

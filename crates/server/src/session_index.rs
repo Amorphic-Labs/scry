@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use scry_pipeline::{Harness, RawRecord, RawSignal};
-use scry_schema::{Owner, RawTable, SessionBlockRow, SessionId, StreamName, TenantId};
+use scry_pipeline::{Harness, RawRecord, RawSignal, record_session};
+use scry_schema::{RawTable, SessionBlockRow, SessionId, StreamName, TenantId};
 use scry_store::server::replay::IndexedStream;
 use scry_store::{Postgres, PostgresError};
 
@@ -39,16 +39,6 @@ pub(crate) async fn retire_stale_index_versions(
         }
     }
     postgres.retire_stale_index_versions(&running).await
-}
-
-/// The session `harness`'s ids place `record` in, with the id its normalizers derive; `None`
-/// when they name none.
-pub(crate) fn record_session(harness: &dyn Harness, record: &RawRecord) -> Option<SessionId> {
-    let native = harness.ids(record).session?;
-    Some(SessionId::derive(
-        Owner::Harness(&harness.def().kind),
-        &[&native],
-    ))
 }
 
 /// `records`, read from `table`, counted per (tenant, session, stream, block), each row with
