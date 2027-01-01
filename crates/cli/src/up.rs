@@ -45,6 +45,7 @@ use crate::port_holder::PortHolder;
 use crate::secrets::Secrets;
 use crate::site::Site;
 use crate::status::answers_http_ok;
+use crate::{restore, upkeep};
 
 /// How often `scry up` checks its containers.
 const SUPERVISE_EVERY: Duration = Duration::from_secs(15);
@@ -70,7 +71,7 @@ const UP_LOCK: &str = "up.lock";
 
 /// The file `scry restore` writes into the run folder before it replaces any data and removes
 /// once both stores are restored; `up` refuses to start on the half-restored stores it marks.
-const RESTORE_MARK: &str = "restoring";
+pub(crate) const RESTORE_MARK: &str = "restoring";
 
 /// Waits for any running `scry down` to end, and for an `up` that a finished down stopped to end,
 /// starts the agent's receivers on the listeners
@@ -91,7 +92,7 @@ pub(crate) async fn up(site: &Site, mut kept: Vec<KeptListener>) -> anyhow::Resu
         // the spool while Docker and the stores start.
         check_ports(site, own_ports(site.config(), &kept)).await?;
         let cancel = CancellationToken::new();
-        let deleted_sessions = Arc::new(DeletedSessions::load(site.deleted_sessions_path())?);
+        let deleted_sessions = Arc::new(site.deleted_sessions()?);
         let agent = start_agent(site, kept, &deleted_sessions, &cancel).await?;
 
         // Everything the compose commands need, before any container starts.
@@ -666,6 +667,7 @@ async fn run(
 ) -> anyhow::Result<()> {
     tokio::pin!(services);
     tokio::select! {
+        never = upkeep::run(site, secrets) => match never {},
         supervised = supervise(site, secrets) => {
             cancel.cancel();
             services.await?;
@@ -704,7 +706,7 @@ async fn serve(
         states: Arc::clone(agent.states()),
         open_feeds: agent.open_feeds().clone(),
         deleted_sessions,
-        restore_pending: false,
+        restore_pending: restore::kept_snapshot(site).is_some(),
     };
     let host = host_context(
         site,
@@ -1174,13 +1176,23 @@ impl DownLock {
     /// [`Self::clear_restoring`] removes the mark.
     pub(crate) fn mark_restoring(&self) -> anyhow::Result<()> {
         fs::write(&self.restoring, "")
-            .with_context(|| format!("cannot write {}", self.restoring.display()))
+            .with_context(|| format!("cannot write {}", self.restoring.display()))?;
+        files::sync_dir(
+            self.restoring
+                .parent()
+                .expect("the mark is in the run folder"),
+        )
     }
 
     /// Removes the mark of a restore once both stores hold the backup's data, or once a
     /// `scry down --delete-data` deleted the half-restored data.
     pub(crate) fn clear_restoring(&self) -> anyhow::Result<()> {
-        files::remove_file_if_exists(&self.restoring)
+        files::remove_file_if_exists(&self.restoring)?;
+        files::sync_dir(
+            self.restoring
+                .parent()
+                .expect("the mark is in the run folder"),
+        )
     }
 
     /// Fails while a restore that didn't finish has left its mark.
@@ -1289,6 +1301,7 @@ pub(crate) async fn down(site: &Site, delete_data: bool) -> anyhow::Result<()> {
     if delete_data {
         drop_databases(&lock, site).await?;
         lock.clear_restoring()?;
+        restore::forget_replaced(site)?;
     }
     // A supervising `up` takes a moment to see the mark, and a backup or a restore run after this
     // refuses until it ends.

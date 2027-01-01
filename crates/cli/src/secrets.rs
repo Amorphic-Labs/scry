@@ -206,6 +206,40 @@ impl Secrets {
         files::sync_dir(dir)
     }
 
+    /// Writes `from`'s lines to `to`, private to the user and on disk, without its sign-in key and
+    /// with `sign_in_of`'s, when that file has one. A key made anew since a backup signed out
+    /// everyone who had the old one, so a backup neither holds nor brings back one.
+    pub(crate) fn copy_store_passwords(
+        from: &Path,
+        to: &Path,
+        sign_in_of: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        let read = |path: &Path| {
+            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
+        };
+        let is_sign_in = |line: &&str| line.trim().starts_with(SIGN_IN);
+        let (theirs, ours) = (read(from)?, sign_in_of.map(read).transpose()?);
+        let text: String = theirs
+            .lines()
+            .filter(|line| !is_sign_in(line))
+            .chain(ours.iter().flat_map(|ours| ours.lines().filter(is_sign_in)))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        // Over the file's old bytes only once whole, since the stores open with no other password.
+        let tmp = to.with_extension(format!("env.{}", std::process::id()));
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&tmp, to))
+            .with_context(|| format!("cannot write {}", to.display()))
+    }
+
     /// Appends a new password for each key `path` lacks, as `just services-up` does, so a file
     /// written before a key existed gains it before [`Self::read`] asks for every key. `up` sets
     /// the reader and feature passwords at each start, so an added one takes effect.

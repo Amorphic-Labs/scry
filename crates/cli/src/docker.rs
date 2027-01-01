@@ -335,6 +335,46 @@ fn parse_states(text: &str) -> Vec<(Part, ContainerState)> {
         .collect()
 }
 
+/// Runs `entrypoint` with `args` in a one-off container of `service`'s image, which reads `stdin`,
+/// mounts `volume` read-only when given one, as `name:folder`, and has no network. It belongs to no
+/// project and changes nothing. Fails with what the command printed when it fails.
+pub(crate) async fn check_in_image(
+    service: &str,
+    volume: Option<&str>,
+    entrypoint: &str,
+    args: &[&str],
+    stdin: Stdio,
+) -> anyhow::Result<()> {
+    let mount = volume.map(|volume| format!("{volume}:ro"));
+    let mut command = Command::new("docker");
+    command
+        .args(["run", "--rm", "--interactive", "--network", "none"])
+        .args(["--log-driver", "none"]);
+    if let Some(mount) = &mount {
+        command.args(["--volume", mount]);
+    }
+    let output = command
+        .args(["--entrypoint", entrypoint, files::image(service)])
+        .args(args)
+        .stdin(stdin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("cannot run docker")?
+        .wait_with_output()
+        .await
+        .context("cannot wait for docker")?;
+    if !output.status.success() {
+        let printed = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "{entrypoint} failed ({}): {}",
+            output.status,
+            printed.trim()
+        );
+    }
+    Ok(())
+}
+
 /// Docker's data folder, which Docker calls `DockerRootDir`: it holds the named volumes, the
 /// stores' data and the collector's queue.
 pub(crate) async fn fetch_data_folder() -> anyhow::Result<PathBuf> {
