@@ -3,6 +3,7 @@ import ChevronDownIcon from "lucide-react/icons/chevron-down";
 import { Fragment, useId, useState } from "react";
 import type { CSSProperties, ComponentProps, KeyboardEvent, ReactNode } from "react";
 import { Button } from "#/components/ui/button";
+import { PopoverClose } from "#/components/ui/popover";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -101,6 +102,8 @@ export interface FigureGap {
   readonly reason: string;
   /** Fetches the missing source again, drawn as a Retry beside the reason, such as after a failed load. */
   readonly onRetry?: () => void;
+  /** Opens the list of what is missing, drawn as Show list beside the reason. */
+  readonly onShow?: () => void;
 }
 
 /** One headline figure, in the state its data is in. */
@@ -279,14 +282,22 @@ function warningOf(figure: Figure): FigureWarning | null {
     ...(figure.warning === undefined ? [] : [figure.warning.message]),
   ];
   if (messages.length === 0) return null;
-  const retry =
-    figure.status === "measured" ? figure.gaps.find((gap) => gap.onRetry !== undefined) : undefined;
+  const gaps = figure.status === "measured" ? figure.gaps : [];
+  const onRetry = gaps.find((gap) => gap.onRetry !== undefined)?.onRetry;
+  const onShow = gaps.find((gap) => gap.onShow !== undefined)?.onShow;
   const action =
     figure.warning?.action ??
-    (retry?.onRetry === undefined ? undefined : (
-      <Button size="xs" onClick={retry.onRetry}>
-        Retry
-      </Button>
+    (onRetry === undefined && onShow === undefined ? undefined : (
+      <>
+        {onShow !== undefined && (
+          <PopoverClose render={<Button size="xs">Show list</Button>} onClick={onShow} />
+        )}
+        {onRetry !== undefined && (
+          <Button size="xs" onClick={onRetry}>
+            Retry
+          </Button>
+        )}
+      </>
     ));
   return { message: messages.join(" "), ...(action === undefined ? {} : { action }) };
 }

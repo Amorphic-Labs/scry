@@ -1,3 +1,4 @@
+import { getUncountedMockHandler } from "@scry/api/endpoints/pipeline-health/pipeline-health.msw";
 import { getChangeMarkersMockHandler } from "@scry/api/endpoints/changes/changes.msw";
 import { getListMetricsUrl, getMetricUrl } from "@scry/api/endpoints/metrics/metrics";
 import {
@@ -78,6 +79,42 @@ const SESSIONS_PATH = handlerPath(getCostliestSessionsUrl({ from: "", to: "" }))
 // so both the test and each query that waits for the page get longer than their defaults; a query
 // gives up first, so a missing text fails with the query's message.
 const RENDER_TIMEOUT = { timeout: 20_000 };
+
+test(
+  "a line of an unknown kind can be inspected even when no replies are missing",
+  RENDER_TIMEOUT,
+  async () => {
+    serveMetrics(USAGE);
+    server.use(
+      getCostliestSessionsMockHandler({ items: [] }),
+      getUncountedMockHandler({
+        reply_count: 0,
+        own_reply_count: 0,
+        record_count: 1,
+        next_page_token: null,
+        records: [
+          {
+            id: "1",
+            at: "2026-01-01T00:00:00Z",
+            harness: "codex",
+            session_id: null,
+            file: "/work/new.jsonl",
+            line: 1,
+            offset: 0,
+            reason: "unknown_kind",
+            record_kind: "new",
+            may_be_reply: false,
+          },
+        ],
+        paths: [],
+      }),
+    );
+    renderUsagePage("/usage");
+    const notes = await screen.findAllByRole("button", { name: "1 line not counted." });
+    expect(notes).toHaveLength(3);
+  },
+);
+
 configure({ asyncUtilTimeout: 15_000 });
 
 beforeAll(() => {
@@ -811,6 +848,57 @@ test(
       const [liveLine] = screen.getAllByText(/in the last hour/u);
       expect(liveLine?.closest("p")?.textContent).toMatch(/, 2 sessions running$/u);
     });
+  },
+);
+
+test(
+  "every figure a reply or file is missing from says so, and lists them",
+  RENDER_TIMEOUT,
+  async () => {
+    serveMetrics(USAGE);
+    server.use(
+      getCostliestSessionsMockHandler({ items: [] }),
+      getUncountedMockHandler({
+        own_reply_count: 3,
+        next_page_token: null,
+        reply_count: 3,
+        record_count: 4,
+        records: [
+          {
+            id: "1",
+            at: "2026-01-01T00:00:00Z",
+            harness: "codex",
+            session_id: null,
+            record_kind: "event_msg/brand_new",
+            reason: "unknown_kind",
+            may_be_reply: false,
+            file: "/work/rollout.jsonl",
+            line: 12,
+            offset: 80,
+          },
+        ],
+        paths: [{ path: "/work/locked", harness: "claude-code", reason: "unreadable" }],
+      }),
+    );
+    renderUsagePage("/usage");
+
+    const name =
+      "3 replies not counted, because scry can't read them. 1 file or folder can't be read, so its sessions may be missing.";
+    // Spend, tokens and calls.
+    const notes = await screen.findAllByRole("button", { name });
+    expect(notes).toHaveLength(3);
+    const [first] = notes;
+    if (first === undefined) throw new Error("no note");
+    fireEvent.click(first);
+    fireEvent.click(await screen.findByRole("button", { name: "Show list" }));
+
+    const list = await screen.findByRole("dialog", { name: "Not counted" });
+    const rows = [...list.querySelectorAll("li")].map((row) => row.textContent);
+    expect(rows).toEqual([
+      expect.stringContaining("Line 12 · Unknown kind of line (event_msg/brand_new) · Codex"),
+      expect.stringContaining("Can't be opened · Claude Code"),
+    ]);
+    within(list).getByText("newest 1 of 4");
   },
 );
 

@@ -23,6 +23,7 @@ import type { MetricOptions } from "#/lib/metric-reads";
 import { runningSessionsOptions } from "#/lib/running-sessions";
 import { LAST_HOUR, pairedWindowQueryOptions, windowQueryOptions } from "#/lib/time-range";
 import type { TimeWindow } from "#/lib/time-range";
+import { uncountedOptions } from "#/lib/uncounted";
 
 type CostliestSessionsOptions = ReturnType<
   typeof getCostliestSessionsQueryOptions<CostliestSessionsQueryResult>
@@ -255,6 +256,9 @@ export function prefetchUsageZoneFree(
   for (const options of metricOptions) {
     void queryClient.query({ ...options, staleTime: "static" }).catch(noop);
   }
+  void queryClient
+    .query({ ...uncountedOptions(timeWindow, nowMs), staleTime: "static" })
+    .catch(noop);
   if (!isBelow("md")) {
     void queryClient.query({ ...runningSessionsOptions(), staleTime: "static" }).catch(noop);
   }
