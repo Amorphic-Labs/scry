@@ -32,7 +32,9 @@ for (const width of [390, 1440]) {
     test("Latency filter menu", async ({ page }) => {
       await load(page, "/latency/", "typical");
       await page.getByRole("button", { name: "Add filter" }).click();
-      await page.getByRole("menuitem", { name: "Harness" }).click();
+      // A mouse opens a submenu by moving over it. Playwright's single move can come before the new
+      // menu listens, which the many moves of a hand can't.
+      await page.getByRole("menuitem", { name: "Harness" }).press("ArrowRight");
       await page.getByRole("menuitemradio").first().waitFor();
       await check(page, "/latency/");
     });
