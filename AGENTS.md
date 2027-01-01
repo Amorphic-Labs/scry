@@ -16,6 +16,7 @@ Record a decision's reason in the pull request, and in the comment beside the co
 - **Linker**: joins records that describe the same thing, such as a tool call and its approval.
 - **Tested version**: a version of a harness whose output scry's normalizers were checked against and mapped in full. A newer one is marked untested.
 - **Recording**: the session files of scripted runs of one version of a harness, played against a stand-in for the model's API, with the replies the stand-in sent. Its texts are replaced before it is committed.
+- **Invented history**: session files that `scry-known-totals` writes as a harness would, with their calls, tokens and cost chosen first. A **trouble** is what one holds beside ordinary sessions, such as a fork or a cut line.
 - **Raw**: every record as it arrived. **Core**: the tables normalizers and linkers build from raw, rebuilt by a replay.
 
 # Everything committed is public
@@ -24,7 +25,7 @@ Commit only fixtures that are synthetic or come from scripted runs, and no real 
 
 # Layout
 
-- `crates/`: Rust. Stem crates (`schema`, `pipeline`, `sanitizer`, `query`, `platform`) plus `store`, `agent`, `server` and `cli` (the `scry` binary). Harnesses, connectors and features depend only on stem crates, never on each other. `store` holds the database clients and migration runners and is used only by `server` and `cli`, so no harness or feature compiles database drivers; a stem crate's integration tests (`tests/`) may use it as a dev-dependency, for its `test-util` helpers.
+- `crates/`: Rust. Stem crates (`schema`, `pipeline`, `sanitizer`, `query`, `platform`) plus `store`, `agent`, `server` and `cli` (the `scry` binary). Harnesses, connectors and features depend only on stem crates, never on each other. `store` holds the database clients and migration runners and is used only by `server` and `cli`, so no harness or feature compiles database drivers; a stem crate's integration tests (`tests/`) may use it as a dev-dependency, for its `test-util` helpers. `known-totals` says what sessions add up to without scry's readers: it writes invented histories. It depends on no other crate here, and only tests depend on it.
 - `tools/recorder/`: Python. The stand-in for the model's APIs and the scripted runs `just record` plays against it.
 - `web/`: the pnpm workspace. `apps/app` is the TanStack Start SPA, built to static files that `scry-server` embeds; `packages/api` holds the Orval-generated client.
 

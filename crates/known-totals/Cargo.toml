@@ -1,0 +1,16 @@
+[package]
+name = "scry-known-totals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No crate of this workspace, so no mistake in scry's readers can repeat itself here.
+# `crates/cli/tests/crate_graph.rs` checks it.
+[dependencies]
+chrono.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

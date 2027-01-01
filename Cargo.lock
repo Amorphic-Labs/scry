@@ -2436,6 +2436,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scry-known-totals"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "chrono",
+ "serde_json",
+]
+
+[[package]]
 name = "scry-pipeline"
 version = "0.1.0-alpha.2"
 dependencies = [
