@@ -250,9 +250,20 @@ fn transcript_ids(body: &str, resource: &std::collections::BTreeMap<String, Stri
     let line = serde_json::from_str::<Map<String, Value>>(body).unwrap_or_default();
     let agent = id_in(&line, "agentId");
     let is_sidechain = line.get("isSidechain").and_then(Value::as_bool);
-    let (session, parent_session) = match line_agent(agent.as_ref(), is_sidechain) {
-        Some(agent) => (Some(agent.clone()), id_in(&line, "sessionId")),
-        None => (id_in(&line, "sessionId"), None),
+    let session = id_in(&line, "sessionId");
+    let (session, parent_session) = if let Some(agent) = line_agent(agent.as_ref(), is_sidechain) {
+        (Some(agent.clone()), session)
+    } else {
+        // A session replay reads only records indexed under that session.
+        let requester = id_in(&line, "requestSessionId");
+        let owner = copied_request(
+            line.get("type").and_then(Value::as_str),
+            session.as_ref(),
+            requester.as_ref(),
+            line.get("forkedFrom").is_some_and(Value::is_object)
+                || resource.contains_key(HEADLESS_FORK_COPY.as_str()),
+        );
+        (owner.cloned().or(session), None)
     };
     NativeIds {
         session,
@@ -262,6 +273,21 @@ fn transcript_ids(body: &str, resource: &std::collections::BTreeMap<String, Stri
         call: id_in(&line, "requestId"),
         tool_call: None,
     }
+}
+
+/// The owner of an answer copied without a fork marker. Only main-chain assistant lines carry
+/// this evidence. The similarly named `session_id` can refer to a session left by `/clear`.
+pub(crate) fn copied_request<'a>(
+    kind: Option<&str>,
+    session: Option<&NativeId>,
+    requester: Option<&'a NativeId>,
+    is_marked: bool,
+) -> Option<&'a NativeId> {
+    if kind != Some("assistant") || is_marked {
+        return None;
+    }
+    let session = session?;
+    requester.filter(|id| *id != session)
 }
 
 /// The prompt whose turn a transcript line is in: its own `promptId`, else the file's latest,

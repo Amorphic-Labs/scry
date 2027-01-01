@@ -58,7 +58,9 @@ use super::{
     CacheWrites, KIND, attempt_id, call_id, ended_step, message_id, open_step, owner, session_id,
     turn_id,
 };
-use crate::capture::{is_fork_copy, lenient, line_agent, line_prompt, workflow_run_id};
+use crate::capture::{
+    copied_request, is_fork_copy, lenient, line_agent, line_prompt, workflow_run_id,
+};
 use crate::normalize::inventory::{CONVERSATION_TRANSCRIPT, TRANSCRIPT_KINDS, transcript_kind};
 use crate::normalize::tools::{is_subagent_tool, stored_results};
 use crate::normalize::{ForkedFrom, Identity, workflow_run_attributes};
@@ -192,7 +194,7 @@ impl Normalizer for TranscriptNormalizer {
     }
 
     fn version(&self) -> u32 {
-        17
+        18
     }
 
     fn inputs(&self) -> &[RawInput] {
@@ -218,8 +220,7 @@ impl Normalizer for TranscriptNormalizer {
         let Some(kind) = ReadKind::parse(kind.as_str()) else {
             return MapOutcome::Unmapped;
         };
-        // Every kind but a request replay record is a conversation entry, and a fork's copy of
-        // one writes only its fork's session.
+        // Every kind but a request replay record is a conversation entry.
         let entry = match kind {
             ReadKind::ApiRequest => {
                 let (Ok(request), Some(offset)) = (
@@ -243,7 +244,9 @@ impl Normalizer for TranscriptNormalizer {
             | ReadKind::ApiError
             | ReadKind::QueuedCommand
             | ReadKind::MaxTurnsReached => match serde_json::from_str::<Entry>(&log.body) {
-                Ok(entry) if entry.is_fork_copy(record.raw()) => return line.fork_copy(&entry),
+                Ok(entry) if is_fork_copy(record.raw(), entry.forked_from.as_ref()) => {
+                    return line.fork_copy(&entry);
+                }
                 Ok(entry) => entry,
                 Err(_) => return MapOutcome::Malformed,
             },
@@ -262,7 +265,7 @@ impl Normalizer for TranscriptNormalizer {
             ReadKind::Assistant if entry.is_zero_usage_copy() => {
                 return MapOutcome::Skipped(ZERO_USAGE_COPY);
             }
-            ReadKind::Assistant => line.assistant(&entry),
+            ReadKind::Assistant => return line.assistant(&entry),
             ReadKind::CompactBoundary => match system() {
                 Some(system) => vec![system.compaction(&entry, record)],
                 None => return MapOutcome::Malformed,
@@ -303,21 +306,17 @@ impl Normalizer for TranscriptNormalizer {
     }
 }
 
-/// A forked session's copy of a line ([`is_fork_copy`]). In the conversation reader a copy that
-/// names its original writes only its fork's session row: the first copy to arrive is counted
-/// mapped and the rest are counted under this rule. The tools reader counts every copy under it.
-/// The parent's original line writes everything else, and a fork whose parent was never captured
-/// is a known gap that pipeline health counts.
+/// A fork's copy can supply the fork's session or a call under the original request's id.
+/// For copies marked by `forkedFrom` or a queued prompt the parent's file still supplies
+/// the call. Pipeline health counts forks missing that parent.
 pub(crate) const FORK_COPY: SkipRule = SkipRule {
     name: RuleName::new("fork_copy"),
     source: "Claude Code 2.1.312: a fork copies its parent's lines with `forkedFrom`; \
-             2.1.346 and 2.1.358 transcripts: a headless fork (`-p --resume --fork-session`) copies \
-             them without it, and an answer's copy names its session as `requestSessionId`; \
-             in the conversation reader a copy that names its original writes only its fork's \
-             session row, the first copy to arrive is counted mapped and the rest are counted under \
-             this rule; the tools reader counts every copy under it; the parent's original line \
-             writes everything else; a fork whose parent was never captured is a known gap pipeline \
-             health counts",
+             2.1.332 and 2.1.358 transcripts: interactive and headless forks can instead name \
+             the session that asked for an answer in its copy's `requestSessionId`; \
+             a line marked by `forkedFrom` or the queued prompt writes only the fork's session \
+             when it names the parent. An otherwise unmarked answer naming its requester writes \
+             the call in that session. The tools reader skips copies",
     record: SkippedRecord::Copy,
 };
 /// An assistant line Claude Code appends again with zero usage; every real request has input.
@@ -1001,7 +1000,12 @@ impl EntryShape {
     pub(crate) fn of(raw: &RawRecord, body: &str, role: MessageRole) -> Self {
         match serde_json::from_str::<Entry>(body) {
             Err(_) => Self::Malformed,
-            Ok(entry) if entry.is_fork_copy(raw) => Self::ForkCopy,
+            Ok(entry)
+                if is_fork_copy(raw, entry.forked_from.as_ref())
+                    || entry.copied_request().is_some() =>
+            {
+                Self::ForkCopy
+            }
             Ok(entry) if role == MessageRole::Assistant && entry.is_fork_launch() => {
                 Self::ForkLaunch
             }
@@ -1013,17 +1017,21 @@ impl EntryShape {
 }
 
 impl<R> Entry<R> {
-    fn is_fork_copy(&self, raw: &RawRecord) -> bool {
-        is_fork_copy(raw, self.forked_from.as_ref())
+    fn copied_request(&self) -> Option<&NativeId> {
+        copied_request(
+            self.kind.as_deref(),
+            Some(&self.session_id),
+            self.request_session_id.as_ref(),
+            self.forked_from.is_some() || self.ids().chain().agent.is_some(),
+        )
     }
 
-    /// The session a forked session's copy was copied from: `forkedFrom`'s, or on a headless
-    /// fork's copy of an answer the one that asked for it.
+    /// The original session named by `forkedFrom` or by the request for a copied answer.
     fn fork_parent(&self) -> Option<&NativeId> {
         self.forked_from
             .as_ref()
             .and_then(|from| from.session_id.as_ref())
-            .or(self.request_session_id.as_ref())
+            .or_else(|| self.copied_request())
     }
 
     /// Claude Code 2.1.312 gives the parent's subagent block a fresh message UUID at the root of
@@ -1565,7 +1573,7 @@ impl Line<'_> {
         if rendered.is_empty() {
             return MapOutcome::Malformed;
         }
-        if entry.is_fork_copy(self.record.raw()) {
+        if is_fork_copy(self.record.raw(), entry.forked_from.as_ref()) {
             // A copy of a kind another module counts, a hook run's attachment, is that module's to
             // count, and its rule writes nothing from a copy.
             let is_counted_here = matches!(
@@ -1636,7 +1644,16 @@ impl Line<'_> {
         })))
     }
 
-    fn assistant(&self, entry: &Entry) -> Vec<CoreRow> {
+    fn assistant(&self, entry: &Entry) -> MapOutcome {
+        if let Some(requester) = entry.copied_request() {
+            // The fork can outlive the original. Its copy has the same call id and
+            // counts, but the file offset and current prompt belong to the fork.
+            let Some(call) = entry.written_call() else {
+                return MapOutcome::Skipped(FORK_COPY);
+            };
+            let rows = self.call(entry, call, requester);
+            return MapOutcome::Mapped(MappedRows::new(rows).expect("a call").copy_of(FORK_COPY));
+        }
         let mut rows = vec![self.session(entry)];
         rows.extend(self.branch_event(entry));
         let call = entry.written_call();
@@ -1654,14 +1671,14 @@ impl Line<'_> {
             rows.extend(self.error(entry));
         }
         if let Some(call) = call {
-            rows.extend(self.call(entry, call));
+            rows.extend(self.call(entry, call, entry.ids().chain().session));
         }
         rows.extend(
             entry
                 .answer_end_status()
                 .and_then(|status| self.turn_end(entry, status)),
         );
-        rows
+        MapOutcome::Mapped(MappedRows::new(rows).expect("a session row"))
     }
 
     /// The API error an `isApiErrorMessage` line reports, a request that failed for good or a
@@ -1753,15 +1770,16 @@ impl Line<'_> {
     }
 
     /// The call row, and from a stop line its end fact and iterations.
-    fn call(&self, entry: &Entry, call: WrittenCall<'_>) -> Vec<CoreRow> {
+    fn call(&self, entry: &Entry, call: WrittenCall<'_>, requester: &NativeId) -> Vec<CoreRow> {
         let id = call.id();
         let WrittenCall {
             message,
             request_id,
             usage,
         } = call;
-        let session = session_id(entry.ids().chain().session);
-        let turn = self.turn(entry);
+        let session = session_id(requester);
+        let is_own = requester == entry.ids().chain().session;
+        let turn = is_own.then(|| self.turn(entry)).flatten();
         // Only a stop line's output counts are final.
         let has_stopped = message.stop_reason.is_some();
         // A cut reply's stop line has empty `iterations` ([`EMPTY_ITERATIONS`]) and still holds the
@@ -1791,7 +1809,7 @@ impl Line<'_> {
                 .attribution_agent
                 .as_deref()
                 .and_then(|agent| agent.parse().ok()),
-            source_offset: self.source_offset,
+            source_offset: self.source_offset.filter(|_| is_own),
             requested_model: entry.requested_model.clone(),
             served_model: message.model.clone(),
             reasoning_effort: entry.effort.clone(),

@@ -67,6 +67,8 @@ pub enum Trouble {
     /// or a rollout's own settings and its first turn's start. Each reply still names the session
     /// that asked for it.
     UnmarkedFork,
+    /// An interactive fork whose copies name neither the original line nor the requesting session.
+    InteractiveForkWithoutRequester,
     /// A fork that lost its first line, the one that says whose lines it copies.
     ForkWithoutFirstLine,
     /// A later turn asks another model.
@@ -130,6 +132,7 @@ impl Trouble {
                 Self::ClockStepInHeadlessRun,
                 Self::AbsurdCounts,
                 Self::MissingRequestId,
+                Self::InteractiveForkWithoutRequester,
             ],
             Harness::Codex => &[
                 Self::Subagent,
@@ -190,19 +193,13 @@ pub const MISCOUNTED: &[Miscount] = &[
     },
     Miscount {
         harness: Harness::ClaudeCode,
-        troubles: &[Trouble::HeadlessFork, Trouble::ClockStep],
-        instead: "a copy dated after the fork's queued prompt is taken for the fork's own, which gets the \
-         original's calls when its file is read first",
+        troubles: &[Trouble::InteractiveForkWithoutRequester],
+        instead: "in 2.1.302, 2.1.310, 2.1.316, 2.1.319 and 2.1.325 the copies name no requesting \
+         session. In one scan the first file gets the call. Separate scans can count it twice",
     },
     Miscount {
         harness: Harness::ClaudeCode,
         troubles: &[Trouble::ForkedSubagent],
-        instead: "its copies are taken for the fork's own, which gets the original's calls when its file is \
-         read first",
-    },
-    Miscount {
-        harness: Harness::ClaudeCode,
-        troubles: &[Trouble::UnmarkedFork],
         instead: "its copies are taken for the fork's own, which gets the original's calls when its file is \
          read first",
     },

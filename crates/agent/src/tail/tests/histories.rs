@@ -12,8 +12,8 @@ use opentelemetry_proto::tonic::common::v1::{KeyValue, any_value};
 use scry_harness_claude_code::ClaudeCode;
 use scry_harness_codex::Codex;
 use scry_known_totals::{
-    Harness as HarnessName, History, HistoryFile, MISCOUNTED, Model, Random, Tokens, Totals,
-    Trouble, is_miscounted,
+    CountedFiles, Harness as HarnessName, History, HistoryFile, MISCOUNTED, Model, Random, Tokens,
+    Totals, Trouble, is_miscounted,
 };
 use scry_pipeline::{Normalizer, RawLog, RawRecord, RawSignal, envelope, test_util};
 use scry_schema::{CoreRow, EventId, HarnessKind, HostId, ModelId, NativeId, Owner, SessionId};
@@ -263,6 +263,52 @@ fn session_id(harness: HarnessName, session: &str) -> SessionId {
     let kind: HarnessKind = harness.as_str().parse().expect("a harness kind");
     let native: NativeId = session.parse().expect("a native id");
     SessionId::derive(Owner::Harness(&kind), &[&native])
+}
+
+/// Check every writer of a request, before deduplication could hide a second session claiming it.
+#[test]
+fn recorded_calls_belong_to_the_sessions_the_counter_found() {
+    for (name, harness) in HarnessName::ALL.into_iter().zip(harnesses()) {
+        assert_eq!(name.as_str(), harness.def().kind.as_str());
+        let normalizers = harness.normalizers();
+        let recordings = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../harnesses")
+            .join(name.as_str())
+            .join("tests/recordings");
+        for scenario in test_util::recorded_scenarios(&recordings) {
+            let files = test_util::recorded_files(&*harness, &scenario);
+            let records = files.iter().flat_map(|file| file.records(&*harness));
+            let mut writers = HashSet::new();
+            for record in records {
+                for row in test_util::rows(&normalizers, &record) {
+                    if let CoreRow::LlmCall(call) = row {
+                        writers.insert((call.request_id.to_string(), call.step.session_id));
+                    }
+                }
+            }
+            let files = files.into_iter().map(|file| HistoryFile {
+                path: file.path,
+                bytes: file.text.into_bytes(),
+            });
+            let counted = CountedFiles::of(name, files);
+            for call in counted.calls {
+                assert!(
+                    writers.remove(&(call.id, session_id(name, &call.session))),
+                    "{}",
+                    scenario.display()
+                );
+            }
+            let unmarked = ["2.1.302", "2.1.310", "2.1.316", "2.1.319", "2.1.325"]
+                .iter()
+                .any(|version| scenario.ends_with(Path::new(version).join("fork")));
+            assert_eq!(
+                writers.len(),
+                usize::from(unmarked),
+                "{}: {writers:?}",
+                scenario.display()
+            );
+        }
+    }
 }
 
 /// What `history`'s sessions add up to.

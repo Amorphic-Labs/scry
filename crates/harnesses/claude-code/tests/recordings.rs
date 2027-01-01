@@ -1,13 +1,16 @@
 //! Recorded sessions of each version, which `just record` makes with a stand-in for the model's
 //! API: scry reads every record and counts the replies the session files hold as they were sent.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use scry_harness_claude_code::ClaudeCode;
+use scry_pipeline::Harness;
+use scry_pipeline::fixture::counted_calls;
 use scry_pipeline::test_util::{
-    recorded_files, recorded_scenarios, recording_problems, write_changed, write_recording,
+    recorded_files, recorded_scenarios, recording_problems, rows, write_changed, write_recording,
 };
+use scry_schema::{CoreRow, Owner, SessionId};
 use serde_json::Value;
 
 fn committed() -> PathBuf {
@@ -35,17 +38,17 @@ fn sent_in(scenario: &Path) -> Vec<Value> {
 }
 
 /// Each count of Claude Code's own total, under the stand-in's name for it.
-const TOTALS: [(&str, &str); 6] = [
+const TOTALS: [(&str, &str); 7] = [
     ("input_uncached", "inputTokens"),
     ("cache_read", "cacheReadInputTokens"),
-    ("cache_write_5m", "cacheCreationEphemeral5mInputTokens"),
-    ("cache_write_1h", "cacheCreationEphemeral1hInputTokens"),
     ("output", "outputTokens"),
     ("output_reasoning", "thinkingTokens"),
+    ("cache_write", "cacheCreationInputTokens"),
+    ("cache_write_5m", "cacheCreationEphemeral5mInputTokens"),
+    ("cache_write_1h", "cacheCreationEphemeral1hInputTokens"),
 ];
 
-/// The scenarios whose last `cost-state`, Claude Code's own total of a session's tokens, isn't
-/// every reply the stand-in sent.
+/// The scenarios whose last `cost-state` differs from the replies Claude Code includes in it.
 ///
 /// That total also holds the calls no line of a transcript names, which scry doesn't count
 /// ([`scry_misses_only_the_calls_for_titles_and_compactions`]). So when it is every reply sent and
@@ -67,9 +70,30 @@ fn total_problems(recordings: &Path) -> Vec<String> {
         if scenario.ends_with("killed") && last.is_none() {
             continue;
         }
-        let replies = sent_in(&scenario);
-        for (at, (name, field)) in TOTALS.into_iter().enumerate() {
-            let counts = replies.iter().map(|reply| reply["tokens"][name].as_u64());
+        // Older cost-state records combine cache lifetimes and omit interrupted calls.
+        // The transcript checks still require both lifetimes and every interrupted input.
+        let patch = scenario
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|version| version.to_str()?.strip_prefix("2.1.")?.parse::<u32>().ok());
+        let mut replies = sent_in(&scenario);
+        if patch.is_some_and(|p| p <= 325) {
+            replies.retain(|reply| reply["kind"] != "cut");
+        }
+        let totals = if patch.is_some_and(|p| p <= 310) {
+            &TOTALS[..5]
+        } else {
+            &TOTALS[..]
+        };
+        for (at, &(name, field)) in totals.iter().enumerate() {
+            let counts = replies.iter().map(|reply| {
+                let tokens = &reply["tokens"];
+                if name == "cache_write" {
+                    Some(tokens["cache_write_5m"].as_u64()? + tokens["cache_write_1h"].as_u64()?)
+                } else {
+                    tokens[name].as_u64()
+                }
+            });
             let sent: u64 = counts.clone().flatten().sum();
             let total = last.map(|last| last[at]);
             // Claude Code estimates the count of a reply that ended before naming it.
@@ -97,6 +121,58 @@ fn total(model_usage: &Value, field: &str) -> u64 {
 #[test]
 fn every_recording_is_read_in_full() {
     assert_read_in_full(&committed());
+}
+
+/// Each side of a fork asks once. Without a marker the fork also writes the original's
+/// call under its own session. The first file wins in one scan and separate scans can count both.
+#[test]
+fn only_unmarked_forks_claim_the_originals_call() {
+    let harness = ClaudeCode::default();
+    let normalizers = harness.normalizers();
+    let unmarked = ["2.1.302", "2.1.310", "2.1.316", "2.1.319", "2.1.325"];
+    for scenario in recorded_scenarios(&committed()) {
+        if !(scenario.ends_with("fork") || scenario.ends_with("script")) {
+            continue;
+        }
+        // Count by the session that would be charged. A copy can supply the original's
+        // call even when the original file is gone.
+        let mut claims = BTreeMap::new();
+        let mut per_file = Vec::new();
+        for file in recorded_files(&harness, &scenario) {
+            let native = harness.file_session(&file.path).expect("a session file");
+            let session = SessionId::derive(Owner::Harness(&harness.def().kind), &[&native]);
+            let mut last = None;
+            let records = file.records(&harness);
+            per_file.push(counted_calls(&normalizers, &records).len());
+            for record in &records {
+                for row in rows(&normalizers, record) {
+                    if let CoreRow::LlmCall(call) = row {
+                        last = Some(call.step.session_id);
+                        claims
+                            .entry(call.step.session_id)
+                            .or_insert_with(BTreeSet::new)
+                            .insert(call.request_id);
+                    }
+                }
+            }
+            assert_eq!(last, Some(session), "{}", scenario.display());
+        }
+        // Interactive forks retain a billable copy even if only the fork survives.
+        per_file.sort_unstable();
+        let written = if scenario.ends_with("fork") {
+            [1, 2]
+        } else {
+            [1, 1]
+        };
+        assert_eq!(per_file, written, "{}", scenario.display());
+        let mut counts: Vec<_> = claims.values().map(BTreeSet::len).collect();
+        counts.sort_unstable();
+        let claims_copy = unmarked
+            .iter()
+            .any(|version| scenario.ends_with(Path::new(version).join("fork")));
+        let expected = if claims_copy { [1, 2] } else { [1, 1] };
+        assert_eq!(counts, expected, "{}", scenario.display());
+    }
 }
 
 /// Claude Code writes no line for the call that names a session or sums one up for a compaction, so
