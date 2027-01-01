@@ -410,6 +410,7 @@ pub const fn sorts_by_session(table: CoreTable) -> bool {
         | CoreTable::Message
         | CoreTable::ContentMessages
         | CoreTable::ContentExtraFields
+        | CoreTable::CallCopy
         | CoreTable::UncountedRecord
         | CoreTable::ToolCall
         | CoreTable::ToolCallEnd
@@ -3695,6 +3696,7 @@ per_core_table! {
     Error => CoreError,
     ContentErrors => ContentError,
     ContentExtraFields => ContentExtraField,
+    CallCopy => CallCopy,
     UncountedRecord => UncountedRecord,
     QuotaSample => QuotaSample,
     ScryMetric => ScryMetric,
@@ -3735,6 +3737,7 @@ impl TurnColumn {
             | CoreTable::ContentToolResults
             | CoreTable::ContentErrors
             | CoreTable::ContentExtraFields
+            | CoreTable::CallCopy
             | CoreTable::UncountedRecord
             | CoreTable::ToolCallShell
             | CoreTable::QuotaSample

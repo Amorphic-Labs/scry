@@ -230,6 +230,32 @@ impl EventId {
 }
 
 impl EventId {
+    /// A holder's observation of a source record. A retry may have a different
+    /// raw block number. A record can supply several observations and each
+    /// model observation can have iterations of its own.
+    pub fn for_call_copy(
+        stream: &StreamName,
+        session: SessionId,
+        offset: Option<u64>,
+        record: &RecordDigest,
+        slot: u64,
+        part: u32,
+    ) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(CoreTable::CallCopy.entity().as_bytes());
+        hasher.update([KEY_SEPARATOR]);
+        hasher.update(stream.as_str().as_bytes());
+        hasher.update([KEY_SEPARATOR]);
+        hasher.update(session.as_bytes());
+        hasher.update(record.0);
+        if let Some(offset) = offset {
+            hasher.update(offset.to_le_bytes());
+        }
+        hasher.update(slot.to_le_bytes());
+        hasher.update(part.to_le_bytes());
+        Self::from_bytes(first_16(&hasher.finalize()))
+    }
+
     /// A `core_uncounted_record` row's id: the first 16 bytes of SHA-256 over
     /// `uncounted_record␟<stream>␟<session>␟<offset>␟<reason>␟<record>`, where `session` is as in
     /// [`Self::for_extra_field`], `offset` where the record's line starts in its file (empty for a

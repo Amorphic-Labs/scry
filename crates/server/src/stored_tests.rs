@@ -9,6 +9,7 @@
 )]
 
 mod compaction;
+mod copies;
 mod deletions;
 mod expiry;
 mod purge;
@@ -7950,7 +7951,8 @@ impl Replaying {
     async fn normalize(&self, harness: &Arc<dyn Harness>) {
         let scans = Scan::for_harness(harness, &self.live, blocks(8));
         let owner = ExtId::from(&harness.def().kind);
-        self.run_scans(&scans, &owner, &harness.normalizers()).await;
+        self.run_scans(&scans, &owner, &harness.storage_normalizers())
+            .await;
     }
 
     /// Runs `connector`'s scan passes as [`Self::normalize`] runs a harness's.
@@ -8395,8 +8397,11 @@ impl Replaying {
             .insert_session_blocks(&session_blocks(&**harness, RawTable::Logs, &records), &plan)
             .await
             .expect("indexes");
-        let normalizers: Vec<Arc<dyn Normalizer>> =
-            harness.normalizers().into_iter().map(Arc::from).collect();
+        let normalizers: Vec<Arc<dyn Normalizer>> = harness
+            .storage_normalizers()
+            .into_iter()
+            .map(Arc::from)
+            .collect();
         let MappedRange { tables, counts, .. } = MappedRange::from_records(
             &normalizers,
             Some(&**harness),

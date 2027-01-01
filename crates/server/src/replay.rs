@@ -491,7 +491,7 @@ impl OwnerReplay {
         Self::new(
             ExtId::from(&harness.def().kind),
             Some(Arc::clone(harness)),
-            harness.normalizers(),
+            harness.storage_normalizers(),
             harness.linkers(),
         )
     }
@@ -600,7 +600,13 @@ impl OwnerReplay {
     /// Whether `record` is `scope`'s: of its tenant, and of one of its sessions or, for a block
     /// step's scope, of none.
     fn is_in_scope(&self, record: &RawRecord, scope: &ReplayScope) -> bool {
-        record.tenant_id == scope.tenant_id() && scope.has_session(self.session_of(record))
+        record.tenant_id == scope.tenant_id()
+            && (scope.has_session(self.session_of(record))
+                || self
+                    .harness
+                    .as_ref()
+                    .and_then(|h| h.call_holder(record))
+                    .is_some_and(|s| scope.has_session(Some(s))))
     }
 
     /// The scope of a block step of `tenant_id`'s records in `blocks` of `raw_table`, the rows
@@ -2922,10 +2928,19 @@ impl<'r> Writer<'r> {
         let (stores, scope) = (self.stores, self.scope);
         let (normalizers, harness) = (owner.normalizers.clone(), owner.harness.clone());
         let mut counts = self.counts.remove(&table).unwrap_or_default();
+        let sessions = match scope {
+            ReplayScope::Sessions { session_ids, .. } => Some(session_ids.clone()),
+            _ => None,
+        };
         let (mapped, counts) = run_off_workers(move || {
-            let mapped = map_records(&normalizers, &records, &mut counts, |record| {
-                record_session(harness.as_deref()?, record)
-            });
+            let mapped = map_records(
+                &normalizers,
+                &records,
+                &mut counts,
+                harness.as_deref(),
+                None,
+                sessions.as_deref(),
+            );
             (mapped, counts)
         })
         .await;

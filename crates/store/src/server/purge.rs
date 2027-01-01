@@ -1459,7 +1459,7 @@ fn sessions_params(tenant: TenantId, sessions: &[SessionId]) -> impl Fn(Query) -
 
 /// Each table a session's rows sit in, beside the link batches, with the condition picking the
 /// session's rows by the `{session:String}` parameter: every core and content table, whatever
-/// stream wrote the row, the session index and the derived tables, without the call lines when
+/// stream wrote the row, the session index and the derived tables, without the call lines and copies when
 /// `usage` keeps them.
 fn session_tables(usage: StoredUsage) -> impl Iterator<Item = (PurgedTable, String)> {
     CoreTable::ALL
@@ -1476,7 +1476,10 @@ fn session_tables(usage: StoredUsage) -> impl Iterator<Item = (PurgedTable, Stri
                 .map(|table| (table, session_condition("session_id"))),
         )
         .filter(move |(table, _)| match usage {
-            StoredUsage::Kept => *table != PurgedTable::CallLine,
+            StoredUsage::Kept => !matches!(
+                table,
+                PurgedTable::CallLine | PurgedTable::Core(CoreTable::CallCopy)
+            ),
             StoredUsage::Deleted => true,
         })
 }

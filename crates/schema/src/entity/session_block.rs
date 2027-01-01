@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::class::Column;
 use crate::{HarnessKind, RawTable, SessionId, StreamName, TenantId};
 
-/// One block's records of one stream that a harness's ids place in one session, or in none, or
+/// One block's records of one stream that name a requester or copy holder, or no session, or
 /// that name none and came from a file named after the session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionBlockRow {
@@ -16,7 +16,7 @@ pub struct SessionBlockRow {
     pub tenant_id: TenantId,
     /// The harness whose records these are.
     pub harness: HarnessKind,
-    /// The session the harness's ids name; `None` for records that name none, such as a quota
+    /// The session the harness's ids name or the session holding a copy; `None` for records that name none, such as a quota
     /// poll or a Codex span other than `codex.sampling`.
     pub session_id: Option<SessionId>,
     /// The raw table the block is in.

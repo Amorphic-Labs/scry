@@ -265,6 +265,87 @@ fn check_totals(
     }
 }
 
+#[tokio::test]
+async fn storage_keeps_versions_and_ordered_iterations_across_retries() {
+    let readers: Vec<_> = harnesses()
+        .iter()
+        .flat_map(|h| h.storage_normalizers())
+        .filter(|n| n.reads_whole_stream())
+        .collect();
+    let mut parts = 0;
+    let mut totals = 0;
+    for (name, trouble) in [
+        (HarnessName::ClaudeCode, Trouble::Advisor),
+        (HarnessName::ClaudeCode, Trouble::Fork),
+        (HarnessName::Codex, Trouble::OlderRelease),
+        (HarnessName::Codex, Trouble::Fork),
+    ] {
+        let history = History::invent(name, &[trouble], 0);
+        let mut import = Import::new();
+        import.write_history(name, &history);
+        import.read().await;
+        for raw in import.records {
+            let raw = raw.readable();
+            let rows = test_util::rows(&readers, &raw);
+            let mut retry = raw.clone().into_owned();
+            retry.block += 1;
+            let ids =
+                |rows: &[CoreRow]| rows.iter().map(|r| r.header().event_id).collect::<Vec<_>>();
+            let events = ids(&rows);
+            assert_eq!(events, ids(&test_util::rows(&readers, &retry)));
+            assert_eq!(events.iter().collect::<HashSet<_>>().len(), rows.len());
+            let observations: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let CoreRow::CallCopy(copy) = row else {
+                        panic!("only copies")
+                    };
+                    copy.as_ref()
+                })
+                .collect();
+            let lines = read(&raw);
+            let bases: Vec<_> = observations.iter().filter(|row| row.part == 0).collect();
+            assert_eq!(bases.len(), lines.len());
+            for (row, line) in bases.into_iter().zip(lines) {
+                assert_eq!(row.source_id, row.header.event_id);
+                assert_eq!(row.session_id, line.session);
+                assert_eq!(row.header.ts, line.at);
+                let scry_count::Held::Model(call) = line.holds else {
+                    continue;
+                };
+                assert_eq!(row.call_id, Some(call.id.event()));
+                assert_eq!(row.model, call.model);
+                assert_eq!(row.output, call.tokens.map(|t| u64::from(t.0[4])));
+                assert_eq!(row.output_reasoning, u64::from(call.reasoning));
+                assert_eq!(row.source, call.source);
+                match call.id {
+                    CallKey::Request { message, .. } => assert_eq!(row.message_key, message),
+                    CallKey::Message { line, .. } => assert_eq!(row.line_key, line),
+                    CallKey::RunningTotal { offset, .. } => {
+                        assert_eq!(row.source_offset, Some(offset));
+                        totals += 1;
+                    }
+                }
+                let mut iterations: Vec<_> = observations
+                    .iter()
+                    .filter(|r| r.source_id == row.source_id && r.part > 0)
+                    .collect();
+                iterations.sort_by_key(|r| r.part);
+                assert_eq!(iterations.len(), call.parts.len());
+                for (number, (iteration, (model, tokens))) in
+                    (1..).zip(iterations.into_iter().zip(call.parts))
+                {
+                    assert_eq!(iteration.part, number);
+                    assert_eq!(iteration.model, model);
+                    assert_eq!(iteration.output, Some(u64::from(tokens.0[4])));
+                    parts += 1;
+                }
+            }
+        }
+    }
+    assert!(parts > 0 && totals > 0);
+}
+
 #[test]
 fn copies_in_transcripts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/copies");

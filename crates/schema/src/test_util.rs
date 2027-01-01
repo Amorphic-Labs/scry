@@ -118,6 +118,7 @@ pub fn row_json(row: &CoreRow) -> serde_json::Value {
         CoreRow::Error(row) => json(row),
         CoreRow::ContentErrors(row) => json(row),
         CoreRow::ContentExtraFields(row) => json(row),
+        CoreRow::CallCopy(row) => json(row),
         CoreRow::UncountedRecord(row) => json(row),
         CoreRow::QuotaSample(row) => json(row),
         CoreRow::ScryMetric(row) => json(row),

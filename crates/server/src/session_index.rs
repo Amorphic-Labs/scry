@@ -18,7 +18,7 @@ use crate::normalize::streams_by_table;
 /// the current version's rows; raise it whenever a harness's `ids` would place a stored record
 /// in another session, or [`record_text_session`] a line that names none. The runner also
 /// rebuilds new streams, which have no recorded version yet.
-pub(crate) const SESSION_INDEX_VERSION: u32 = 5;
+pub(crate) const SESSION_INDEX_VERSION: u32 = 6;
 
 /// Deletes the recorded index version of every stream none of `harnesses`' normalizers read, so
 /// the runner rebuilds a stream that a later start reads again: its scan skips the stream's
@@ -50,7 +50,12 @@ pub(crate) fn session_blocks(
 ) -> Vec<SessionBlockRow> {
     let mut index = SessionBlocks::default();
     for record in records {
-        index.add(harness, record);
+        index.add(
+            harness,
+            record,
+            record_session(harness, record),
+            harness.call_holder(record),
+        );
     }
     index.into_rows(harness, table)
 }
@@ -62,18 +67,28 @@ type BlockKey = (TenantId, Option<SessionId>, StreamName, u64);
 pub(crate) struct SessionBlocks(BTreeMap<BlockKey, (u64, DateTime<Utc>)>);
 
 impl SessionBlocks {
-    /// Counts one record in the session `harness`'s ids name, which it returns, or in none. A
-    /// record that names none also lists its block, without a count, under the session its file is
-    /// named after: that session's purge deletes it, and no replay reads it as the session's.
-    pub(crate) fn add(&mut self, harness: &dyn Harness, record: &RawRecord) -> Option<SessionId> {
-        let session = record_session(harness, record);
+    /// List the record for its session and, when different, for its copy's holder.
+    /// A nameless line also lists its file's session for purge alone.
+    pub(crate) fn add(
+        &mut self,
+        harness: &dyn Harness,
+        record: &RawRecord,
+        session: Option<SessionId>,
+        holder: Option<SessionId>,
+    ) {
         self.list(record, session, 1);
+        // A fork must find its copy on replay, even when the original's
+        // conversation reader counts this record under the requester.
+        if let Some(holder) = holder
+            && Some(holder) != session
+        {
+            self.list(record, Some(holder), 1);
+        }
         if session.is_none()
             && let Some(of_file) = record_text_session(harness, record)
         {
             self.list(record, Some(of_file), 0);
         }
-        session
     }
 
     /// Adds `count` to the records of `session` in `record`'s block, and its time.

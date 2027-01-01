@@ -49,7 +49,7 @@ impl Replaying {
             (
                 Scan::for_harness(harness, &self.live, blocks(8)),
                 ExtId::from(&harness.def().kind),
-                harness.normalizers(),
+                harness.storage_normalizers(),
             ),
             (
                 Scan::for_connector(&connector, &self.live, blocks(8)),
@@ -617,6 +617,32 @@ async fn sessions_of_a_restored_backup_that_were_deleted_since_are_deleted_again
     assert_eq!(r.tables_holding(&word).await, Vec::<String>::new());
     assert_eq!(r.titles("b").await, ["v1:z"]);
     assert_eq!(r.counted_output("a").await, 70, "its usage was kept");
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_deletion_keeps_copies_only_while_it_keeps_usage() {
+    let r = Replaying::new("deletions-copies").await;
+    let harness = events_harness(1);
+    let (_, deletions) = following();
+    r.insert(&["a:1:x"]).await;
+    r.normalize(&harness).await;
+    r.write_rows("a", "INSERT INTO core_call_copy (tenant_id, event_id, ts, session_id, source_id, kind, stream, output) \
+        SELECT {tenant:UUID}, unhex({event:String}), toDateTime64('2026-01-02 03:04:05', 9), \
+        unhex({session:String}), unhex({event:String}), 'request', 'test-replay.events', 5").await;
+    let purging = runner(&harness).with_deletions(&deletions);
+    for drop_usage in [false, true] {
+        assert_eq!(
+            r.ask_purge(&deletions, "a", drop_usage).await,
+            StatusCode::ACCEPTED
+        );
+        r.replay(&purging).await;
+        let rows = r.stored_session_rows("a", &[]).await;
+        assert_eq!(
+            rows.get("core_call_copy").copied(),
+            (!drop_usage).then_some(1)
+        );
+    }
 }
 
 #[tokio::test]

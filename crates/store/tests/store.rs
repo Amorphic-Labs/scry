@@ -772,6 +772,36 @@ impl Fixture {
         ]
     }
 
+    fn call_copy(&self) -> CoreRow {
+        let header = self.at("synthetic.transcript");
+        CoreRow::CallCopy(Box::new(scry_schema::CallCopyRow {
+            source_id: header.event_id,
+            header,
+            session_id: self.session,
+            kind: scry_schema::CallCopyKind::RunningTotal,
+            call_id: Some(self.call.into()),
+            message_key: 0,
+            line_key: 0,
+            source_offset: Some(1 << 34),
+            part: 0,
+            model: Some(parsed("demo")),
+            input_uncached: Some(1),
+            cache_read: Some(2),
+            cache_write_5m: Some(0),
+            cache_write_1h: Some(4),
+            output: Some(5),
+            cache_write_unspecified: Some(3),
+            output_reasoning: 2,
+            source: scry_schema::UsageSource::Recorded,
+            origin: scry_schema::CallOrigin::Retimed,
+            is_finished: true,
+            copied_from: Some(SessionId::from_bytes(random_bytes())),
+            speed: Some(scry_schema::Speed::Fast),
+            service_tier: Some(parsed("priority")),
+            region: Some(parsed("us")),
+        }))
+    }
+
     /// The rows of the session that belong to no step: a quota sample, scry's own and a harness's
     /// metric points, a host's name, an artifact and an extra field. scry's own point and host name
     /// never name a session, but their columns hold one as a quota sample's does.
@@ -847,6 +877,7 @@ impl Fixture {
                 "message.brand_new[].text".to_owned(),
                 r#"["héllo"]"#.to_owned(),
             ))),
+            self.call_copy(),
             CoreRow::UncountedRecord(Box::new(scry_schema::UncountedRecordRow {
                 header: self.at("synthetic.transcript"),
                 session_id: Some(session),
@@ -4650,6 +4681,7 @@ fn with_tenant(mut row: CoreRow, tenant: TenantId) -> CoreRow {
         CoreRow::Error(r) => &mut r.header,
         CoreRow::ContentErrors(r) => &mut r.header,
         CoreRow::ContentExtraFields(r) => &mut r.header,
+        CoreRow::CallCopy(r) => &mut r.header,
         CoreRow::UncountedRecord(r) => &mut r.header,
         CoreRow::QuotaSample(r) => &mut r.header,
         CoreRow::ScryMetric(r) => &mut r.header,
