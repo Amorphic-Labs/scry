@@ -2130,6 +2130,7 @@ dependencies = [
  "axum",
  "backon",
  "base64 0.22.1",
+ "chrono",
  "flate2",
  "libc",
  "opentelemetry-proto",
@@ -2138,6 +2139,8 @@ dependencies = [
  "rustc-hash",
  "rustix",
  "scry-harness-claude-code",
+ "scry-harness-codex",
+ "scry-known-totals",
  "scry-pipeline",
  "scry-sanitizer",
  "scry-schema",
@@ -2432,6 +2435,14 @@ dependencies = [
  "scry-sanitizer",
  "scry-schema",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "scry-known-totals"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "chrono",
  "serde_json",
 ]
 

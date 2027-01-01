@@ -1,6 +1,7 @@
 //! The workspace's dependency rules: harnesses, connectors and features depend only on stem
-//! crates, and only `scry-server` and `scry-cli` depend on `scry-store`, apart from the store's
-//! own tests and the integration tests of stem and leaf crates (AGENTS.md, Layout).
+//! crates, only `scry-server` and `scry-cli` depend on `scry-store`, apart from the store's own
+//! tests and the integration tests of stem and leaf crates, and `scry-known-totals` depends on no
+//! other crate (AGENTS.md, Layout).
 
 use std::path::Path;
 use std::process::Command;
@@ -18,6 +19,8 @@ const STEM: &[&str] = &[
 const LEAF_FOLDERS: &[&str] = &["crates/harnesses", "crates/connectors", "crates/features"];
 const STORE: &str = "scry-store";
 const STORE_USERS: &[&str] = &["scry-server", "scry-cli"];
+/// What a test expects scry to count, which must not come from scry's own code.
+const KNOWN_TOTALS: &str = "scry-known-totals";
 
 /// The workspace's `cargo metadata`, without its external crates' packages. Each package's
 /// `dependencies` lists every kind: normal, dev and build.
@@ -128,4 +131,22 @@ fn only_the_server_and_cli_depend_on_the_store() {
         "only {STORE_USERS:?} may depend on {STORE}, and the stem and leaf crates only for \
          their integration tests: {violations:#?}"
     );
+}
+
+#[test]
+fn the_known_totals_depend_on_no_other_crate() {
+    let metadata = metadata();
+    let packages = metadata["packages"].as_array().expect("a package list");
+    let members: Vec<&str> = packages.iter().filter_map(|p| p["name"].as_str()).collect();
+    let package = packages
+        .iter()
+        .find(|package| package["name"] == KNOWN_TOTALS)
+        .expect("a workspace member");
+
+    let (_, deps) = dependencies(package);
+    let shared: Vec<&str> = deps
+        .map(|(dep, _)| dep)
+        .filter(|dep| members.contains(dep))
+        .collect();
+    assert!(shared.is_empty(), "{KNOWN_TOTALS} depends on {shared:?}");
 }
