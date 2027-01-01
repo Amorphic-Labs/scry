@@ -2364,6 +2364,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "chrono",
  "proptest",
+ "rustix",
  "scry-pipeline",
  "scry-sanitizer",
  "scry-schema",

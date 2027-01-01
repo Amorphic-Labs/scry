@@ -28,6 +28,66 @@ use crate::{
     fields,
 };
 
+/// The file's state immediately after a write at the Unix epoch.
+pub fn state_after_write(file: &crate::TurnFold) -> scry_schema::SessionState {
+    let now = chrono::DateTime::UNIX_EPOCH;
+    crate::session_state(
+        &crate::StateFacts {
+            file: Some(file),
+            file_modified: Some(now),
+            hooks: &crate::HookFold::default(),
+            live: crate::Liveness::Unseen,
+            looked_at: None,
+        },
+        now,
+    )
+}
+
+/// Checks that a subagent's permission hook shares its stored id and its call's digest.
+pub fn check_live_hooks(harness: &dyn Harness) {
+    use crate::{HookFact, HookFold, Liveness, StateFacts, session_state};
+    use chrono::{DateTime, TimeDelta};
+    use scry_schema::SessionState;
+    let at = DateTime::UNIX_EPOCH;
+    let event = |name: &str, call: Option<&str>| {
+        let payload = serde_json::json!({"hook_event_name":name,"session_id":"parent","agent_id":"child","tool_use_id":call,"tool_name":"Bash","tool_input":{"command":"ls"}});
+        let (session, fact) = harness
+            .hook_fact(
+                &serde_json::to_vec(&payload).expect("a JSON hook"),
+                &"hook".parse().expect("a hook id"),
+                at,
+            )
+            .expect("a hook for the child");
+        assert_eq!(session.as_str(), "child");
+        fact
+    };
+    let ask = event("PermissionRequest", None);
+    let id = EventId::derive_in(
+        CoreTable::Wait,
+        Owner::Harness(&harness.def().kind),
+        &[&"hook".parse().expect("a native id")],
+    );
+    assert!(matches!(&ask,HookFact::Ask(wait,_,None,Some(_)) if *wait==id));
+    let mut hooks = HookFold::default();
+    hooks.join(ask);
+    let state = |hooks: &HookFold| {
+        session_state(
+            &StateFacts {
+                file: None,
+                file_modified: Some(at),
+                hooks,
+                live: Liveness::Unseen,
+                looked_at: None,
+            },
+            at + TimeDelta::seconds(1),
+        )
+    };
+    assert!(matches!(state(&hooks), SessionState::NeedsApproval { .. }));
+    hooks.join(event("PostToolUse", Some("call")));
+    hooks.join(event("PreToolUse", Some("call")));
+    assert_eq!(state(&hooks), SessionState::Unknown);
+}
+
 /// How the normalize loop counts `record` across `normalizers`: the count of the one normalizer
 /// that counts it, with the record's kind and the setup flag it shows.
 ///

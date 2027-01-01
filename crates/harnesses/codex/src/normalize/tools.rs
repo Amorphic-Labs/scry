@@ -4,6 +4,7 @@
 
 mod category;
 mod hook;
+pub(crate) use hook::hook_fact;
 mod otel;
 mod rollout;
 mod span;

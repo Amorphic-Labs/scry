@@ -8,7 +8,10 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use crate::{HookFact, LiveReader, TurnFold};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use scry_schema::HookId;
 use scry_schema::{ExtId, HarnessKind, HarnessVersion, NativeId, StreamName};
 use serde::{Deserialize, Deserializer};
 use tokio::process::Command;
@@ -20,8 +23,7 @@ use crate::{FileContext, Linker, Normalizer, RawRecord, Source};
 /// normalizers and linking rules, and what it knows about its own install.
 ///
 /// Most of a new harness is a [`HarnessDef`], `ids` and its normalizers; the agent reads the
-/// declared JSONL, OTLP and hook surfaces itself. No method reports a session's live state:
-/// attention learns that a session waits on a person from its core rows.
+/// declared JSONL, OTLP and hook surfaces itself.
 ///
 /// A harness module MUST NOT change the harness's own configuration: `telemetry_plan` only
 /// says what to change. Async methods go through `async_trait`: `async fn` in a trait isn't
@@ -34,6 +36,26 @@ pub trait Harness: Send + Sync {
     /// Updates a file's context from one line read on `surface`, before the line is sent;
     /// the agent stamps the context on the line and every later one.
     fn file_context(&self, surface: &JsonlTail, line: &[u8], ctx: &mut FileContext);
+
+    /// The session named by a transcript or rollout path.
+    fn file_session(&self, _path: &Path) -> Option<NativeId> {
+        None
+    }
+    /// Folds one line in file order, ignoring malformed lines.
+    fn follow(&self, _line: &[u8], _fold: &mut TurnFold) {}
+    /// The session and evidence named by a capture hook.
+    fn hook_fact(
+        &self,
+        _payload: &[u8],
+        _hook_id: &HookId,
+        _at: DateTime<Utc>,
+    ) -> Option<(NativeId, HookFact)> {
+        None
+    }
+    /// Read-only sources of live session snapshots.
+    fn live_readers(&self, _roots: &Roots) -> Vec<Box<dyn LiveReader>> {
+        Vec::new()
+    }
 
     /// The native ids a raw record carries.
     fn ids(&self, raw: &RawRecord) -> NativeIds;

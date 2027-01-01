@@ -18,6 +18,7 @@ mod name;
 mod person;
 mod raw;
 mod session_fact;
+mod session_state;
 mod session_step;
 mod slow_threshold;
 mod subject;
@@ -77,6 +78,9 @@ pub use person::{EmptyPersonError, IdentityKind, PEOPLE_COLUMNS, PEOPLE_TABLE, P
 pub use raw::{RawRef, RawTable};
 pub use session_fact::{
     SESSION_FACT_COLUMNS, SESSION_FACT_TABLE, SESSION_FACTS_CONSUMER, SESSION_FACTS_VERSION,
+};
+pub use session_state::{
+    OwnWork, OwnWorkKind, SessionOutcome, SessionState, StateIcon, StateTone, StateWords,
 };
 pub use session_step::{SESSION_STEP_COLUMNS, SESSION_STEP_TABLE};
 pub use slow_threshold::{SLOW_THRESHOLD_COLUMNS, SLOW_THRESHOLD_TABLE};

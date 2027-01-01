@@ -18,9 +18,9 @@ use scry_schema::{HarnessKind, StreamName};
 pub(crate) use context::{
     COMPACTION_RESPONSE_ID, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW, INHERITED_BY,
     INHERITED_TOKENS, MODEL, THREAD_SERVICE_TIER, TURN_ID, UNNAMED_CALL, USAGE_RECORDS,
-    file_context, release_of,
+    file_context, release_of, update_context,
 };
-pub(crate) use ids::{ItemKind, event_name, ids, otel_ids};
+pub(crate) use ids::{ItemKind, event_name, hook_ids, ids, otel_ids, thread_of};
 pub(crate) use install::{HOOK_EVENTS, LOG_USER_PROMPT, detect, setting_key, telemetry_plan};
 
 use crate::{HOOK, OTEL, ROLLOUT};

@@ -23,6 +23,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+rustix = { workspace = true, features = ["fs", "std"] }
 scry-pipeline = { workspace = true, features = ["test-util"] }
 scry-sanitizer.workspace = true
 scry-schema = { workspace = true, features = ["test-util"] }

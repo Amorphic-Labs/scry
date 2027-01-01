@@ -43,6 +43,24 @@ impl Harness for ClaudeCode {
         capture::file_context(surface, line, ctx);
     }
 
+    fn file_session(&self, path: &std::path::Path) -> Option<scry_schema::NativeId> {
+        let stem = path.file_stem()?.to_str()?;
+        stem.strip_prefix("agent-").unwrap_or(stem).parse().ok()
+    }
+
+    fn follow(&self, line: &[u8], fold: &mut scry_pipeline::TurnFold) {
+        normalize::conversation::follow(line, fold);
+    }
+
+    fn hook_fact(
+        &self,
+        payload: &[u8],
+        hook_id: &scry_schema::HookId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Option<(scry_schema::NativeId, scry_pipeline::HookFact)> {
+        normalize::tools::hook_fact(payload, hook_id, at)
+    }
+
     fn ids(&self, raw: &RawRecord) -> NativeIds {
         capture::ids(raw)
     }

@@ -49,6 +49,23 @@ impl Harness for Codex {
         capture::file_context(surface, line, ctx);
     }
 
+    fn file_session(&self, path: &std::path::Path) -> Option<scry_schema::NativeId> {
+        capture::thread_of(path.to_str()?)
+    }
+
+    fn follow(&self, line: &[u8], fold: &mut scry_pipeline::TurnFold) {
+        normalize::conversation::follow(line, fold);
+    }
+
+    fn hook_fact(
+        &self,
+        payload: &[u8],
+        hook_id: &scry_schema::HookId,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Option<(scry_schema::NativeId, scry_pipeline::HookFact)> {
+        normalize::tools::hook_fact(payload, hook_id, at)
+    }
+
     fn ids(&self, raw: &RawRecord) -> NativeIds {
         capture::ids(raw)
     }
