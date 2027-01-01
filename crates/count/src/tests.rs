@@ -1266,6 +1266,22 @@ fn inherited_totals_count_only_while_their_response_is_missing() {
 }
 
 #[test]
+fn a_fork_can_be_the_only_holder_of_a_response_another_fork_copied_as_a_total() {
+    let total = LlmCallId::from_bytes(*call(2).id.event().as_bytes());
+    let response = version(2, 2, |r| r.origin = copy(1));
+    let inherited = version(3, 3, |r| {
+        r.origin = copy(1);
+        r.id = CallKey::RunningTotal {
+            call: total,
+            offset: 42,
+        };
+    });
+    let result = table(&[response, line(2, 2, Held::CoveredTotal(total)), inherited]);
+    assert_eq!(result.calls(session(2)).len(), 1);
+    assert!(result.calls(session(3)).is_empty());
+}
+
+#[test]
 fn a_response_copied_without_its_turn_keeps_its_original_model() {
     let response = |holder, origin, missing| {
         version(holder, 1, |v| {

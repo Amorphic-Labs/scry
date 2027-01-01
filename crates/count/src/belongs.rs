@@ -1,10 +1,11 @@
 //! Only shared ids need a choice. A small counting filter finds candidates in
 //! two linear scans. Collisions here only add work: the sort compares full ids.
 
-use std::collections::BTreeMap;
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use scry_schema::{EventId, SessionId, UsageSource};
+use scry_schema::{EventId, LlmCallId, SessionId, UsageSource};
 
 use crate::list::{Attribution, Detail, Row};
 use crate::{CallList, ClassId, LineOrigin, Marks};
@@ -118,10 +119,10 @@ fn repeated<T: Copy>(
     hits
 }
 
-fn skip_fallbacks<'a>(
+fn skip_fallbacks(
     list: &CallList,
     decision: &mut Decisions<'_>,
-    find: impl Fn(SessionId) -> Option<&'a CallList>,
+    covered: impl Fn(&LlmCallId) -> bool,
 ) {
     if !list.details.iter().any(|(d, _)| {
         matches!(
@@ -138,16 +139,13 @@ fn skip_fallbacks<'a>(
             LineOrigin::ModelTelemetry => true,
             // A forked subagent can inherit totals without response ids.
             // Count those totals only while the responses are missing.
-            LineOrigin::Copied {
-                from: Some(parent), ..
-            } => {
+            LineOrigin::Copied { .. } => {
                 if let crate::CallKey::RunningTotal { call, .. } = row.id(detail) {
-                    decision.skip[slot] =
-                        find(parent).is_some_and(|p| p.covered.binary_search(&call).is_ok());
+                    decision.skip[slot] = covered(&call);
                 }
                 continue;
             }
-            LineOrigin::Own | LineOrigin::Copied { from: None, .. } | LineOrigin::Telemetry => {
+            LineOrigin::Own | LineOrigin::Telemetry => {
                 continue;
             }
         };
@@ -168,6 +166,14 @@ pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
             .collect(),
         shared: BTreeMap::new(),
     };
+    // The total id includes its thread. A sibling can hold the only surviving
+    // response, so look across holders when a copied total needs a match.
+    let covered = LazyCell::new(|| {
+        lists
+            .iter()
+            .flat_map(|list| list.covered.iter().copied())
+            .collect::<HashSet<_>>()
+    });
     let mut output: Vec<_> = lists
         .iter()
         .enumerate()
@@ -180,7 +186,7 @@ pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
                 ..Decisions::default()
             };
             decision.marks.copied_without_counts = list.copied_without_counts && parent.is_none();
-            skip_fallbacks(list, &mut decision, |id| find(id).map(|p| &*lists[p]));
+            skip_fallbacks(list, &mut decision, |id| covered.contains(id));
             decision
         })
         .collect();
