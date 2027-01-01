@@ -115,6 +115,7 @@ rust-check:
     cargo clippy --workspace --all-targets --locked
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
     just rust-dependencies
+    just promised
     just lints-inherited
     cargo insta test --workspace --test-runner nextest --unreferenced reject --check
 
@@ -316,6 +317,15 @@ lints-inherited:
 # Run Clippy on one crate (`just clippy scry-schema`); warnings fail as in rust-check.
 clippy crate:
     cargo clippy --locked -p "{{crate}}" --all-targets
+
+# The same test, run without the variable by `test scry-cli`, fails when the file is stale.
+# Rewrite the list of config.toml's keys, which scry promises to keep.
+write-promised:
+    SCRY_WRITE_PROMISED=1 cargo nextest run --locked -p scry-cli -E 'test(the_promised_keys_are_the_ones_config_toml_takes)'
+
+# Check that nothing the last release promised is gone without a new minor version.
+promised:
+    deploy/release/promised.sh
 
 # The release workflow's scripts (deploy/release/) and the dependency checks above, against stand-ins
 # for GitHub and crates.io.

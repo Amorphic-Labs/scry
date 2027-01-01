@@ -42,6 +42,7 @@ Commit only fixtures that are synthetic or come from scripted runs, and no real 
 | `just declared-fields` | rewrites the declared fields the data-health scorecard reads (`deploy/data-health/declared-fields.tsv`), after a change to a harness's or connector's fields; scry-cli's test fails while they are stale | ~30 s |
 | `just test-release` | the release workflow's scripts (`deploy/release/`) and the dependency checks, against stand-ins for GitHub and crates.io | seconds |
 | `just rust-dependencies` | the crates' licences, advisories, ages and audits, and unused ones, after a change to `Cargo.toml` or `Cargo.lock` | seconds |
+| `just write-promised` | rewrites the list of `config.toml`'s keys (`crates/cli/promised/config-keys.txt`), which a release promises to keep until the next minor version; scry-cli's test fails while it is stale | ~30 s |
 | `just web-browser` | every route in Chromium on the synthetic data sets at 390, 1280 and 1440 px, as CI's `browser` job runs it | ~15 min |
 | `just hooks` | every pre-commit hook and a secret scan over all tracked files | ~3 s |
 | `just rust-check` / `just web-check` | one stack: everything CI's `rust` or `web` job runs | most of `just check`'s time / about a minute |

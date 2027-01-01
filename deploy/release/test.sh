@@ -217,4 +217,27 @@ list serde 2.0.0
 passes "a list of unaudited crates that got shorter" recipe crate-audits
 list serde 1.0.0 tokio 1.0.0 left-pad 1.0.0
 refuses "a crate that joins the list of unaudited ones" "left-pad" recipe crate-audits
+
+# What a release promised, in a checkout that is its own origin.
+cd "$work/checkout" && git init -q && git remote add origin "file://$work/checkout"
+commit() { git add -A && git -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "$1"; }
+promised="deploy/release/promised.sh"
+commit base
+passes "nothing to keep before the first release" "$promised"
+git tag v1.2.3-alpha.1 && git tag v1.2.2
+passes "a release that promised nothing" "$promised"
+grep -q "^v1.2.3-alpha.1 promises nothing" "$work/out"
+keys=crates/cli/promised/config-keys.txt
+mkdir -p "${keys%/*}" && printf 'server.host\nserver.port\n' >"$keys"
+commit promise && git tag -f v1.2.3-alpha.1 >/dev/null
+printf 'server.host\nserver.idle\nserver.port\n' >"$keys"
+passes "a key added since" "$promised"
+printf 'server.idle\nserver.port\n' >"$keys"
+refuses "a promised key that is gone" "server.host" "$promised"
+commit "drop a key" && git clone -q --depth 1 "file://$work/checkout" "$work/shallow"
+refuses "the same in CI's shallow checkout" "server.host" "$work/shallow/$promised"
+rm -r "${keys%/*}"
+refuses "a promised file that is gone" "server.port" "$promised"
+echo 'version = "1.3.0"' >Cargo.toml
+passes "the same with a new minor version" "$promised"
 echo "all release tests passed"

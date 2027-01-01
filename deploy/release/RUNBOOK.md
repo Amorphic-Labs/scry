@@ -4,7 +4,7 @@ For maintainers: how to publish a release, finish one that failed halfway, take 
 
 ## Publish a release
 
-1. Open a pull request that raises `version` in `Cargo.toml` and points the agent's prompt in `README.md` at the new tag, `/scry/v<version>/llms-install.md`. Merge it and wait until CI passes on `main`.
+1. Open a pull request that raises `version` in `Cargo.toml` and points the agent's prompt in `README.md` at the new tag, `/scry/v<version>/llms-install.md`. Merge it and wait until CI passes on `main`. If CI says that the version takes away something the last release promised, keep it or raise the minor version.
 2. Open **Actions > Release > Run workflow** on `main` and start it with nothing ticked. This dry run builds everything and publishes nothing. Its summary lists the files it would publish, and the `ready` job warns about anything that would stop a release.
 3. Start it again with **publish** ticked. The workflow builds each archive twice, on GitHub's runners and on Blacksmith's, and stops if they differ by a byte.
 4. Approve the run under **Review deployments**. You can do so at once: the signing starts 24 hours after the builds end, whenever you approved. Until the release is out, merge nothing that changes `.github/workflows/`, such as Dependabot's weekly pull request, because GitHub then refuses to let the workflow publish. To call the release off, cancel the run.
