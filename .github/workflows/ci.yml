@@ -30,7 +30,7 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           tools: just prek betterleaks typos zizmor cargo-deny github:Boshen/cargo-shear github:mozilla/cargo-vet cargo-insta github:nextest-rs/nextest
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
       # `just crate-audits` compares its list with main's.
       - run: git fetch --depth 1 origin +main:refs/remotes/origin/main
       - run: just hooks
@@ -62,7 +62,7 @@ jobs:
         with:
           tools: just github:nextest-rs/nextest
           web: true
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
       # Every crate's integration tests, in one nextest run that keeps going after a failure.
       - run: just test-int-all
       - run: just test-e2e
