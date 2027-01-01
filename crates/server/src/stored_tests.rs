@@ -5149,6 +5149,19 @@ pub(crate) async fn send(
     (status, location, json)
 }
 
+/// The server's own time as SQL: it tells by its clock what is old or still runs, and the
+/// database's can differ.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a row of now, as the server under test reads it"
+)]
+pub(crate) fn server_now() -> String {
+    format!(
+        "fromUnixTimestamp64Milli({})",
+        Utc::now().timestamp_millis()
+    )
+}
+
 /// `at` as RFC 3339 text in UTC, to the second, as a request names an instant.
 pub(crate) fn rfc3339(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -11311,6 +11324,7 @@ async fn the_links_route_reports_the_units_queued_and_relinked_apart_from_the_la
 #[ignore = "needs the services"]
 async fn the_history_import_route_counts_the_old_sessions_no_page_shows_in_full() {
     const OLD: &str = "'2026-01-01 00:00:00'";
+    let now = server_now();
     let tenant = Uuid::from_u128(random());
     let app = app_on(Arc::new(stores().await), TenantId::from_uuid(tenant));
     let import = async || {
@@ -11347,7 +11361,7 @@ async fn the_history_import_route_counts_the_old_sessions_no_page_shows_in_full(
             session("returned", OLD),
             session("stepless", OLD),
             session("ready", OLD),
-            session("live", "now64(9)"),
+            session("live", &now),
         ],
     )
     .await;
@@ -11404,7 +11418,7 @@ async fn the_history_import_route_counts_the_old_sessions_no_page_shows_in_full(
         &[
             call("unpriced", OLD),
             call("ready", OLD),
-            call("resumed", "now64(9)"),
+            call("resumed", &now),
         ],
     )
     .await;

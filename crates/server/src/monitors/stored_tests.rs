@@ -355,6 +355,17 @@ impl Setup {
         insert_calls(&self.database, self.tenant, &self.model, from, count, at).await;
     }
 
+    /// Dates each monitor's last change by this process's clock, as the database does where both
+    /// keep the same time: its first run is due then.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the clock a test runs under can differ from the database's"
+    )]
+    async fn date_changes(&self) {
+        let changed = format!("UPDATE monitors SET updated_at = '{}'", rfc3339(Utc::now()));
+        execute_as_owner(&self.app.stores.postgres, &changed).await;
+    }
+
     /// Runs the tenant's due monitors at `at`.
     async fn run(&self, live: &broadcast::Sender<LiveEvent>, at: DateTime<Utc>) {
         run_tenant(&self.app, live, self.tenant, at)
