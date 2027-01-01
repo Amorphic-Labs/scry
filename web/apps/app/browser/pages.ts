@@ -191,7 +191,28 @@ export async function load(page: Page, path: string, dataset: MockDataset): Prom
     // oxlint-disable-next-line no-await-in-loop -- as above
     await settle(page, inFlight);
   }
+  // A panel moves up past the viewport, unread, when the ones above it load shorter than their
+  // skeletons. Scrolled back to, it must load, or `settle` times out with its name.
+  // oxlint-disable-next-line no-await-in-loop -- each panel reads before the next is looked for
+  while (await showWaitingPanel(page)) {
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    await settle(page, inFlight);
+  }
   return faults;
+}
+
+/** Scrolls to the first panel on `page` that still waits to be shown, and says whether there was one. */
+async function showWaitingPanel(page: Page): Promise<boolean> {
+  return page.evaluate(async () => {
+    const panel = [...document.querySelectorAll("output")].find(
+      (marker) => marker.checkVisibility() && marker.textContent.startsWith("Loading"),
+    );
+    if (panel === undefined) return false;
+    panel.scrollIntoView({ block: "center" });
+    // As in `load`, let IntersectionObserver start the panel's read.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return true;
+  });
 }
 
 /** Whether `path` is a static route's, with or without its trailing slash. */
