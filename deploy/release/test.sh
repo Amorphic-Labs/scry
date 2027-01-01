@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Tests the justfile's checks of what a release is made of, with stand-ins for `cargo` and `curl`, so
-# nothing leaves this machine.
+# Tests the release scripts beside it, and the justfile's checks of ages, audits and ignored
+# advisories, with stand-ins for `gh`, `cargo` and `curl`, so nothing leaves this machine.
 set -euo pipefail
-repo="$(cd "$(dirname "$0")/../.." && pwd)"
+here="$(cd "$(dirname "$0")" && pwd)" repo="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/bin" "$work/state"
+mkdir "$work/bin"
 export PATH="$work/bin:$PATH" STATE="$work/state"
 
 passes() { # passes <what> <command>...
@@ -17,6 +17,144 @@ refuses() { # refuses <what> <text it says> <command>...
     grep -qF -- "$2" "$work/out" || { cat "$work/out"; echo "FAILED, it didn't say \"$2\": $1"; exit 1; }
     echo "ok: $1"
 }
+
+# GitHub: one release, kept in $STATE as a draft or published, its files, and the issues. `broken`
+# names a file whose upload fails, and `signed` the folder whose files carry a signature.
+cat >"$work/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+json() { local filter=. i; for ((i = 1; i < $#; i++)); do if [ "${!i}" = --jq ]; then i=$((i + 1)); filter="${!i}"; fi; done; jq -r "$filter"; }
+release() { [ ! -e "$STATE/release" ] || cat "$STATE/release"; }
+case "$1 $2" in
+    "attestation verify") cmp -s "$3" "$STATE/signed/$(basename "$3")" && [[ " $* " = *" --source-ref refs/heads/main --deny-self-hosted-runners "* ]] || { echo "not signed"; exit 1; } ;;
+    "run list") jq -n --arg c "$(cat "$STATE/ci")" '[{conclusion: $c}]' | json "$@" ;;
+    "release list") release | jq -s . | json "$@" ;;
+    "release view") jq -n --arg commit "$(cat "$STATE/commit")" --arg files "$(cd "$STATE/files" && sha256sum -- * 2>/dev/null)" \
+        '{targetCommitish: $commit, assets: [$files | splits("\n") | select(. != "") | split("  ") | {digest: "sha256:\(.[0])", name: .[1]}]}' | json "$@" ;;
+    "release create") echo "{\"tagName\":\"$3\",\"isDraft\":true}" >"$STATE/release"; echo "$GITHUB_SHA" >"$STATE/commit"; echo "$*" >"$STATE/notes" ;;
+    "release upload")
+        if [ -e "$STATE/files/$(basename "$4")" ] || grep -qxF "$(basename "$4")" "$STATE/broken"; then echo "upload failed"; exit 1; fi
+        cp "$4" "$STATE/files/" ;;
+    "release edit") sed -i 's/true/false/' "$STATE/release" ;;
+    "issue list") jq -Rn '[inputs | {title: .}]' "$STATE/issues" | json "$@" ;;
+    "issue create") echo "$4" >>"$STATE/issues" ;;
+    "api "*/deployment-branch-policies) cat "$STATE/branches.json" ;;
+    "api "*/environments/*) cat "$STATE/${2##*/}.json" ;;
+    "api "*/contents/.github\?ref=*) jq -n --arg sha "$(cat "$STATE/workflows-${2##*=}")" '[{name: "workflows", $sha}]' | json "$@" ;;
+    "api "*/matching-refs/*) echo '[]' | json "$@" ;;
+    *) echo "gh stand-in: unknown $*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$work/bin/gh"
+branches() { jq -n '{branch_policies: [$ARGS.positional[] | {name: ., type: "branch"}]}' --args "$@" >"$STATE/branches.json"; }
+fresh() {
+    rm -rf "$STATE"; mkdir -p "$STATE/files" "$STATE/signed"
+    touch "$STATE/broken" "$STATE/issues"; echo success >"$STATE/ci"
+    echo same | tee "$STATE/workflows-main" >"$STATE/workflows-$GITHUB_SHA"
+    branches main
+    for name in release:1440 release-expedited:60; do
+        echo "{\"protection_rules\":[{\"type\":\"wait_timer\",\"wait_timer\":${name#*:}},{\"type\":\"required_reviewers\"}],\"can_admins_bypass\":false}" >"$STATE/${name%:*}.json"
+    done
+}
+# The tests go alike on a runner and here, in any locale.
+unset GITHUB_ACTIONS
+export LC_ALL=C GITHUB_SHA=0123456789abcdef GITHUB_REPOSITORY=someone/scry GITHUB_REF=refs/heads/main GITHUB_OUTPUT="$work/output" EXPEDITED="" PUBLISH=true
+
+# A checkout whose README names the version.
+mkdir -p "$work/checkout/deploy/release"
+cp "$here"/*.sh "$work/checkout/deploy/release/"
+printf 'version = "1.2.3"\n' >"$work/checkout/Cargo.toml"
+echo "https://example.com/scry/v1.2.3/llms-install.md" >"$work/checkout/README.md"
+ready="$work/checkout/deploy/release/ready.sh"
+
+fresh
+passes "a commit that passed CI behind a guarded environment is ready" "$ready"
+grep -qx "environment=release" "$work/output"
+passes "an expedited release uses the environment with the short wait" env EXPEDITED="it counts twice" "$ready"
+[ "$(tail -2 "$work/output")" = $'environment=release-expedited\nwait=60' ]
+echo failure >"$STATE/ci"
+refuses "a commit that failed CI" "::error::CI hasn't passed" "$ready"
+passes "a dry run reports the same and goes on" env PUBLISH=false "$ready"
+grep -q "::warning::CI hasn't passed" "$work/out"
+fresh
+refuses "a release from another branch" "comes from main" env GITHUB_REF=refs/heads/topic "$ready"
+echo '{"tagName":"v1.2.3","isDraft":false}' >"$STATE/release"
+refuses "a version that is out already" "already has a release" "$ready"
+echo '{"tagName":"v1.2.3","isDraft":true}' >"$STATE/release"
+refuses "a version whose draft is still there" "delete the draft" "$ready"
+fresh
+sed -i 's/1440/60/' "$STATE/release.json"
+refuses "an environment with too short a wait" "has to wait 1440 minutes" "$ready"
+fresh
+sed -i 's/"can_admins_bypass":false/"can_admins_bypass":true/' "$STATE/release.json"
+refuses "an environment an administrator can skip" "let no administrator past" "$ready"
+fresh
+for names in '*' 'main topic' ''; do
+    read -ra names <<<"$names"; branches "${names[@]}"
+    refuses "an environment that lets in the branches '${names[*]}'" "accept main alone" "$ready"
+done
+echo '{"branch_policies":[{"name":"main","type":"tag"}]}' >"$STATE/branches.json"
+refuses "an environment that lets in a tag named main" "accept main alone" "$ready"
+fresh
+echo '{"protection_rules":[],"can_admins_bypass":true}' >"$STATE/release.json"
+refuses "an environment nobody guards" "has to wait 1440 minutes" "$ready"
+rm "$STATE/release.json"
+refuses "an environment that doesn't exist" "has to wait 1440 minutes" "$ready"
+
+# Two kinds of builds, and the hashes each build's job reports of its own.
+pack() { # pack <folder> <text of the binary> [component list]
+    mkdir -p "$1"; echo "$2" >"$work/scry"; echo "${3:-list}" >"$1/scry.cdx.json"
+    tar -c --mtime=@0 -C "$work" scry | gzip -n >"$1/$(basename "${1%-*}").tar.gz"
+}
+compare() { BUILT="${built:-$(cd "$work/builds" && sha256sum -- */*)}" "$here/compare.sh" "$work/builds" "$1"; }
+for build in x86-github x86-blacksmith arm-github arm-blacksmith; do pack "$work/builds/$build" "${build%-*}"; done
+passes "equal builds make one release folder" compare "$work/dist"
+[ "$(cd "$work/dist" && echo *)" = "SHA256SUMS arm.tar.gz scry.cdx.json x86.tar.gz" ]
+(cd "$work/dist" && sha256sum --quiet -c SHA256SUMS)
+[ "$(cd "$work/dist" && sha256sum -- * && echo END)" = "$(sed '1,/^files<<END$/d' "$work/output")" ]
+built="$(cd "$work/builds" && sha256sum -- */*)"
+for build in arm-github arm-blacksmith; do pack "$work/builds/$build" "something else"; done
+refuses "builds replaced after their jobs made them" "aren't the files its jobs built" compare "$work/other"
+for build in arm-github arm-blacksmith; do pack "$work/builds/$build" arm; done
+touch "$work/builds/arm-github/more"
+refuses "a file added to a build" "aren't the files its jobs built" compare "$work/other"
+rm -r "$work/builds"/arm-*
+refuses "a build that is gone" "aren't the files its jobs built" compare "$work/other"
+built=""
+pack "$work/builds/arm-github" arm; pack "$work/builds/arm-blacksmith" "something else"
+refuses "builds that differ" "two builds of" compare "$work/other"
+for build in arm-github arm-blacksmith; do pack "$work/builds/$build" arm "another list"; done
+refuses "a component list for each architecture" "two builds of" compare "$work/third"
+
+# Publishing, and going on after a failure.
+export VERSION=1.2.3
+fresh
+refuses "a file nobody signed" "not signed" "$here/publish.sh" "$work/dist"
+[ ! -e "$STATE/release" ]
+cp "$work/dist"/* "$STATE/signed/"
+mv "$work/dist/arm.tar.gz" "$work/arm.tar.gz"
+refuses "a folder that lacks a file" "arm.tar.gz: FAILED open" "$here/publish.sh" "$work/dist"
+mv "$work/arm.tar.gz" "$work/dist/"
+echo changed >"$STATE/workflows-main"
+refuses "a commit whose workflows main has changed since" "RUNBOOK.md" env GITHUB_ACTIONS=true "$here/publish.sh" "$work/dist"
+[ ! -e "$STATE/release" ]
+echo x86.tar.gz >"$STATE/broken"
+refuses "an upload that fails" "upload failed" "$here/publish.sh" "$work/dist"
+grep -q '"isDraft":true' "$STATE/release"
+: >"$STATE/broken"
+passes "the maintainer's own run uploads the rest and publishes" "$here/publish.sh" "$work/dist"
+grep -q '"isDraft":false' "$STATE/release" && diff -r "$work/dist" "$STATE/files"
+passes "one run more changes nothing" env GITHUB_ACTIONS=true "$here/publish.sh" "$work/dist"
+[ ! -s "$STATE/issues" ]
+sed -i 's/false/true/' "$STATE/release"; echo changed >"$STATE/files/SHA256SUMS"
+refuses "a draft that holds another file" "upload failed" "$here/publish.sh" "$work/dist"
+grep -q '"isDraft":true' "$STATE/release"
+echo fedcba >"$STATE/commit"
+refuses "a draft of another commit" "in the way" "$here/publish.sh" "$work/dist"
+fresh
+cp "$work/dist"/* "$STATE/signed/"
+for run in first second; do passes "the $run run of an expedited release" env EXPEDITED="it counts twice" "$here/publish.sh" "$work/dist"; done
+grep -q "Expedited:.*it counts twice" "$STATE/notes" && [ "$(cat "$STATE/issues")" = "Review the expedited release v1.2.3" ]
 
 # The justfile's dependency checks, in a folder of their own.
 recipe() { just --justfile "$repo/justfile" --working-directory "$work/tree" "$@"; }
@@ -79,4 +217,4 @@ list serde 2.0.0
 passes "a list of unaudited crates that got shorter" recipe crate-audits
 list serde 1.0.0 tokio 1.0.0 left-pad 1.0.0
 refuses "a crate that joins the list of unaudited ones" "left-pad" recipe crate-audits
-echo "all dependency check tests passed"
+echo "all release tests passed"

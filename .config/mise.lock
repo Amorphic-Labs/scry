@@ -88,6 +88,32 @@ url = "https://github.com/Boshen/cargo-shear/releases/download/v1.14.0/cargo-she
 url_api = "https://api.github.com/repos/Boshen/cargo-shear/releases/assets/580851820"
 provenance = "github-attestations"
 
+[[tools."github:CycloneDX/cyclonedx-rust-cargo"]]
+version = "0.5.10"
+backend = "github:CycloneDX/cyclonedx-rust-cargo"
+specifiers = ["0.5.10"]
+
+[tools."github:CycloneDX/cyclonedx-rust-cargo".options]
+version_prefix = "cargo-cyclonedx-"
+
+[tools."github:CycloneDX/cyclonedx-rust-cargo"."platforms.linux-arm64"]
+checksum = "sha256:6931b234914fa9be8686f46bd1ce71358b4be6d4cd3ce6b7082bec2313e59a8e"
+url = "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-0.5.10/cargo-cyclonedx-aarch64-unknown-linux-gnu.tar.xz"
+url_api = "https://api.github.com/repos/CycloneDX/cyclonedx-rust-cargo/releases/assets/730879154"
+provenance = "github-attestations"
+
+[tools."github:CycloneDX/cyclonedx-rust-cargo"."platforms.linux-x64"]
+checksum = "sha256:2e4ef64a53c0a38d4b7d805c593b5f47ecd29821e98d81e484d03abaa0edb95f"
+url = "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-0.5.10/cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz"
+url_api = "https://api.github.com/repos/CycloneDX/cyclonedx-rust-cargo/releases/assets/730879213"
+provenance = "github-attestations"
+
+[tools."github:CycloneDX/cyclonedx-rust-cargo"."platforms.macos-arm64"]
+checksum = "sha256:4c39e13494d51c9d7f63e2923e7afdb5648a7a806a9ed7684dbe3786d2e2d1da"
+url = "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-0.5.10/cargo-cyclonedx-aarch64-apple-darwin.tar.xz"
+url_api = "https://api.github.com/repos/CycloneDX/cyclonedx-rust-cargo/releases/assets/730879159"
+provenance = "github-attestations"
+
 [[tools."github:EmbarkStudios/cargo-about"]]
 version = "0.9.3"
 backend = "github:EmbarkStudios/cargo-about"

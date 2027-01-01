@@ -1,99 +1,129 @@
 name: Release
 
-# Builds the version in Cargo.toml from main's newest commit, for x86-64 and arm64 Linux, and leaves
-# it as a draft GitHub release. A person runs it, then publishes the draft on GitHub, which creates
-# the tag; the workflow publishes nothing, and refuses a commit whose CI run hasn't passed and a
-# version that already has a release, a draft or a tag. The draft isn't marked as a pre-release, even
-# for an alpha: GitHub leaves pre-releases out of the `releases/latest/download/` links the README's
-# install commands use.
+# Builds the version in Cargo.toml from main's newest commit, for x86-64 and arm64 Linux, and, when
+# a person ticks `publish`, signs and publishes it. Without the tick, and once a week by itself, it is
+# a dry run: it builds and compares everything, and its summary says what it would publish and what
+# stands in the way. deploy/release/RUNBOOK.md is how a maintainer uses it.
+#
+# The jobs that build hold no right but to read this repository. The one that signs starts only once
+# the `release` environment lets it: after a day's wait and a maintainer's approval, or an hour's for
+# an expedited release. The one that publishes checks every signature first. The jobs that decide,
+# sign or publish run on GitHub's own runners, as does the build that is published.
+#
+# The release isn't marked as a pre-release, even for an alpha: GitHub leaves pre-releases out of the
+# `releases/latest/download/` links the README's install commands use.
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release. Without this it is a dry run.
+        type: boolean
+        default: false
+      expedited:
+        description: Only for a wrong total, or leaked or lost records - why it can't wait a day. Published after an hour instead.
+        type: string
+        default: ""
+  schedule:
+    - cron: "17 15 * * 2"
 
 permissions: {}
 
-# One run at a time, so two can't draft the same version.
+# One release at a time, so two can't draft the same version; a dry run never waits for one.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ inputs.publish && 'publish' || 'dry-run' }}
   cancel-in-progress: false
 
+env:
+  PUBLISH: ${{ inputs.publish || false }}
+  EXPEDITED: ${{ inputs.expedited }}
+
 jobs:
-  version:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+  ready:
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       # GitHub lists draft releases only to a token that can write them.
       contents: write
-      # To read how CI ended.
+      # To read how CI ended and what guards the environment.
       actions: read
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.ready.outputs.version }}
+      environment: ${{ steps.ready.outputs.environment }}
+      wait: ${{ steps.ready.outputs.wait }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: version
+      - id: ready
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::run this workflow on main, not $GITHUB_REF"; exit 1; }
-          ci="$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --json conclusion --jq '.[0].conclusion')"
-          [ "$ci" = success ] || { echo "::error::CI hasn't passed on main for $GITHUB_SHA (${ci:-not finished}): run this workflow again once it has"; exit 1; }
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
-          releases="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
-          tags="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref | ltrimstr("refs/tags/")')"
-          if grep -qxF "v$version" <<<"$releases"$'\n'"$tags"; then
-            echo "::error::v$version already has a release, a draft or a tag: raise the version in Cargo.toml, or delete the draft"
-            exit 1
-          fi
-          grep -qF "/scry/v$version/llms-install.md" README.md || { echo "::error::README.md's prompt for an agent names another release's instructions: point it at v$version"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+        run: deploy/release/ready.sh
 
-  # Each architecture builds and starts its binary on its own hardware.
+  # Both lockfiles against the advisories published by now, since CI looked when the commit landed.
+  advisories:
+    needs: ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          tools: just cargo-deny
+          web: true
+          cache: false
+      - run: just advisories
+
+  # Each architecture builds on its own hardware, twice: on GitHub's runner here, whose files are the
+  # ones released, and on Blacksmith's in `rebuild`.
   build:
-    needs: version
+    needs: ready
     strategy:
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
-            runner: blacksmith-4vcpu-ubuntu-2404
+            runner: ubuntu-24.04
           - target: aarch64-unknown-linux-musl
-            runner: blacksmith-4vcpu-ubuntu-2404-arm
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: read
-      # To sign the record of which commit and workflow run built the archive.
-      id-token: write
-      attestations: write
+    # The hashes of each architecture's files. Any job of a run can replace another's artifact, but not
+    # its outputs, so `compare` holds the artifacts to these. That is also why the two companies'
+    # builds are two jobs: the machines of one matrix write the same outputs.
+    outputs:
+      x86_64: ${{ steps.built.outputs.x86_64 }}
+      aarch64: ${{ steps.built.outputs.aarch64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # No caches here: only this commit's sources and locked dependencies reach a published binary.
-      - uses: jdx/mise-action@6be3c7ed4c21d4f76b208d351d95aac273ebb76d # v5.2.4
+      - uses: $/.github/actions/setup
         with:
-          install_args: just zig github:rust-cross/cargo-zigbuild github:EmbarkStudios/cargo-about
-          cache: false
-      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
-        with:
-          working-directory: web
-          # devEngines.runtime in web/package.json is the one Node pin; Vite+ reads it locally too.
-          node-version-file: package.json
+          tools: just zig github:rust-cross/cargo-zigbuild github:EmbarkStudios/cargo-about github:CycloneDX/cyclonedx-rust-cargo
+          web: true
           cache: false
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
           cache: false
-      - run: just dist
+      - run: just dist component-list
       # An old Debian, and Alpine, which has no glibc at all.
       - name: Run the binary on old and glibc-free distributions
         env:
           ARCHIVE: target/dist/scry-${{ matrix.target }}.tar.gz
-          VERSION: ${{ needs.version.outputs.version }}
+          VERSION: ${{ needs.ready.outputs.version }}
         run: |
           mkdir -p target/unpacked && tar -xzf "$ARCHIVE" -C target/unpacked
           (cd target/unpacked && test -s LICENSE && test -s THIRD_PARTY_LICENSES)
-          for image in debian:11 alpine:3.22; do
+          debian=debian:11@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+          alpine=alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+          for image in "$debian" "$alpine"; do
             printed="$(docker run --rm -v "$PWD/target/unpacked:/unpacked:ro" "$image" /unpacked/scry --version)"
             echo "$image: $printed"
             [ "$printed" = "scry $VERSION ($GITHUB_SHA)" ]
@@ -103,41 +133,153 @@ jobs:
           target/unpacked/scry up &
           for _ in $(seq 60); do if target/unpacked/scry status >/dev/null; then break; fi; sleep 5; done
           target/unpacked/scry status
-      # `gh attestation verify <archive>` then proves this workflow built it from this commit.
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: target/dist/scry-*.tar.gz
-      # An artifact, not the cache build-binary hands its build over in: a cache may not reach a
-      # runner of the other architecture.
+      - id: built
+        env:
+          BUILD: build-${{ matrix.target }}-github
+        run: |
+          { echo "$(uname -m)<<END"; sha256sum target/dist/scry-*.tar.gz target/dist/scry.cdx.json | sed "s#target/dist#$BUILD#"; echo END; } >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target }}
-          path: target/dist/scry-*.tar.gz
+          name: build-${{ matrix.target }}-github
+          path: |
+            target/dist/scry-*.tar.gz
+            target/dist/scry.cdx.json
           retention-days: 1
           if-no-files-found: error
 
-  draft:
-    needs: [version, build]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+  rebuild:
+    needs: ready
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: blacksmith-4vcpu-ubuntu-2404
+          - target: aarch64-unknown-linux-musl
+            runner: blacksmith-4vcpu-ubuntu-2404-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      x86_64: ${{ steps.built.outputs.x86_64 }}
+      aarch64: ${{ steps.built.outputs.aarch64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          tools: just zig github:rust-cross/cargo-zigbuild github:EmbarkStudios/cargo-about github:CycloneDX/cyclonedx-rust-cargo
+          web: true
+          cache: false
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        with:
+          cache: false
+      - run: just dist component-list
+      - id: built
+        env:
+          BUILD: build-${{ matrix.target }}-blacksmith
+        run: |
+          { echo "$(uname -m)<<END"; sha256sum target/dist/scry-*.tar.gz target/dist/scry.cdx.json | sed "s#target/dist#$BUILD#"; echo END; } >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}-blacksmith
+          path: |
+            target/dist/scry-*.tar.gz
+            target/dist/scry.cdx.json
+          retention-days: 1
+          if-no-files-found: error
+
+  compare:
+    needs: [ready, build, rebuild]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      files: ${{ steps.compare.outputs.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: builds
+      - id: compare
+        env:
+          BUILT: |-
+            ${{ needs.build.outputs.x86_64 }}
+            ${{ needs.build.outputs.aarch64 }}
+            ${{ needs.rebuild.outputs.x86_64 }}
+            ${{ needs.rebuild.outputs.aarch64 }}
+        run: deploy/release/compare.sh builds release
+      - name: Say what happens next
+        env:
+          VERSION: ${{ needs.ready.outputs.version }}
+          ENVIRONMENT: ${{ needs.ready.outputs.environment }}
+          WAIT: ${{ needs.ready.outputs.wait }}
+        run: |
+          next="Next: wait $WAIT minutes and for an approval in the environment \`$ENVIRONMENT\`, sign these files, and publish them."
+          if [ "$PUBLISH" != true ]; then next="A dry run: nothing is signed or published. With \`publish\` ticked it would wait $WAIT minutes and for an approval in the environment \`$ENVIRONMENT\`, sign these files and publish them. What stands in the way is a warning on the \`ready\` job."; fi
+          {
+            echo "## v$VERSION from $GITHUB_SHA"
+            echo "Both kinds of runner built the same bytes."
+            echo '```'
+            (cd release && wc -c -- * && cat SHA256SUMS)
+            echo '```'
+            echo "$next"
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          # As long as the environment waits for its approval.
+          retention-days: 30
+          if-no-files-found: error
+
+  # The signature says which commit and workflow run a file comes from, and it can be made only on
+  # main, in this job, behind the environment.
+  sign:
+    needs: [ready, advisories, compare]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ${{ needs.ready.outputs.environment }}
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      # The hashes `compare` put out, not the artifact it uploaded, which another job could replace.
+      - env:
+          FILES: ${{ needs.compare.outputs.files }}
+        run: echo "$FILES" >files
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: files
+
+  # A job of its own, so one that failed halfway runs again without another wait: it uploads what is
+  # missing and replaces nothing.
+  publish:
+    needs: [ready, sign]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+      # To check the signatures.
+      attestations: read
+      # An expedited release asks for its review in an issue.
+      issues: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          merge-multiple: true
-      # The names carry no version, so the README's `releases/latest/download/` links always work.
+          name: release
+          path: release
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          # A failed upload leaves its draft behind, and rerunning this job alone skips the version
-          # job's check, so a second, complete draft would stand beside the first.
-          if gh release view "v$VERSION" >/dev/null; then
-            echo "::error::v$VERSION already has a release or a draft. If an earlier attempt of this job left the draft, it may lack files: delete it and rerun this job"
-            exit 1
-          fi
-          sha256sum scry-*.tar.gz > SHA256SUMS
-          cat SHA256SUMS
-          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes SHA256SUMS scry-*.tar.gz
+          VERSION: ${{ needs.ready.outputs.version }}
+        run: deploy/release/publish.sh release

@@ -40,6 +40,7 @@ Commit only fixtures that are synthetic or come from scripted runs, and no real 
 | `just test-data-health` | the data-health scorecard's metric queries, runner and grading, against a scratch database of the dev stores | ~30 s |
 | `just dev-catalog` | rewrites the web dev server's catalogs (`web/apps/app/dev-data/catalog/`) from this build's server, after a change to a metric, migration, built-in monitor, seed price or normalizer; scry-server's stored test fails while they are stale | ~2 min |
 | `just declared-fields` | rewrites the declared fields the data-health scorecard reads (`deploy/data-health/declared-fields.tsv`), after a change to a harness's or connector's fields; scry-cli's test fails while they are stale | ~30 s |
+| `just test-release` | the release workflow's scripts (`deploy/release/`) and the dependency checks, against stand-ins for GitHub and crates.io | seconds |
 | `just rust-dependencies` | the crates' licences, advisories, ages and audits, and unused ones, after a change to `Cargo.toml` or `Cargo.lock` | seconds |
 | `just web-browser` | every route in Chromium on the synthetic data sets at 390, 1280 and 1440 px, as CI's `browser` job runs it | ~15 min |
 | `just hooks` | every pre-commit hook and a secret scan over all tracked files | ~3 s |

@@ -317,8 +317,9 @@ lints-inherited:
 clippy crate:
     cargo clippy --locked -p "{{crate}}" --all-targets
 
-# Against stand-ins for crates.io and the cargo commands.
-# Test the dependency checks above.
+# The release workflow's scripts (deploy/release/) and the dependency checks above, against stand-ins
+# for GitHub and crates.io.
+# Test the release scripts.
 test-release:
     deploy/release/test.sh
 
@@ -451,6 +452,13 @@ dist: build-release third-party-licenses
     time="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"; \
     tar -c --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --mtime="@$time" LICENSE -C target/dist THIRD_PARTY_LICENSES -C ../{{release_target}}/release scry \
         | gzip -n > target/dist/scry-{{release_target}}.tar.gz
+
+# What a release is made of, in CycloneDX's standard form, for tools that look for known
+# vulnerabilities. Run it after `build-release`, which installs web/'s packages.
+# Write the release's component list into target/dist.
+component-list:
+    mkdir -p target/dist
+    deploy/release/component-list.sh > target/dist/scry.cdx.json
 
 # Fetches origin/main, then downloads the build CI's build-binary workflow made for `commit`
 # (`origin/main` unless named; an earlier main commit is the version rollback), puts it in place
