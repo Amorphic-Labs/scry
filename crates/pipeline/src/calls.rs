@@ -161,11 +161,11 @@ impl Normalizer for CallNormalizer {
                     LineOrigin::ModelTelemetry => (CallOrigin::ModelTelemetry, None),
                 };
                 row.source = call.source;
-                row.model = call.model;
+                row.model = call.model.filter(|id| billing_id(id.as_str()));
                 row.output_reasoning = u64::from(call.reasoning);
                 row.speed = call.speed;
-                row.service_tier = call.service_tier;
-                row.region = call.region;
+                row.service_tier = call.service_tier.filter(|id| billing_id(id.as_str()));
+                row.region = call.region.filter(|id| billing_id(id.as_str()));
                 row.is_finished = call.is_finished;
                 if let Some(tokens) = call.tokens {
                     set_tokens(&mut row, tokens);
@@ -181,7 +181,7 @@ impl Normalizer for CallNormalizer {
                         part,
                     );
                     iteration.part = part;
-                    iteration.model = model;
+                    iteration.model = model.filter(|id| billing_id(id.as_str()));
                     iteration.output_reasoning = 0;
                     set_tokens(&mut iteration, tokens);
                     rows.push(CoreRow::CallCopy(Box::new(iteration)));
@@ -191,6 +191,17 @@ impl Normalizer for CallNormalizer {
         }
         MapOutcome::Mapped(MappedRows::new(rows).expect("one row per observation"))
     }
+}
+
+// Copies can outlive a deleted transcript. Like the seed, keep provider/model
+// and version suffixes, but no prose or local model paths.
+fn billing_id(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"[]_@:./+-".contains(&b))
+        && !name.contains(":/")
+        && !name.contains("/../")
 }
 
 fn observation(ctx: RowContext<'_>, source_id: EventId, line: &CallLine) -> CallCopyRow {
@@ -214,8 +225,10 @@ fn observation(ctx: RowContext<'_>, source_id: EventId, line: &CallLine) -> Call
         Held::CoveredTotal(id) => Some(id.into()),
         _ => None,
     };
+    let mut header = ctx.header(source_id, line.at, BTreeMap::new());
+    header.harness_version = header.harness_version.filter(|v| billing_id(v.as_str()));
     CallCopyRow {
-        header: ctx.header(source_id, line.at, BTreeMap::new()),
+        header,
         session_id: line.session,
         source_id,
         kind,

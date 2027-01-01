@@ -49,7 +49,16 @@ SETTINGS non_replicated_deduplication_window = 1000,
 -- interrupted migration must not append another copy of a partial seed.
 -- Version zero and the original stream let each session replay replace its
 -- seed. The zero message tag matches a fork replayed before its original.
-AS SELECT * FROM
+-- Usage can outlive the transcript. Keep names such as provider/model but
+-- discard file paths and prose in fields a sender can fill with any string.
+AS WITH name -> if(match(name, '^[a-zA-Z0-9_][][a-zA-Z0-9_@:./+-]*$')
+                   AND NOT position(name, ':/') AND NOT position(name, '/../'), name, NULL) AS billing_id
+SELECT * REPLACE (
+    ifNull(billing_id(harness_version), '') AS harness_version,
+    billing_id(model) AS model,
+    billing_id(service_tier) AS service_tier,
+    billing_id(region) AS region
+) FROM
 (
     SELECT c.tenant_id, c.event_id, c.ts, c.host, c.stream, c.harness_version,
            0 AS normalizer_version, c.raw_ref, map() AS attributes,

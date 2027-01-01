@@ -583,6 +583,50 @@ mod tests {
     use crate::fixtures::{EventsConnector, EventsHarness, SessionEnds, transcript_record};
 
     #[test]
+    fn retained_copies_keep_counts_without_paths_text_or_tagged_values() {
+        let harness = scry_harness_claude_code::ClaudeCode::default();
+        let normalizers: Vec<Arc<dyn Normalizer>> = harness
+            .storage_normalizers()
+            .into_iter()
+            .map(Arc::from)
+            .collect();
+        let value = "tagged-value";
+        let body = serde_json::json!({
+            "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": "s",
+            "requestId": "request", "message": {
+                "model": "/data/private/model", "stop_reason": "end_turn",
+                "usage": {"output_tokens": 5, "service_tier": value, "inference_geo": "private notes"}
+            }
+        })
+        .to_string();
+        let start = body.find(value).expect("the tier");
+        let (key, tag) =
+            crate::fixtures::secret_tag("test-rule", start..start + value.len(), TaggedField::Body);
+        let mut record = transcript_record(0, 1, at(), &body, &[(&key, &tag)]);
+        record.stream = "claude-code.transcript".parse().expect("valid stream");
+        let rows = map_records(
+            &normalizers,
+            &[record],
+            &mut NormalizerCounts::new(),
+            Some(&harness),
+            None,
+            None,
+        );
+        let copy = rows
+            .iter()
+            .find_map(|row| match row {
+                CoreRow::CallCopy(copy) => Some(copy),
+                _ => None,
+            })
+            .expect("a copy");
+        assert_eq!(copy.output, Some(5));
+        assert_eq!(
+            (&copy.model, &copy.service_tier, &copy.region),
+            (&None, &None, &None)
+        );
+    }
+
+    #[test]
     fn replay_can_replace_a_forks_only_copy_without_recounting_the_requester() {
         let harness = scry_harness_claude_code::ClaudeCode::default();
         let normalizers: Vec<Arc<dyn Normalizer>> = harness
