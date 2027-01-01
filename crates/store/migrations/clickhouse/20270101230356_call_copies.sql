@@ -102,8 +102,9 @@ AS SELECT * FROM
            'recorded', 'own', false, NULL, NULL, NULL, NULL
     FROM core_turn
 )
--- The join can spill its sort. Bound insert buffers as history grows.
-SETTINGS join_algorithm = 'full_sorting_merge', join_use_nulls = 0,
+-- Sorting by the shared (tenant, session) prefix in memory can hold a whole
+-- session. Let both sides spill the full sort even for one very large session.
+SETTINGS join_algorithm = 'full_sorting_merge', join_use_nulls = 0, optimize_read_in_order = 0,
          max_bytes_before_external_sort = 16777216, max_rows_in_set_to_optimize_join = 0,
          max_threads = 1, max_insert_threads = 1, max_block_size = 8192,
          min_insert_block_size_rows = 0, min_insert_block_size_bytes = 4194304;
