@@ -261,7 +261,8 @@ fn key(name: &str) -> AttributeKey {
 enum ContextLine {
     SessionMeta(SessionMeta),
     TurnContext {
-        turn_id: Option<String>,
+        // An unrecognised turn id must not hide the conversation's model or effort.
+        turn_id: Option<Value>,
         model: Option<String>,
         effort: Option<String>,
     },
@@ -612,16 +613,20 @@ fn track_copies(line: &ContextLine, at: Option<DateTime<Utc>>, ctx: &mut FileCon
         .get(&FORK_TIME)
         .and_then(|s| s.parse::<DateTime<Utc>>().ok())
         .is_some_and(|t| Some(t) == at);
+    let own_turn = |turn: Option<&str>| {
+        !same_time && holder.is_none_or(|id| turn.is_some_and(|t| started_after(t, id)))
+    };
     let own = match line {
         ContextLine::EventMsg(ContextEvent::ThreadSettingsApplied { thread_id, .. }) => {
             thread_id.as_deref().is_some_and(|id| {
                 Some(id) == holder || holder.is_none() && Some(id) != ctx.get(&COPIED_FROM)
             })
         }
-        ContextLine::EventMsg(ContextEvent::TaskStarted { turn_id })
-        | ContextLine::TurnContext { turn_id, .. } => {
-            !same_time
-                && holder.is_none_or(|id| turn_id.as_deref().is_some_and(|t| started_after(t, id)))
+        ContextLine::EventMsg(ContextEvent::TaskStarted { turn_id }) => {
+            own_turn(turn_id.as_deref())
+        }
+        ContextLine::TurnContext { turn_id, .. } => {
+            own_turn(turn_id.as_ref().and_then(Value::as_str))
         }
         ContextLine::TokenUsageRecord(record) => record
             .thread_id
@@ -638,9 +643,7 @@ fn track_copies(line: &ContextLine, at: Option<DateTime<Utc>>, ctx: &mut FileCon
         ctx.set(COPY_BASELINE.clone(), tokens.to_string());
     }
     if own {
-        ctx.remove(&COPIED_FROM);
-        ctx.remove(&FORK_TIME);
-        ctx.remove(&COPY_HAS_RECORDS);
+        end_copy(ctx);
     } else if let ContextLine::TokenUsageRecord(_) = line
         && ctx.get(&COPIED_FROM).is_some()
     {
@@ -649,6 +652,13 @@ fn track_copies(line: &ContextLine, at: Option<DateTime<Utc>>, ctx: &mut FileCon
     if let ContextLine::TurnContext { model, .. } = line {
         set_or_remove(ctx, &COPY_MODEL, model.clone());
     }
+}
+
+fn end_copy(ctx: &mut FileContext) {
+    ctx.remove(&COPIED_FROM);
+    ctx.remove(&FORK_TIME);
+    ctx.remove(&COPY_HAS_RECORDS);
+    ctx.remove(&COPY_MODEL);
 }
 
 fn apply_turn(model: Option<String>, effort: Option<String>, ctx: &mut FileContext) {
@@ -781,6 +791,7 @@ fn end_copy_at_pause(line: &[u8], ctx: &mut FileContext) {
     if last.is_some_and(|last| timestamp - last >= COPY_PAUSE) {
         ctx.remove(&COPIED_AT);
         ctx.remove(&INHERITED_BY);
+        end_copy(ctx);
     } else {
         ctx.set(COPIED_AT.clone(), timestamp.to_rfc3339());
     }
@@ -1049,6 +1060,26 @@ mod tests {
         let unnamed = copied(&lines("0.63.0", None));
         assert!(!unnamed[0], "the thread's own first line");
         assert_eq!(unnamed[1..], copy);
+    }
+
+    #[test]
+    fn an_unreadable_turn_id_does_not_hide_the_model_or_effort() {
+        let line =
+            r#"{"type":"turn_context","payload":{"turn_id":42,"model":"new","effort":"high"}}"#;
+        let ctx = context_after(&[&meta("0.180.0"), &turn_context("old"), line]);
+        assert_eq!(ctx.get(&MODEL), Some("new"));
+        assert_eq!(ctx.get(&EFFORT), Some("high"));
+    }
+
+    #[test]
+    fn a_pause_ends_the_copy_for_both_readers_before_codex_named_turns() {
+        let ctx = context_after(&[
+            &thread_meta("0.99.0", "child", Some("parent")),
+            &message_at(1),
+            &message_at(2_000),
+        ]);
+        assert_eq!(ctx.get(&INHERITED_BY), None);
+        assert_eq!(ctx.get(&COPIED_FROM), None);
     }
 
     #[test]
