@@ -1,6 +1,6 @@
 //! Invented histories, read by the tailers and mapped by the harnesses' normalizers: whatever order
-//! and pieces their files come in, each session keeps its calls and tokens, and each call its
-//! model, which its cost shows.
+//! and pieces their files come in, each session keeps its calls and tokens, and each call its model
+//! and day, which its cost shows.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -8,6 +8,7 @@ use chrono::DateTime;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{KeyValue, any_value};
 use scry_harness_claude_code::ClaudeCode;
+use scry_harness_codex::Codex;
 use scry_known_totals::{
     Harness as HarnessName, History, MISCOUNTED, Model, Random, Tokens, Totals, Trouble,
     is_miscounted,
@@ -19,7 +20,7 @@ use super::*;
 use crate::envelope::{AgentAttributes, Envelope};
 
 fn harnesses() -> Vec<Arc<dyn Harness>> {
-    vec![Arc::new(ClaudeCode::default())]
+    vec![Arc::new(ClaudeCode::default()), Arc::new(Codex::default())]
 }
 
 /// The normalizers that write calls: each harness's conversation readers. Its tools' readers parse
@@ -36,6 +37,7 @@ fn normalizers() -> Vec<Box<dyn Normalizer>> {
 const fn folder(harness: HarnessName) -> &'static str {
     match harness {
         HarnessName::ClaudeCode => ".claude",
+        HarnessName::Codex => ".codex",
     }
 }
 
@@ -140,9 +142,9 @@ impl Import {
                         output: line.output.unwrap_or(0),
                     };
                     tokens += line;
-                    cost_nano_usd += model
-                        .and_then(|model| asked(&model))
-                        .map_or(0, |model| model.cost_nano_usd(&line));
+                    cost_nano_usd += model.and_then(|model| asked(&model)).map_or(0, |model| {
+                        model.cost_nano_usd(&line, call.header.ts.timestamp_millis())
+                    });
                 }
                 CountedCall {
                     session: call.step.session_id,
@@ -173,7 +175,7 @@ struct CountedCall {
     session: SessionId,
     tokens: Tokens,
     reasoning: u64,
-    /// What its requests cost at the histories' prices, by the models scry gives them.
+    /// What its requests cost at the histories' prices, by the models and the time scry gives them.
     cost_nano_usd: u64,
 }
 
@@ -329,7 +331,7 @@ async fn totals_hold_however_the_files_arrive() {
         .into_iter()
         .flat_map(|harness| mixed_histories(harness, 0..30))
         .collect();
-    let assert_totals = |import: &Import, how: &str| {
+    let assert_same = |import: &Import, how: &str, compared: fn(Totals) -> Totals| {
         let totals = import.totals();
         for Mixed {
             harness,
@@ -340,8 +342,8 @@ async fn totals_hold_however_the_files_arrive() {
             for (session, expected) in expected(*harness, history) {
                 let troubles = &history.troubles;
                 assert_eq!(
-                    totals.get(&session),
-                    Some(&expected),
+                    totals.get(&session).copied().map(compared),
+                    Some(compared(expected)),
                     "{harness:?}, seed {seed}, {troubles:?}: {how}"
                 );
             }
@@ -349,6 +351,7 @@ async fn totals_hold_however_the_files_arrive() {
         let sessions = histories.iter().map(|mixed| mixed.history.totals().len());
         assert_eq!(totals.len(), sessions.sum::<usize>(), "sessions, {how}");
     };
+    let assert_totals = |import: &Import, how: &str| assert_same(import, how, |totals| totals);
     let mut random = Random::new(1);
 
     assert_totals(
@@ -359,13 +362,18 @@ async fn totals_hold_however_the_files_arrive() {
     let mut twice = twice(&histories).await;
     assert_totals(&twice, "twice");
 
-    // A replay maps the stored records again, here in an order of its own.
+    // A replay maps the stored records again, here in an order of its own. It leaves out the cost,
+    // since a line that repeats a running total counts as the call's own when it comes first, and a
+    // later turn's can name another model.
     let mut stored = std::mem::take(&mut twice.records);
     while !stored.is_empty() {
         let record = stored.swap_remove(random.index(stored.len()));
         twice.records.push(record);
     }
-    assert_totals(&twice, "after a replay");
+    assert_same(&twice, "after a replay", |totals| Totals {
+        cost_nano_usd: 0,
+        ..totals
+    });
 }
 
 /// Reads each history's files one after the other, in an order of its own.
@@ -413,8 +421,8 @@ async fn in_pieces(histories: &[Mixed], random: &mut Random) -> Import {
     import
 }
 
-/// Reads every file and a copy of it in another project, then all of them again from their first
-/// line.
+/// Reads every file and a copy of it, in another project or compressed as Codex does, then all of
+/// them again from their first line.
 async fn twice(histories: &[Mixed]) -> Import {
     let mut import = Import::new();
     for mixed in histories {
@@ -431,6 +439,11 @@ async fn twice(histories: &[Mixed]) -> Import {
                     let path = file.path.to_string_lossy();
                     let copy = path.replace("-work-demo", "-work-copy");
                     import.write(*harness, Path::new(&copy), &file.bytes);
+                }
+                HarnessName::Codex => {
+                    let copy = file.path.with_added_extension("zst");
+                    let compressed = zstd::encode_all(&*file.bytes, 0).expect("compresses");
+                    import.write(*harness, &copy, &compressed);
                 }
             }
         }

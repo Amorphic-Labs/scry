@@ -2139,6 +2139,7 @@ dependencies = [
  "rustc-hash",
  "rustix",
  "scry-harness-claude-code",
+ "scry-harness-codex",
  "scry-known-totals",
  "scry-pipeline",
  "scry-sanitizer",

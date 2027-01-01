@@ -1,11 +1,12 @@
 //! What sessions add up to, known without scry's readers.
 //!
-//! An invented history ([`History`]) is a set of session files written as Claude Code writes them:
-//! the generator picks each call's numbers first and then writes the lines the harness would write
-//! for them, so no total in it was ever counted by a reader. The crate depends on no other crate of
-//! the workspace, so a mistake in scry's readers can't repeat itself here.
+//! An invented history ([`History`]) is a set of session files written as Claude Code and Codex
+//! write them: the generator picks each call's numbers first and then writes the lines the harness
+//! would write for them, so no total in it was ever counted by a reader. The crate depends on no
+//! other crate of the workspace, so a mistake in scry's readers can't repeat itself here.
 
 mod claude_code;
+mod codex;
 mod price;
 
 use std::collections::BTreeMap;
@@ -23,16 +24,19 @@ pub use price::Model;
 pub enum Harness {
     /// Claude Code's transcripts, under its config folder.
     ClaudeCode,
+    /// Codex's rollouts, under its home folder.
+    Codex,
 }
 
 impl Harness {
-    /// Every harness.
-    pub const ALL: [Self; 1] = [Self::ClaudeCode];
+    /// Both harnesses.
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
 
     /// The harness's name, as scry's streams spell it.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
         }
     }
 }
@@ -43,18 +47,23 @@ impl Harness {
 pub enum Trouble {
     /// A subagent with a file of its own.
     Subagent,
-    /// A subagent whose file starts with a copy of the conversation that started it: a fork of
-    /// another subagent, whose copies name the fork and don't say that they are copies.
+    /// A subagent whose file starts with a copy of the conversation that started it: Claude Code's
+    /// fork of another subagent, whose copies name the fork and don't say that they are copies, or
+    /// Codex's of a thread, with the thread's running totals where those are copied too.
     ForkedSubagent,
     /// The session goes on a day later in the same file, under a newer version.
     Resume,
-    /// Another session's file starts with copies of this one's lines.
+    /// Another session goes on from this one: its file starts with copies of this one's lines, or
+    /// only says where it left them when Codex numbers a thread's lines.
     Fork,
     /// A fork by `claude -p --resume <id> --fork-session`, whose copies don't say that they are.
     HeadlessFork,
-    /// A headless fork that lost the line which parts its copies from its own, its queued prompt. Each
-    /// reply still names the session that asked for it.
+    /// A fork that lost the lines which part its copies from its own: a headless run's queued prompt,
+    /// or a rollout's own settings and its first turn's start. Each reply still names the session
+    /// that asked for it.
     UnmarkedFork,
+    /// A fork that lost its first line, the one that says whose lines it copies.
+    ForkWithoutFirstLine,
     /// A later turn asks another model.
     ModelChange,
     /// A reply that asked another model for advice midway: three requests, of which the reply's own
@@ -71,7 +80,8 @@ pub enum Trouble {
     /// The file's last reply is whole, without the newline that ends a line.
     MissingFinalNewline,
     /// A reply's text ends in half a surrogate pair, as JavaScript writes a string cut inside an
-    /// emoji.
+    /// emoji. Codex writes UTF-8, so there a line stops inside the emoji's bytes and the next
+    /// run's first line follows on the same line.
     HalfAnEmoji,
     /// Counts written with a decimal point (`1000.0`), as a program that rewrote the file might.
     DecimalCounts,
@@ -84,6 +94,12 @@ pub enum Trouble {
     AbsurdCounts,
     /// A reply that names no request.
     MissingRequestId,
+    /// A rollout of 0.130.0, whose only counts are running totals, repeated for each new rate
+    /// limit.
+    OlderRelease,
+    /// A rollout of a release that writes a usage record for each reply, without the records: its
+    /// running totals hold every count.
+    MissingUsageRecords,
 }
 
 impl Trouble {
@@ -109,6 +125,23 @@ impl Trouble {
                 Self::ClockStepInHeadlessRun,
                 Self::AbsurdCounts,
                 Self::MissingRequestId,
+            ],
+            Harness::Codex => &[
+                Self::Subagent,
+                Self::ForkedSubagent,
+                Self::Resume,
+                Self::Fork,
+                Self::UnmarkedFork,
+                Self::ForkWithoutFirstLine,
+                Self::ModelChange,
+                Self::CutLastLine,
+                Self::MissingFinalNewline,
+                Self::HalfAnEmoji,
+                Self::DecimalCounts,
+                Self::ClockStep,
+                Self::AbsurdCounts,
+                Self::OlderRelease,
+                Self::MissingUsageRecords,
             ],
         }
     }
@@ -178,6 +211,44 @@ pub const MISCOUNTED: &[Miscount] = &[
         troubles: &[Trouble::MissingRequestId],
         instead: "a reply that names no request writes no call",
     },
+    Miscount {
+        harness: Harness::Codex,
+        troubles: &[Trouble::MissingFinalNewline],
+        instead: "a line without its newline waits for more, so the last reply is missing",
+    },
+    Miscount {
+        harness: Harness::Codex,
+        troubles: &[Trouble::DecimalCounts],
+        instead: "a count with a decimal point makes its line malformed, so no reply counts",
+    },
+    Miscount {
+        harness: Harness::Codex,
+        troubles: &[Trouble::UnmarkedFork],
+        instead: "every line counts as a copy until one of the lost ones, so the fork's own replies are \
+         missing",
+    },
+    Miscount {
+        harness: Harness::Codex,
+        troubles: &[Trouble::OlderRelease, Trouble::Fork, Trouble::ClockStep],
+        instead: "a copied turn whose id is newer than the fork's ends the copy, so the fork counts the \
+         original's later calls again",
+    },
+    Miscount {
+        harness: Harness::Codex,
+        troubles: &[Trouble::ForkWithoutFirstLine],
+        instead: "its copies are taken for its own lines: the original's calls get the fork's day and its \
+         prices when its file is read first, and count again where only running totals tell them",
+    },
+    Miscount {
+        harness: Harness::Codex,
+        troubles: &[Trouble::AbsurdCounts],
+        instead: "counts up to 2^64 are summed",
+    },
+    Miscount {
+        harness: Harness::Codex,
+        troubles: &[Trouble::MissingUsageRecords],
+        instead: "the running totals of a release that writes usage records are never read",
+    },
 ];
 
 /// Whether scry is known to count sessions with `troubles` wrong: they hold all those of an entry of
@@ -217,7 +288,8 @@ pub struct HistoryFile {
 pub struct Call {
     /// The session it belongs to, as the harness names it; a subagent's calls are its own.
     pub session: String,
-    /// What names the call in its lines: the request's id, else the reply's.
+    /// What names the call in its lines: the request's id, else the reply's, or for a rollout
+    /// without usage records the running total after it.
     pub id: String,
     /// The index in [`History::files`] of the file that holds it first-hand.
     pub file: usize,
@@ -254,7 +326,7 @@ pub struct Tokens {
     pub input_uncached: u64,
     /// Input read from a cache.
     pub cache_read: u64,
-    /// Input written to a five-minute cache.
+    /// Input written to a five-minute cache, or to Codex's, whose lifetime it doesn't name.
     pub cache_write_5m: u64,
     /// Input written to a one-hour cache.
     pub cache_write_1h: u64,
@@ -324,6 +396,7 @@ impl History {
         };
         match harness {
             Harness::ClaudeCode => claude_code::write(&mut history, &mut random, troubles),
+            Harness::Codex => codex::write(&mut history, &mut random, troubles),
         }
         history
     }
@@ -354,7 +427,7 @@ impl History {
                 cost_nano_usd: call
                     .requests
                     .iter()
-                    .map(|request| request.model.cost_nano_usd(&request.tokens))
+                    .map(|request| request.model.cost_nano_usd(&request.tokens, call.at_ms))
                     .sum(),
             };
         }
@@ -412,12 +485,13 @@ impl Random {
         START_MS + i64::try_from(self.below(3 * 60)).expect("minutes") * 60 * SECOND_MS
     }
 
-    /// How long a harness takes to its next line.
+    /// How long a harness takes to its next line, over the second that ends a 0.130.0 fork's copy.
     fn pause_ms(&mut self) -> i64 {
         i64::try_from(self.within(1_100..9_000)).expect("a few seconds")
     }
 
-    /// A `UUIDv7` made at `at_ms`, whose text sorts by that time.
+    /// A `UUIDv7` made at `at_ms`, whose text sorts by that time; Codex names threads and turns with
+    /// them, and a reader of Claude Code's ids can't tell.
     fn uuid(&mut self, at_ms: i64) -> String {
         let (high, low) = (self.next(), self.next());
         format!(
@@ -434,7 +508,7 @@ impl Random {
 /// How a file writes its counts.
 type Written = fn(u64) -> Value;
 
-/// Counts as harnesses write them.
+/// Counts as both harnesses write them.
 fn whole(count: u64) -> Value {
     json!(count)
 }
@@ -459,13 +533,14 @@ fn absurd_counts() -> [Value; 4] {
     ]
 }
 
-/// 2026-08-20T09:00:00Z, in milliseconds since the Unix epoch.
+/// 2026-08-20T09:00:00Z, in milliseconds since the Unix epoch. A session resumed a day later goes on
+/// at another price for one of the models.
 const START_MS: i64 = 1_787_216_400_000;
 const SECOND_MS: i64 = 1_000;
 const HOUR_MS: i64 = 3_600 * SECOND_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
-/// `at_ms` as a harness writes a time (`2026-08-20T09:00:00.000Z`).
+/// `at_ms` as both harnesses write a time (`2026-08-20T09:00:00.000Z`).
 fn timestamp(at_ms: i64) -> String {
     DateTime::from_timestamp_millis(at_ms)
         .expect("the histories' clock is in range")
