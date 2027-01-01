@@ -20,24 +20,24 @@ const TOTALS_SQL: &str = "SELECT session_id, uniqExact(llm_call_id), sum(input_u
 /// A site and the histories' files in it, with what scry must read and count of them.
 struct Written {
     site: Site,
-    /// How many whole lines were written, each in a place of its own.
-    line_count: usize,
+    /// What each file holds, decompressed.
+    texts: BTreeMap<PathBuf, Vec<u8>>,
     totals: BTreeMap<String, Totals>,
 }
 
 impl Written {
-    /// Adds `bytes`, which hold `line_count` whole lines, to the end of the file at `path` under
-    /// `harness`'s folder.
-    fn append(&mut self, harness: Harness, path: &Path, bytes: &[u8], line_count: usize) {
+    /// Adds `bytes`, which decompress to `text`, to the end of the file at `path` under `harness`'s
+    /// folder.
+    fn append(&mut self, harness: Harness, path: &Path, bytes: &[u8], text: &[u8]) {
         let path = self.site.dir.path().join(harness.as_str()).join(path);
         fs::create_dir_all(path.parent().expect("a folder")).expect("creates the folder");
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(path)
+            .open(&path)
             .expect("opens the session file");
         file.write_all(bytes).expect("writes the session file");
-        self.line_count += line_count;
+        self.texts.entry(path).or_default().extend(text);
     }
 
     /// Expects `history`'s totals, its files whole or not.
@@ -95,9 +95,10 @@ impl Written {
         };
     }
 
-    /// Waits until every whole line written so far is stored.
+    /// Waits until every line written so far that a tailer reads is stored.
     fn wait_until_read(&self) {
-        let stored = format!("{}\n", self.line_count);
+        let line_count: usize = self.texts.values().map(|text| lines_read(text)).sum();
+        let stored = format!("{line_count}\n");
         self.site.wait_for("every line written is stored", || {
             self.site.clickhouse(
                 "SELECT uniqExact(LogAttributes['scry.file'], LogAttributes['scry.offset']) \
@@ -224,8 +225,12 @@ fn mixed_histories(seeds: std::ops::Range<u64>) -> Vec<(Harness, History)> {
         .collect()
 }
 
-fn whole_lines(bytes: &[u8]) -> usize {
-    bytes.split(|byte| *byte == b'\n').count() - 1
+/// How many lines a tailer reads in `text`: each one that ends, and a last one without its newline
+/// once it is a whole JSON object.
+fn lines_read(text: &[u8]) -> usize {
+    let mut lines: Vec<&[u8]> = text.split(|byte| *byte == b'\n').collect();
+    let last = lines.pop().expect("a split gives a part");
+    lines.len() + usize::from(serde_json::from_slice::<serde::de::IgnoredAny>(last).is_ok())
 }
 
 #[test]
@@ -233,7 +238,7 @@ fn whole_lines(bytes: &[u8]) -> usize {
 fn each_session_keeps_its_calls_tokens_and_cost_however_its_files_arrive() {
     let mut written = Written {
         site: Site::new("histories"),
-        line_count: 0,
+        texts: BTreeMap::new(),
         totals: BTreeMap::new(),
     };
 
@@ -248,7 +253,7 @@ fn each_session_keeps_its_calls_tokens_and_cost_however_its_files_arrive() {
     let imported: Vec<_> = alone.chain(mixed_histories(0..6)).collect();
     for (harness, history) in &imported {
         for HistoryFile { path, bytes } in &history.files {
-            written.append(*harness, path, bytes, whole_lines(bytes));
+            written.append(*harness, path, bytes, bytes);
         }
         written.expect(*harness, history);
     }
@@ -265,7 +270,7 @@ fn each_session_keeps_its_calls_tokens_and_cost_however_its_files_arrive() {
             let Some(HistoryFile { path, bytes }) = files.next() else {
                 return false;
             };
-            written.append(*harness, path, bytes, whole_lines(bytes));
+            written.append(*harness, path, bytes, bytes);
             true
         });
         written.wait_until_read();
@@ -274,11 +279,11 @@ fn each_session_keeps_its_calls_tokens_and_cost_however_its_files_arrive() {
         for HistoryFile { path, bytes } in &history.files {
             let copy = PathBuf::from(path.to_string_lossy().replace("-work-demo", "-work-copy"));
             match harness {
-                Harness::ClaudeCode => written.append(*harness, &copy, bytes, whole_lines(bytes)),
+                Harness::ClaudeCode => written.append(*harness, &copy, bytes, bytes),
                 Harness::Codex => {
                     let copy = path.with_added_extension("zst");
                     let compressed = zstd::encode_all(&**bytes, 0).expect("compresses");
-                    written.append(*harness, &copy, &compressed, whole_lines(bytes));
+                    written.append(*harness, &copy, &compressed, bytes);
                 }
             }
         }
@@ -298,14 +303,14 @@ fn each_session_keeps_its_calls_tokens_and_cost_however_its_files_arrive() {
     for _ in 0..3 {
         for (harness, path, bytes) in &mut unwritten {
             let (piece, rest) = bytes.split_at(random.index(bytes.len()));
-            written.append(*harness, path, piece, whole_lines(piece));
+            written.append(*harness, path, piece, piece);
             *bytes = rest;
         }
         written.wait_until_read();
     }
     written.site.kill();
     for (harness, path, rest) in unwritten {
-        written.append(harness, path, rest, whole_lines(rest));
+        written.append(harness, path, rest, rest);
     }
     for (harness, history) in &pieces {
         written.expect(*harness, history);

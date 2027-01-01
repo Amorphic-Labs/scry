@@ -176,12 +176,6 @@ pub struct Miscount {
 pub const MISCOUNTED: &[Miscount] = &[
     Miscount {
         harness: Harness::ClaudeCode,
-        troubles: &[Trouble::MissingFinalNewline],
-        differences: "call 4 1/0",
-        instead: "a line without its newline waits for more, so a last reply of one line is missing",
-    },
-    Miscount {
-        harness: Harness::ClaudeCode,
         troubles: &[Trouble::DecimalCounts],
         differences: "call 1 1/0, call 2 1/0, call 3 1/0",
         instead: "a count with a decimal point makes its line malformed, so no reply counts",
@@ -222,12 +216,6 @@ pub const MISCOUNTED: &[Miscount] = &[
         troubles: &[Trouble::MissingRequestId],
         differences: "call 4 1/0",
         instead: "a reply that names no request writes no call",
-    },
-    Miscount {
-        harness: Harness::Codex,
-        troubles: &[Trouble::MissingFinalNewline],
-        differences: "call 3 1/0",
-        instead: "a line without its newline waits for more, so the last reply is missing",
     },
     Miscount {
         harness: Harness::Codex,
