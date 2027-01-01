@@ -453,7 +453,7 @@ fn harnesses(agent: &AgentConfig) -> [Arc<dyn Harness>; 4] {
 
 /// The harnesses `up` runs on `site`: the built-in ones and, in a worktree, the synthetic one the
 /// end-to-end test drives.
-fn harnesses_on(site: &Site) -> Vec<Arc<dyn Harness>> {
+pub(crate) fn harnesses_on(site: &Site) -> Vec<Arc<dyn Harness>> {
     let mut running = Vec::from(harnesses(&site.config().agent));
     if site.worktree().is_some() {
         running.push(Arc::new(Synthetic));
@@ -637,7 +637,7 @@ async fn start_agent(
 }
 
 /// Where the harnesses' and connectors' folders are on this site.
-fn roots(site: &Site) -> anyhow::Result<Roots> {
+pub(crate) fn roots(site: &Site) -> anyhow::Result<Roots> {
     let checkout = std::env::current_dir().context("cannot read the current folder")?;
     Ok(site.roots(home_dir()?, &checkout, |key| std::env::var_os(key)))
 }

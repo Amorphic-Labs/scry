@@ -4,6 +4,7 @@ mod backup;
 mod config;
 mod docker;
 mod files;
+mod fixture;
 mod harnesses;
 mod hook;
 mod logs;
@@ -156,6 +157,15 @@ enum Command {
     Purge {
         #[command(subcommand)]
         request: purge::PurgeRequest,
+    },
+    /// Show one session's files with every text, path and name replaced, then ask before saving
+    /// them, for a test or a bug report about a session scry miscounts. Times and numbers stay.
+    Fixture {
+        /// The session's id, as its harness or scry's web app shows it.
+        session: String,
+        /// The new folder to save the files in.
+        #[arg(long, default_value = "scry-fixture")]
+        folder: PathBuf,
     },
     /// Print the secret fingerprint of a value piped to standard input, the SHA-256 of its bytes,
     /// for `agent.ignored_secrets` in `config.toml`, which stops the agent tagging that value.
@@ -364,6 +374,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             let input = stdin::Input::new(io::stdin());
             purge::purge(port, &sign_in_key()?, &request, input).await?;
         }
+        Command::Fixture { session, folder } => fixture::fixture(&site, &session, &folder)?,
         Command::Fingerprint => {
             print(format_args!(
                 "{}\n",
