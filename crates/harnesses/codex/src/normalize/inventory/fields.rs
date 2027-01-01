@@ -129,6 +129,23 @@ const FILE_CONTEXT: &[Field] = &[
          reads",
     ),
     Field::dropped(
+        "resource.codex.rolled_back",
+        "whether a total is the starting balance after a rollback",
+    ),
+    Field::dropped(
+        "resource.codex.counted_response",
+        "a response that its total already counted before its usage record arrived",
+    ),
+    Field::dropped(
+        "resource.codex.counted_total",
+        "the running total the next `token_count` is compared with, in a rollout without \
+         `token_usage_record`s",
+    ),
+    Field::dropped(
+        "resource.codex.previous_total",
+        "the running total before this `token_count`'s, which what it adds is counted from",
+    ),
+    Field::dropped(
         "resource.codex.in_forwarded_review",
         "whether a `token_count` here is a reviewer's, whose own rollout holds it",
     ),

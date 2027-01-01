@@ -2,12 +2,15 @@
 //! file did. The agent stamps it on each later line as resource attributes, so a normalizer
 //! that sees one line still knows its call's model, its turn and where its history came from.
 
+use std::fmt;
 use std::ops::Range;
+use std::str::FromStr;
 use std::sync::LazyLock;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use scry_pipeline::{FileContext, JsonlTail};
-use scry_schema::{AttributeKey, HarnessVersion};
+use scry_pipeline::{FileContext, JsonlTail, token_count};
+use scry_query::call_tokens_max;
+use scry_schema::{AttributeKey, HarnessVersion, NativeId};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -54,11 +57,38 @@ pub(crate) static INHERITED_BY: LazyLock<AttributeKey> =
 pub(crate) static HAS_USAGE_RECORDS: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.has_usage_records"));
 
+/// The first usage record's response when its total came first and counted it already.
+pub(crate) static COUNTED_RESPONSE: LazyLock<AttributeKey> =
+    LazyLock::new(|| key("codex.counted_response"));
+
 /// The running total of the last `token_count` a thread copied from its parent. A fork starts
 /// from that total and writes it again before its own first call
 /// (0.130.0: core/src/session/mod.rs:1235-1241).
 pub(crate) static INHERITED_TOKENS: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.inherited_tokens"));
+
+/// The thread's running total at the last `token_count` of a rollout that holds totals and, so far,
+/// none of the `token_usage_record`s its version writes ([`USAGE_RECORDS`]): from the file's start,
+/// where it is [`UNANSWERED_TOTAL`], or [`FORKED_TOTAL`] in a fork that copied no line, up to its
+/// first record. What a later total adds to it is then counted from the totals. A file whose start an
+/// older agent read has none.
+static COUNTED_TOTAL: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.counted_total"));
+
+/// [`COUNTED_TOTAL`] as the `token_count` that replaces it found it, on that line only.
+pub(crate) static PREVIOUS_TOTAL: LazyLock<AttributeKey> =
+    LazyLock::new(|| key("codex.previous_total"));
+
+/// What stands for the total a fork that copied no line starts from, its parent's, until its own first
+/// one, which can repeat it. Any other fork copied its parent's totals, if there were any.
+pub(crate) const FORKED_TOTAL: &str = "forked";
+
+/// What stands for the total a file starts from until the model's first output in it, which makes it a
+/// [`Reading`] of zero. A total before that counts no response of this file: a thread that goes on in
+/// a second file writes the first one's total again.
+pub(crate) const UNANSWERED_TOTAL: &str = "unanswered";
+
+/// A rollback can restore the retained turns' total before the next response.
+static ROLLED_BACK: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.rolled_back"));
 
 /// Set while a review runs in a version that copies its reviewer's `token_count`s into the
 /// reviewed thread ([`FORWARDED_REVIEWS`]); the reviewer's own rollout holds them too.
@@ -103,6 +133,116 @@ const UNNAMED_SUBAGENT_FORKS: Range<u32> = 119..135;
 /// model of the calls after it.
 const COPY_PAUSE: TimeDelta = TimeDelta::seconds(1);
 
+/// A thread's running total as one `token_count` read it, with when and on which model it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Reading {
+    /// The input, cached input, cache write, output and reasoning tokens.
+    pub(crate) counts: [u64; 5],
+    /// None at a thread's start, which comes before any turn.
+    pub(crate) read: Option<(DateTime<Utc>, String)>,
+}
+
+/// What a `token_count`'s total says against the [`Reading`] before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// What was used since.
+    Rise([u64; 5]),
+    /// The total fell, since it started again from zero, so all it holds was used since.
+    Restart,
+    /// An earlier line written again: it is older, and holds less.
+    Repeat,
+    /// The line is damaged: no call can have brought the total there. What it would add.
+    Damage([u64; 5]),
+}
+
+impl Reading {
+    /// A new thread's, before its first turn.
+    const START: Self = Self {
+        counts: [0; 5],
+        read: None,
+    };
+
+    /// What a total of `counts` says after this one, in a line that was `written` and whose turn is on
+    /// `model`.
+    pub(crate) fn change_to(
+        &self,
+        counts: [u64; 5],
+        written: Option<DateTime<Utc>>,
+        model: &str,
+    ) -> Change {
+        let is_older = || {
+            let read = self.read.as_ref().map(|(read, _)| *read);
+            written
+                .zip(read)
+                .is_some_and(|(written, read)| written < read)
+        };
+        match difference(counts, self.counts) {
+            // A number that counts nothing reads as the largest one (`token_count`).
+            _ if counts.contains(&u64::MAX) => Change::Damage(counts),
+            Some(rise) if is_past_a_call(rise, Some(model)) => Change::Damage(rise),
+            Some(rise) => Change::Rise(rise),
+            None if is_older() => Change::Repeat,
+            None => Change::Restart,
+        }
+    }
+}
+
+/// `a` less `b`, count by count; `None` when one of `b`'s is the larger.
+pub(crate) fn difference(a: [u64; 5], b: [u64; 5]) -> Option<[u64; 5]> {
+    let mut left = a;
+    for (count, taken) in left.iter_mut().zip(b) {
+        *count = count.checked_sub(taken)?;
+    }
+    Some(left)
+}
+
+/// Whether one of `counts` is past what a call to `model` can have taken or written
+/// ([`call_tokens_max`]).
+pub(crate) fn is_past_a_call(counts: [u64; 5], model: Option<&str>) -> bool {
+    let max = call_tokens_max(model);
+    counts.into_iter().any(|count| count > max)
+}
+
+impl fmt::Display for Reading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [input, cached, cache_write, output, reasoning] = self.counts;
+        write!(f, "{input}/{cached}/{cache_write}/{output}/{reasoning}")?;
+        match &self.read {
+            Some((at, model)) => write!(f, " {} {model}", at.to_rfc3339()),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Text that isn't a [`Reading`]'s.
+#[derive(Debug, thiserror::Error)]
+#[error("not a reading of a running total")]
+pub(crate) struct ParseReadingError;
+
+impl FromStr for Reading {
+    type Err = ParseReadingError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (counts, read) = match text.split_once(' ') {
+            Some((counts, read)) => {
+                let (at, model) = read.split_once(' ').ok_or(ParseReadingError)?;
+                let at = at.parse().map_err(|_| ParseReadingError)?;
+                (counts, Some((at, model.to_owned())))
+            }
+            None => (text, None),
+        };
+        let counts: Vec<u64> = counts
+            .split('/')
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map_err(|_| ParseReadingError)?;
+        Ok(Self {
+            counts: counts.try_into().map_err(|_| ParseReadingError)?,
+            read,
+        })
+    }
+}
+
 /// The `N` of Codex release `0.N.P`; none for a build that names no release (`0.0.0`).
 pub(crate) fn release_of(version: Option<&HarnessVersion>) -> Option<u32> {
     let mut parts = version?.as_str().split('.');
@@ -127,10 +267,68 @@ enum ContextLine {
     Compacted {
         compaction_response_id: Option<String>,
     },
-    TokenUsageRecord(serde::de::IgnoredAny),
+    TokenUsageRecord(UsageRecord),
+    ResponseItem(ResponseItem),
     EventMsg(ContextEvent),
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+struct UsageRecord {
+    thread_id: Option<NativeId>,
+    turn_id: Option<NativeId>,
+    response_id: Option<NativeId>,
+    model: Option<String>,
+    usage: Option<TotalTokens>,
+    thread_token_usage: Option<TotalTokens>,
+}
+
+impl UsageRecord {
+    fn apply(&self, before: Option<&Reading>, ctx: &mut FileContext) {
+        ctx.remove(&ROLLED_BACK);
+        if counts_calls(ctx) {
+            ctx.set(HAS_USAGE_RECORDS.clone(), "true".to_owned());
+        } else {
+            if let Some((response, _)) = self.covered_by(before, ctx) {
+                ctx.set(COUNTED_RESPONSE.clone(), response.to_string());
+            }
+            ctx.remove(&COUNTED_TOTAL);
+        }
+    }
+
+    /// Only the first pair can cross the switch. A repeated baseline on resume has no increase.
+    fn covered_by(
+        &self,
+        before: Option<&Reading>,
+        ctx: &FileContext,
+    ) -> Option<(&NativeId, [u64; 5])> {
+        self.thread_id.as_ref()?;
+        let turn = self.turn_id.as_ref()?;
+        let after = ctx.get(&COUNTED_TOTAL)?.parse::<Reading>().ok()?;
+        let rise = difference(after.counts, before?.counts)?;
+        let usage = self.usage.as_ref()?.counts()?;
+        let rest = difference(rise, usage)?;
+        (self.thread_token_usage.as_ref()?.counts()? == after.counts
+            && ctx.get(&TURN_ID).is_none_or(|id| id == turn.as_str())
+            && !is_past_a_call(usage, self.model.as_deref().or_else(|| ctx.get(&MODEL))))
+        .then_some((self.response_id.as_ref()?, rest))
+    }
+}
+
+/// A record already in the file can name the response on the preceding total. The total
+/// still keys the row, so an earlier read that ended there counts the same call.
+pub(crate) fn prefer_record(ctx: &mut FileContext, next: &[u8]) {
+    if let Ok(ContextLine::TokenUsageRecord(record)) = serde_json::from_slice(next)
+        && let Some(before) = ctx
+            .get(&PREVIOUS_TOTAL)
+            .and_then(|s| s.parse::<Reading>().ok())
+        && let Some((response, rest)) = record.covered_by(Some(&before), ctx)
+        && rest == [0; 5]
+        && serde_json::from_slice::<Written>(next).is_ok()
+    {
+        ctx.set(COUNTED_RESPONSE.clone(), response.to_string());
+    }
 }
 
 #[derive(Deserialize)]
@@ -139,6 +337,8 @@ struct SessionMeta {
     cli_version: Option<String>,
     forked_from_id: Option<String>,
     subagent_history_start_ordinal: Option<u64>,
+    /// Where a fork that copies none of its parent's lines goes on from.
+    history_base: Option<serde::de::IgnoredAny>,
     /// A front end's name, or `{"subagent": …}` for a child thread; open-ended.
     source: Option<Value>,
 }
@@ -157,6 +357,22 @@ impl SessionMeta {
     }
 }
 
+/// An item of the conversation: a message of any side, or a part of a response.
+#[derive(Deserialize)]
+struct ResponseItem {
+    #[serde(rename = "type")]
+    kind: String,
+    role: Option<String>,
+}
+
+impl ResponseItem {
+    /// A tool result can be the first item in a resumed file, before the model has spoken.
+    fn is_output(&self) -> bool {
+        self.role.as_deref().is_none_or(|role| role == "assistant")
+            && !self.kind.ends_with("_output")
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ContextEvent {
@@ -172,6 +388,7 @@ enum ContextEvent {
     },
     EnteredReviewMode,
     ExitedReviewMode,
+    ThreadRolledBack,
     #[serde(other)]
     Other,
 }
@@ -179,11 +396,50 @@ enum ContextEvent {
 #[derive(Deserialize)]
 struct TokenInfo {
     total_token_usage: Option<TotalTokens>,
+    last_token_usage: Option<TotalTokens>,
+}
+
+impl TokenInfo {
+    fn readings(self) -> Option<(TotalTokens, TotalTokens)> {
+        self.total_token_usage.zip(self.last_token_usage)
+    }
 }
 
 #[derive(Deserialize)]
+#[expect(clippy::struct_field_names, reason = "the fields are Codex's own keys")]
 struct TotalTokens {
-    total_tokens: u64,
+    #[serde(default, deserialize_with = "token_count")]
+    total_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "token_count")]
+    input_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "token_count")]
+    cached_input_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "token_count")]
+    cache_write_input_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "token_count")]
+    output_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "token_count")]
+    reasoning_output_tokens: Option<u64>,
+}
+
+impl TotalTokens {
+    /// The same required buckets as the normalizer reads. A line it can't read mustn't
+    /// advance the baseline and take its increase out of the next one.
+    fn counts(&self) -> Option<[u64; 5]> {
+        self.total_tokens?;
+        Some([
+            self.input_tokens?,
+            self.cached_input_tokens?,
+            self.cache_write_input_tokens.unwrap_or_default(),
+            self.output_tokens?,
+            self.reasoning_output_tokens.unwrap_or_default(),
+        ])
+    }
+}
+
+/// Codex may add an estimate after a compaction, but the total still covers input and output.
+pub(crate) fn inconsistent_total(counts: [u64; 5], total: u64) -> bool {
+    total == u64::MAX || counts[0].saturating_add(counts[3]) > total
 }
 
 /// When Codex wrote a line.
@@ -220,9 +476,14 @@ pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileCont
 pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     // The estimate's `token_count` was the line before; no later line carries its compaction.
     ctx.remove(&COMPACTION_RESPONSE_ID);
+    let before = ctx
+        .get(&PREVIOUS_TOTAL)
+        .and_then(|text| text.parse::<Reading>().ok());
+    ctx.remove(&PREVIOUS_TOTAL);
     let first_line_thread = ctx.get(&FIRST_LINE_THREAD).map(str::to_owned);
     ctx.remove(&FIRST_LINE_THREAD);
     end_copy_at_pause(line, ctx);
+    let written = || serde_json::from_slice::<Written>(line).ok();
     // A line that isn't a JSON object with a `type` changes nothing else; raw keeps it anyway.
     let Ok(line) = serde_json::from_slice::<ContextLine>(line) else {
         return;
@@ -254,11 +515,16 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
             set_or_remove(ctx, &TURN_ID, turn_id);
         }
         ContextLine::EventMsg(ContextEvent::TokenCount { info }) if is_copied => {
-            let total = info.and_then(|info| info.total_token_usage);
-            if let Some(TotalTokens { total_tokens }) = total
-                && counts_calls(ctx)
-            {
-                ctx.set(INHERITED_TOKENS.clone(), total_tokens.to_string());
+            let Some(total) = info.and_then(|info| info.total_token_usage) else {
+                return;
+            };
+            if counts_calls(ctx) {
+                if let Some(tokens) = total.total_tokens {
+                    ctx.set(INHERITED_TOKENS.clone(), tokens.to_string());
+                }
+            } else {
+                // The thread's own totals go on from its parent's.
+                read_total(&total, None, written(), ctx);
             }
         }
         ContextLine::TurnContext { model, effort } => {
@@ -267,10 +533,15 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
             if is_copied && names_turns(ctx) {
                 return;
             }
-            set_or_remove(ctx, &MODEL, model);
-            set_or_remove(ctx, &EFFORT, effort);
-            // A review ends with its turn, even one Codex quit in the middle of.
-            ctx.remove(&IN_FORWARDED_REVIEW);
+            apply_turn(model, effort, ctx);
+        }
+        ContextLine::ResponseItem(item) => {
+            if item.is_output() {
+                ctx.remove(&ROLLED_BACK);
+                if ctx.get(&COUNTED_TOTAL) == Some(UNANSWERED_TOTAL) {
+                    ctx.set(COUNTED_TOTAL.clone(), Reading::START.to_string());
+                }
+            }
         }
         _ if is_copied => {}
         ContextLine::Compacted {
@@ -280,12 +551,16 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
             let call = compaction_response_id.or(unnamed);
             set_or_remove(ctx, &PENDING_COMPACTION_RESPONSE_ID, call);
         }
-        ContextLine::TokenUsageRecord(_) => {
-            if counts_calls(ctx) {
-                ctx.set(HAS_USAGE_RECORDS.clone(), "true".to_owned());
+        ContextLine::TokenUsageRecord(record) => record.apply(before.as_ref(), ctx),
+        ContextLine::EventMsg(ContextEvent::ThreadRolledBack) => {
+            if ctx.get(&COUNTED_TOTAL).is_some() {
+                ctx.set(ROLLED_BACK.clone(), "true".to_owned());
             }
         }
-        ContextLine::EventMsg(ContextEvent::TokenCount { .. }) => {
+        ContextLine::EventMsg(ContextEvent::TokenCount { info }) => {
+            if let Some((total, last)) = info.and_then(TokenInfo::readings) {
+                read_total(&total, Some(&last), written(), ctx);
+            }
             let pending = ctx.get(&PENDING_COMPACTION_RESPONSE_ID).map(str::to_owned);
             ctx.remove(&PENDING_COMPACTION_RESPONSE_ID);
             if let Some(response_id) = pending {
@@ -301,6 +576,76 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
         }
         ContextLine::EventMsg(ContextEvent::ExitedReviewMode) => ctx.remove(&IN_FORWARDED_REVIEW),
         ContextLine::EventMsg(ContextEvent::Other) | ContextLine::Other => {}
+    }
+}
+
+fn apply_turn(model: Option<String>, effort: Option<String>, ctx: &mut FileContext) {
+    // A switch away and back between readings still leaves the increase unattributed.
+    if ctx.get(&MODEL).is_some()
+        && ctx.get(&MODEL) != model.as_deref()
+        && let Some(mut previous) = ctx
+            .get(&COUNTED_TOTAL)
+            .and_then(|text| text.parse::<Reading>().ok())
+        && let Some((_, read_of)) = &mut previous.read
+    {
+        read_of.clear();
+        ctx.set(COUNTED_TOTAL.clone(), previous.to_string());
+    }
+    set_or_remove(ctx, &MODEL, model);
+    set_or_remove(ctx, &EFFORT, effort);
+    // A review ends with its turn, even one Codex quit in the middle of.
+    ctx.remove(&IN_FORWARDED_REVIEW);
+}
+
+/// Takes `total`, a `token_count` line's that was `written`, as the file's [`COUNTED_TOTAL`] while it
+/// keeps one, and the one before as the line's [`PREVIOUS_TOTAL`]. A damaged or repeated total isn't
+/// taken, so the next one is read against the last whole one; a copied one holds any number of the
+/// parent's calls.
+fn read_total(
+    total: &TotalTokens,
+    last: Option<&TotalTokens>,
+    written: Option<Written>,
+    ctx: &mut FileContext,
+) {
+    let Some(mut previous) = ctx.get(&COUNTED_TOTAL).map(str::to_owned) else {
+        return;
+    };
+    if ctx.get(&ROLLED_BACK).is_some() {
+        ctx.remove(&ROLLED_BACK);
+        UNANSWERED_TOTAL.clone_into(&mut previous);
+    }
+    let previous_reading = previous.parse::<Reading>();
+    ctx.set(PREVIOUS_TOTAL.clone(), previous);
+    // A copied history only sets a baseline. An impossible response of our own must leave
+    // its increase for the next reading or record, whichever comes first.
+    let is_copied = last.is_none();
+    if let Some(last) = last
+        && last
+            .counts()
+            .is_none_or(|counts| is_past_a_call(counts, ctx.get(&MODEL)))
+    {
+        return;
+    }
+    let Some(counts) = total.counts() else {
+        return;
+    };
+    if total
+        .total_tokens
+        .is_some_and(|tokens| inconsistent_total(counts, tokens))
+    {
+        return;
+    }
+    let model = ctx.get(&MODEL).unwrap_or_default().to_owned();
+    let written = written.map(|Written { timestamp }| timestamp);
+    let change = previous_reading.map(|previous| previous.change_to(counts, written, &model));
+    let is_later_reading = match change {
+        // The first total a file holds of another's responses has nothing it could be read against.
+        Ok(Change::Rise(_) | Change::Restart) | Err(ParseReadingError) => true,
+        Ok(Change::Damage(_) | Change::Repeat) => is_copied,
+    };
+    if is_later_reading && !counts.contains(&u64::MAX) {
+        let read = written.map(|written| (written, model));
+        ctx.set(COUNTED_TOTAL.clone(), Reading { counts, read }.to_string());
     }
 }
 
@@ -334,6 +679,14 @@ fn apply_session_meta(meta: SessionMeta, first_line_thread: Option<String>, ctx:
     let is_fork = meta.has_copied_history()
         || (meta.is_spawned()
             && release.is_some_and(|release| UNNAMED_SUBAGENT_FORKS.contains(&release)));
+    if ctx.harness_version().is_some() && !counts_calls(ctx) {
+        let start = if meta.history_base.is_some() {
+            FORKED_TOTAL
+        } else {
+            UNANSWERED_TOTAL
+        };
+        ctx.set(COUNTED_TOTAL.clone(), start.to_owned());
+    }
     if let Some(id) = meta.id {
         if is_fork {
             ctx.set(INHERITED_BY.clone(), id);

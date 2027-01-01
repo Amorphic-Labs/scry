@@ -714,10 +714,10 @@ impl Tailer {
         tracked: &mut Tracked,
     ) -> Result<ReadStop, ReadError> {
         let read_at_unix_nanos = unix_nanos_now();
-        let mut buffer = Vec::new();
+        let mut next = Vec::new();
         loop {
-            buffer.clear();
-            if reader.read_until(b'\n', &mut buffer).await? == 0 {
+            let mut buffer = std::mem::take(&mut next);
+            if buffer.is_empty() && reader.read_until(b'\n', &mut buffer).await? == 0 {
                 if self.is_held(fingerprint) {
                     return Ok(ReadStop::Hold);
                 }
@@ -754,6 +754,17 @@ impl Tailer {
                     repaired_line(body).as_bytes(),
                     &mut tracked.context,
                 );
+                // A running total can precede the record naming its response. Read ahead only
+                // for a provisional line, without advancing the cursor over the next one.
+                let mut read = Ok(0);
+                if to == buffer.len()
+                    && let Some(finish) = self.harness.following_line(&tracked.context)
+                {
+                    read = reader.read_until(b'\n', &mut next).await;
+                    if read.is_ok() && !next.is_empty() {
+                        finish(&mut tracked.context, &next);
+                    }
+                }
                 // The common case is a line of its own. Hand its buffer to the sender so even
                 // a large transcript entry doesn't need a second copy.
                 let body = if whole {
@@ -777,6 +788,7 @@ impl Tailer {
                     read_at_unix_nanos,
                 };
                 self.sink.send(line).await.map_err(|_| SinkClosedError)?;
+                read?;
             }
         }
     }

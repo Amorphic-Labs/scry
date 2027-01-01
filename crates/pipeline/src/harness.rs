@@ -37,6 +37,12 @@ pub trait Harness: Send + Sync {
     /// the agent stamps the context on the line and every later one.
     fn file_context(&self, surface: &JsonlTail, line: &[u8], ctx: &mut FileContext);
 
+    /// Completes a provisional line's context from the next line, if one is already in the
+    /// file. At the end of a live file the current line must stand on its own.
+    fn following_line(&self, _ctx: &FileContext) -> Option<fn(&mut FileContext, &[u8])> {
+        None
+    }
+
     /// The session named by a transcript or rollout path.
     fn file_session(&self, _path: &Path) -> Option<NativeId> {
         None

@@ -18,7 +18,10 @@ use scry_known_totals::{
     Totals, Trouble, is_miscounted,
 };
 use scry_pipeline::{Normalizer, RawLog, RawRecord, RawSignal, envelope, test_util};
-use scry_schema::{CoreRow, EventId, HarnessKind, HostId, ModelId, NativeId, Owner, SessionId};
+use scry_schema::{
+    CoreRow, EventId, HarnessKind, HostId, ModelId, NativeId, Owner, SessionId,
+    USAGE_SOURCE_ATTRIBUTE, UsageSource,
+};
 
 use super::*;
 use crate::envelope::{AgentAttributes, Envelope};
@@ -152,7 +155,11 @@ impl Import {
                         model.cost_nano_usd(&line, call.header.ts.timestamp_millis())
                     });
                 }
+                let source = call.header.attributes.get(USAGE_SOURCE_ATTRIBUTE);
+                let source: Option<UsageSource> =
+                    source.map(|source| source.parse().expect("a source"));
                 CountedCall {
+                    is_call: source.is_none_or(UsageSource::is_call),
                     id: call.request_id,
                     session: call.step.session_id,
                     tokens,
@@ -167,7 +174,7 @@ impl Import {
         let mut totals: BTreeMap<SessionId, Totals> = BTreeMap::new();
         for call in self.calls() {
             *totals.entry(call.session).or_default() += Totals {
-                calls: 1,
+                calls: u64::from(call.is_call),
                 tokens: call.tokens,
                 reasoning: call.reasoning,
                 cost_nano_usd: call.cost_nano_usd,
@@ -179,6 +186,8 @@ impl Import {
 
 #[derive(Debug, PartialEq, Eq)]
 struct CountedCall {
+    /// Whether it is one call, rather than what a running total holds that no reading places.
+    is_call: bool,
     /// What the store keeps as its request's id.
     id: NativeId,
     session: SessionId,
@@ -688,10 +697,9 @@ fn assert_intact_calls_count_once(
         first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
     };
     let can_hide = is_miscounted(*harness, &[Trouble::UnmarkedFork]);
-    let can_repeat = is_miscounted(
-        *harness,
-        &[Trouble::OlderRelease, Trouble::ForkWithoutFirstLine],
-    ) && has(Trouble::OlderRelease)
+    let is_counted_from_totals = has(Trouble::OlderRelease) || has(Trouble::MissingUsageRecords);
+    let can_repeat = is_miscounted(*harness, &[Trouble::ForkWithoutFirstLine])
+        && is_counted_from_totals
         && files().any(|(index, (file, original))| is_fork(index) && file != original);
     let changed: Vec<_> = files()
         .flat_map(|(_, (file, original))| &whole_lines(&file.bytes) - &whole_lines(&original.bytes))
@@ -703,7 +711,7 @@ fn assert_intact_calls_count_once(
             let up_to_it = up_to_line(original, call.line);
             // A running total says what the lines before it make of it, a line of a run whose clock
             // stepped back is its own once an answer says so, and any other line says it itself.
-            let needs_what_precedes = has(Trouble::OlderRelease)
+            let needs_what_precedes = is_counted_from_totals
                 || can_hide && is_fork(index)
                 || has(Trouble::ClockStepInHeadlessRun) && index == 0;
             let is_held = if needs_what_precedes {
@@ -723,7 +731,8 @@ fn assert_intact_calls_count_once(
             let sessions: Vec<SessionId> = counted
                 .iter()
                 .filter(|counted| {
-                    (counted.id.as_str() == call.id || counted.id.as_str().ends_with(&total))
+                    counted.is_call
+                        && (counted.id.as_str() == call.id || counted.id.as_str().ends_with(&total))
                         && (counted.tokens, counted.reasoning) == (call.tokens(), call.reasoning)
                 })
                 .map(|counted| counted.session)

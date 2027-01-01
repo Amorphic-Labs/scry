@@ -60,6 +60,18 @@ string_enum! {
     }
 }
 
+impl UsageSource {
+    /// Whether a line from this source is one call's. A running total's remainder is the sum of any
+    /// number of calls, so no count of calls holds it, and its prompt tokens say nothing of how much
+    /// context one call used.
+    pub const fn is_call(self) -> bool {
+        match self {
+            Self::Recorded | Self::WorkedOut => true,
+            Self::Unexplained => false,
+        }
+    }
+}
+
 /// The attribute of a `core_llm_call` row that isn't one recorded response: its [`UsageSource`].
 pub const USAGE_SOURCE_ATTRIBUTE: &str = "scry.usage_source";
 
