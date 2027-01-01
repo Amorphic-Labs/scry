@@ -1,8 +1,9 @@
 //! Invented histories, read by the tailers and mapped by the harnesses' normalizers: whatever order
-//! and pieces their files come in, each session keeps its calls and tokens, and each call its model
-//! and day, which its cost shows.
+//! and pieces their files come in and whatever damage they take, each session keeps its calls and
+//! tokens, and each call its model and day, which its cost shows.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 
 use chrono::DateTime;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
@@ -10,8 +11,8 @@ use opentelemetry_proto::tonic::common::v1::{KeyValue, any_value};
 use scry_harness_claude_code::ClaudeCode;
 use scry_harness_codex::Codex;
 use scry_known_totals::{
-    Harness as HarnessName, History, MISCOUNTED, Model, Random, Tokens, Totals, Trouble,
-    is_miscounted,
+    Harness as HarnessName, History, HistoryFile, MISCOUNTED, Model, Random, Tokens, Totals,
+    Trouble, is_miscounted,
 };
 use scry_pipeline::{Normalizer, RawLog, RawRecord, RawSignal, envelope, test_util};
 use scry_schema::{CoreRow, EventId, HarnessKind, HostId, ModelId, NativeId, Owner, SessionId};
@@ -147,6 +148,7 @@ impl Import {
                     });
                 }
                 CountedCall {
+                    id: call.request_id,
                     session: call.step.session_id,
                     tokens,
                     reasoning: call.output_reasoning.or(reasoning).unwrap_or(0),
@@ -172,6 +174,8 @@ impl Import {
 
 #[derive(Debug, PartialEq, Eq)]
 struct CountedCall {
+    /// What the store keeps as its request's id.
+    id: NativeId,
     session: SessionId,
     tokens: Tokens,
     reasoning: u64,
@@ -452,4 +456,243 @@ async fn twice(histories: &[Mixed]) -> Import {
     import.forget_cursors();
     import.read().await;
     import
+}
+
+/// How many damaged files of one harness a run reads, unless [`DAMAGE_TIME`] is over first.
+const DAMAGED_FILES: u64 = 5_000;
+
+/// How long a run reads them at most, on a slow machine.
+const DAMAGE_TIME: Duration = Duration::from_secs(30);
+
+/// How many histories are damaged and read at once.
+const BATCH: u64 = 100;
+
+/// The variable that names the seed to start from, to see one failure again.
+const DAMAGE_SEED: &str = "SCRY_DAMAGE_SEED";
+
+#[tokio::test]
+async fn a_damaged_transcript_loses_only_the_replies_it_damages() {
+    read_damaged(HarnessName::ClaudeCode).await;
+}
+
+#[tokio::test]
+async fn a_damaged_rollout_loses_only_the_replies_it_damages() {
+    read_damaged(HarnessName::Codex).await;
+}
+
+/// Reads damaged files of `harness`, other ones on each run: a failure names the seed that makes
+/// its files again.
+#[expect(
+    clippy::print_stdout,
+    reason = "the seed a failed run is repeated from"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the run ends at a wall-clock deadline"
+)]
+async fn read_damaged(harness: HarnessName) {
+    // Halved, so that no later seed overflows.
+    let first_seed = std::env::var(DAMAGE_SEED).map_or_else(
+        |_| RandomState::new().build_hasher().finish() >> 1,
+        |seed| seed.parse().expect("a seed"),
+    );
+    println!("damaged files from {DAMAGE_SEED}={first_seed}");
+    let deadline = std::time::Instant::now() + DAMAGE_TIME;
+    let normalizers = normalizers();
+    let mut read_files = 0;
+    let mut seed = first_seed;
+    while read_files < DAMAGED_FILES && std::time::Instant::now() < deadline {
+        let mut import = Import::new();
+        let mut histories = mixed_histories(harness, seed..seed + BATCH);
+        let mut originals = Vec::new();
+        for Mixed {
+            harness,
+            seed,
+            history,
+        } in &mut histories
+        {
+            originals.push(history.files.clone());
+            let mut random = Random::new(*seed);
+            for file in &mut history.files {
+                damage(&mut file.bytes, &mut random);
+            }
+            import.write_history(*harness, history);
+            read_files += history.files.len() as u64;
+        }
+        import.read().await;
+        for record in &import.records {
+            assert_no_row_from_half_a_line(&normalizers, record, seed);
+        }
+        let counted = import.calls();
+        for (damaged, originals) in histories.iter().zip(&originals) {
+            assert_intact_calls_count_once(damaged, originals, &counted);
+        }
+        seed += BATCH;
+    }
+    println!("read {read_files} damaged files");
+}
+
+/// Damages `bytes` in one to three places.
+fn damage(bytes: &mut Vec<u8>, random: &mut Random) {
+    for _ in 0..=random.below(3) {
+        let len = bytes.len();
+        if len < 2 {
+            return;
+        }
+        let at = random.index(len);
+        let end = (at + 1 + random.index(2_000)).min(len);
+        match random.below(7) {
+            // The rest was never written.
+            0 => bytes.truncate(at),
+            // A piece is missing, or reads as zeros, as after a power cut.
+            1 => drop(bytes.drain(at..end)),
+            2 => bytes[at..end].fill(0),
+            3 => {
+                for _ in 0..=random.below(8) {
+                    let at = random.index(len);
+                    bytes[at] = random.next().to_le_bytes()[0];
+                }
+            }
+            // Bytes that are no UTF-8, inside a line.
+            4 => bytes.splice(at..at, [0xf0, 0x9f, 0xff]).for_each(drop),
+            // A line of nothing but open brackets, as deep as a parser's stack.
+            5 => {
+                let start = line_start(bytes, at);
+                let nested = [vec![b'['; 100_000], vec![b'\n']].concat();
+                bytes.splice(start..start, nested).for_each(drop);
+            }
+            // Whole lines are written again, or moved, to somewhere else.
+            _ => {
+                let lines = line_start(bytes, at)..line_start(bytes, end);
+                let moved = if random.below(2) == 0 {
+                    bytes[lines].to_vec()
+                } else {
+                    bytes.drain(lines).collect()
+                };
+                let to = line_start(bytes, random.index(len));
+                bytes.splice(to..to, moved).for_each(drop);
+            }
+        }
+    }
+}
+
+/// The start of the line `at` is in, or of the last one when it is past the end.
+fn line_start(bytes: &[u8], at: usize) -> usize {
+    bytes[..at.min(bytes.len())]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1)
+}
+
+/// A line that isn't JSON counts as malformed or under its kind's rule, never as what its first half
+/// says.
+fn assert_no_row_from_half_a_line(
+    normalizers: &[Box<dyn Normalizer>],
+    record: &RawRecord,
+    seed: u64,
+) {
+    let RawSignal::Log(log) = &record.signal else {
+        panic!("a tailed line is a log record")
+    };
+    if serde_json::from_str::<serde::de::IgnoredAny>(&log.body).is_err() {
+        let rows = test_util::rows(normalizers, record);
+        assert!(
+            rows.is_empty(),
+            "{DAMAGE_SEED}={seed}: {rows:?} from {log:?}"
+        );
+    }
+}
+
+/// Asserts that `counted` holds each call whose lines the files of `damaged` still hold as
+/// `originals` do, once, and in its own session.
+fn assert_intact_calls_count_once(
+    damaged: &Mixed,
+    originals: &[HistoryFile],
+    counted: &[CountedCall],
+) {
+    let Mixed {
+        harness,
+        seed,
+        history,
+    } = damaged;
+    let has = |trouble| history.troubles.contains(&trouble);
+    let files = || history.files.iter().zip(originals).enumerate();
+    // A fork or forked subagent is known by lines before its own calls. While nothing else tells,
+    // damage to those hides its calls, can give a headless one its original's, and makes copied
+    // running totals count again, as does a copied line written once more after them.
+    let is_fork = |index: usize| match harness {
+        HarnessName::ClaudeCode => has(Trouble::HeadlessFork) && index == history.files.len() - 1,
+        HarnessName::Codex => {
+            let first_line = originals[index].bytes.split(|byte| *byte == b'\n').next();
+            first_line.is_some_and(|line| String::from_utf8_lossy(line).contains("forked_from_id"))
+        }
+    };
+    let can_hide = is_miscounted(*harness, &[Trouble::UnmarkedFork]);
+    let can_move = can_hide && has(Trouble::HeadlessFork);
+    let can_repeat = is_miscounted(
+        *harness,
+        &[Trouble::OlderRelease, Trouble::ForkWithoutFirstLine],
+    ) && has(Trouble::OlderRelease)
+        && files().any(|(index, (file, original))| is_fork(index) && file != original);
+    let changed: Vec<_> = files()
+        .flat_map(|(_, (file, original))| &whole_lines(&file.bytes) - &whole_lines(&original.bytes))
+        .map(String::from_utf8_lossy)
+        .collect();
+    for (index, (file, original)) in files() {
+        let held = whole_lines(&file.bytes);
+        for call in history.calls.iter().filter(|call| call.file == index) {
+            let up_to_it = up_to_line(original, call.line);
+            // A running total says what the lines before it make of it, and any other line what it
+            // says itself.
+            let needs_what_precedes = has(Trouble::OlderRelease) || can_hide && is_fork(index);
+            let is_held = if needs_what_precedes {
+                file.bytes.starts_with(up_to_it)
+            } else {
+                held.contains(
+                    &up_to_it[line_start(up_to_it, up_to_it.len() - 1)..up_to_it.len() - 1],
+                )
+            };
+            // A line that changed and still names the call may say something else of it.
+            if !is_held || changed.iter().any(|line| line.contains(&call.id)) {
+                continue;
+            }
+            // A reply without an id of its own goes by all its running totals, the last of which is
+            // the call's id here.
+            let total = format!("/{}", call.id);
+            let sessions: Vec<SessionId> = counted
+                .iter()
+                .filter(|counted| {
+                    (counted.id.as_str() == call.id || counted.id.as_str().ends_with(&total))
+                        && (counted.tokens, counted.reasoning) == (call.tokens(), call.reasoning)
+                })
+                .map(|counted| counted.session)
+                .collect();
+            let own = session_id(*harness, &call.session);
+            let is_right = match sessions.as_slice() {
+                [session] => *session == own || can_move,
+                sessions => {
+                    can_repeat && sessions.iter().filter(|session| **session == own).count() == 1
+                }
+            };
+            assert!(
+                is_right,
+                "{harness:?}, {DAMAGE_SEED}={seed}, {:?}: {call:?} counts in {sessions:?}",
+                history.troubles
+            );
+        }
+    }
+}
+
+/// The bytes of `file` up to the end of its line `number`, counted from 1.
+fn up_to_line(file: &HistoryFile, number: usize) -> &[u8] {
+    let lines = file.bytes.split_inclusive(|byte| *byte == b'\n');
+    &file.bytes[..lines.take(number).map(<[u8]>::len).sum()]
+}
+
+/// The lines of `bytes` that end with a newline, without it.
+fn whole_lines(bytes: &[u8]) -> HashSet<&[u8]> {
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_suffix(b"\n"))
+        .collect()
 }
