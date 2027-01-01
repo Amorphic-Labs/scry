@@ -1,11 +1,14 @@
+import type { FullConfig } from "@playwright/test";
 import { preview } from "vite-plus";
 import { devData } from "../dev-data/plugin.ts";
 
 // oxlint-disable-next-line import/no-default-export -- Playwright loads a global setup from its default export
-export default async function serveBuild() {
+export default async function serveBuild(config: FullConfig) {
+  const root = config.projects[0]?.name === "before" ? "../../../.context/base/web/apps/app" : ".";
   const api = devData({ hasLiveServer: false });
   const server = await preview({
     configFile: false,
+    root,
     build: { outDir: "dist/client" },
     preview: { host: "127.0.0.1", port: 0 },
     plugins: [
