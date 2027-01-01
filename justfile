@@ -210,10 +210,10 @@ web-check:
 # CI's browser job does, against the static build. The first run downloads Chromium's headless shell
 # into Playwright's cache; CI also installs its system packages.
 [working-directory: 'web/apps/app']
-web-browser:
+web-browser shard='1/1':
     pnpm exec playwright install ${CI:+--with-deps} --only-shell chromium
     pnpm run build
-    if command -v portless >/dev/null; then portless run --name scry-browser pnpm exec playwright test; else pnpm exec playwright test; fi
+    if command -v portless >/dev/null; then portless run --name scry-browser pnpm exec playwright test --shard={{quote(shard)}}; else pnpm exec playwright test --shard={{quote(shard)}}; fi
 
 # Apply formatter and lint autofixes. Leftover warnings must not block fixes; rust-check denies them.
 fix: fix-web
