@@ -11,7 +11,8 @@ use std::time::Duration;
 use rustc_hash::FxHashMap;
 use scry_pipeline::envelope::Build;
 use scry_pipeline::{
-    AgentCursor, Connector, DatabaseCursor, Harness, Roots, SessionExpiry, Source, SourceCtx,
+    AgentCursor, Connector, DatabaseCursor, DeletedSessions, Harness, Roots, SessionExpiry, Source,
+    SourceCtx,
 };
 use scry_sanitizer::{Policy, SecretFingerprint};
 use scry_schema::{HarnessKind, HostId, HostName, Person, StreamName, TenantId};
@@ -37,6 +38,7 @@ mod states;
 pub use states::{LiveSession, SessionStates, StateTable};
 mod stored_text;
 mod tail;
+mod withheld;
 
 #[cfg(test)]
 mod tests;
@@ -61,6 +63,7 @@ pub use spool::spool_hook;
 use state::CursorFile;
 pub use state::StateError;
 use tail::Tailer;
+use withheld::Withheld;
 
 /// The agent's section of `config.toml`. Every key has a default, so the section is
 /// optional.
@@ -128,6 +131,9 @@ pub struct Runtime {
     /// When sessions expire, as the server deletes them: the agent reads no session file without
     /// a write since the cutoff. `None` reads every one.
     pub expiry: Option<SessionExpiry>,
+    /// The deleted sessions, whose records the agent reads and doesn't send. An expired one that its
+    /// harness writes to again comes off the list.
+    pub deleted_sessions: Arc<DeletedSessions>,
     /// Reads the free space on the disk that holds scry's state folder, with the agent's state
     /// folder and the spool in it; `scry up` reads scry's state folder. The agent spools no OTLP
     /// request while it reads less than [`DISK_FREE_BYTES_MIN`] and no hook or live record while it
@@ -195,6 +201,7 @@ pub async fn start(
         roots,
         receive_limit_bytes,
         expiry,
+        deleted_sessions,
         state_disk,
         build,
         host_name,
@@ -243,7 +250,9 @@ pub async fn start(
         .instrument(debug_span!("receive", protocol = "http")),
     );
     let streams = hook::declared_streams(&harnesses);
-    let states = Arc::new(SessionStates::awaiting_seed());
+    let mut states = SessionStates::awaiting_seed();
+    states.deleted = Arc::clone(&deleted_sessions);
+    let states = Arc::new(states);
     let serving = hook::serve(
         listeners.hook,
         streams.clone(),
@@ -259,6 +268,7 @@ pub async fn start(
         delivery_notice: Arc::default(),
         open_feeds: watch::Sender::new(1),
         agent: AgentAttributes { build, host_name },
+        withheld: Withheld::new(deleted_sessions, &harnesses),
         harnesses,
         connectors,
         roots,
@@ -288,6 +298,7 @@ pub struct Receiving {
     connectors: Vec<Arc<dyn Connector>>,
     roots: Roots,
     expiry: Option<SessionExpiry>,
+    withheld: Withheld,
     host: HostId,
     cursors: CursorFile,
     collector: SocketAddr,
@@ -372,6 +383,7 @@ impl Receiving {
             connectors,
             roots,
             expiry,
+            withheld,
             host,
             cursors,
             collector,
@@ -396,7 +408,7 @@ impl Receiving {
         let forwarder = Forwarder::new(collector, token, free, delivery_notice);
 
         // The receivers forward from now on, and the resender sends what they spooled.
-        let sanitizer = Sanitizer::new(Arc::clone(&policy));
+        let sanitizer = Sanitizer::new(Arc::clone(&policy)).withholding(withheld);
         let envelope = Arc::new(Envelope::new(tenant, host, &harnesses, agent));
         let otlp_forwarder = otlp_forwarder(&envelope, &sanitizer, &forwarder, &counts);
         passthrough.start_forwarding(Arc::clone(&otlp_forwarder));

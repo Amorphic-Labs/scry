@@ -12,7 +12,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use scry_pipeline::{Connector, Harness, Normalizer, RawRecord};
+use scry_pipeline::{Connector, Harness, Normalizer, RawRecord, record_session};
 use scry_sanitizer::TaggedText;
 use scry_schema::{ExtId, RawTable, SECRET_PREFIX, SessionId, TenantId};
 use scry_store::server::purge::{
@@ -33,7 +33,7 @@ use crate::normalize::streams_by_table;
 use crate::problem::FieldError;
 use crate::replay::ReplayStall;
 use crate::scan::{PassBlocks, read_fitting};
-use crate::session_index::{SESSION_INDEX_VERSION, record_session};
+use crate::session_index::SESSION_INDEX_VERSION;
 use crate::{App, Problem, ProblemKind, SignInKey, Stores};
 
 /// A purge: what it removes, who asked, and how far it has come.

@@ -14,6 +14,7 @@ scry-sanitizer.workspace = true
 scry-schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 shuck-ast.workspace = true
 shuck-parser.workspace = true
 thiserror.workspace = true
