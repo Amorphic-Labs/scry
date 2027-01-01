@@ -5,8 +5,42 @@
 //! alone, replaced whole, so a model is matched by the rules of the binary that runs, whatever
 //! prices were seeded.
 
-use scry_query::{Param, ParamValue, PriceCatalog, Statement};
+use scry_count::PriceCatalog;
+use scry_query::{Param, ParamValue, Statement};
 use serde_json::json;
+
+#[test]
+fn the_web_catalog_has_every_price_sent_to_postgres() {
+    use serde_json::Value;
+
+    let [prices, _] = seed_statements(scry_count::price_catalog());
+    let ParamValue::Text(rows) = &prices.params()[0].value else {
+        panic!("prices are seeded as JSON");
+    };
+    let mut seeded: Vec<Value> = serde_json::from_str(rows).expect("seed rows");
+    for row in &mut seeded {
+        row["origin"] = json!("seed");
+    }
+    let web: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../web/apps/app/dev-data/catalog/prices.json"
+    ))
+    .expect("web prices");
+    let sorted = |rows: Vec<Value>| {
+        let mut rows: Vec<_> = rows
+            .into_iter()
+            .map(|mut row| {
+                row.sort_all_objects();
+                row.to_string()
+            })
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(seeded.len(), web.len());
+    for (seed, price) in sorted(seeded).iter().zip(sorted(web)) {
+        assert_eq!(*seed, price);
+    }
+}
 
 /// The statements that bring `prices` and `models` up to `catalog`, in either order.
 pub fn seed_statements(catalog: &PriceCatalog) -> [Statement; 2] {
@@ -15,16 +49,9 @@ pub fn seed_statements(catalog: &PriceCatalog) -> [Statement; 2] {
         .iter()
         .flat_map(|model| {
             model.prices.iter().map(|price| {
-                json!({
-                    "model": model.id(),
-                    "bucket": price.bucket.as_str(),
-                    "service_tier": price.service_tier,
-                    "speed": price.speed.as_str(),
-                    "region": price.region,
-                    "prompt_tier": price.prompt_tier.as_str(),
-                    "effective_from": price.effective_from,
-                    "nano_usd_per_mtok": price.nano_usd_per_mtok,
-                })
+                let mut row = json!(price);
+                row["model"] = json!(model.id());
+                row
             })
         })
         .collect();

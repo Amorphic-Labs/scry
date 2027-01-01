@@ -8,8 +8,8 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use scry_count::call_tokens_max;
 use scry_pipeline::{FileContext, JsonlTail, token_count};
-use scry_query::call_tokens_max;
 use scry_schema::{AttributeKey, HarnessVersion, NativeId};
 use serde::Deserialize;
 use serde_json::Value;

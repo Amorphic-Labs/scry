@@ -15,12 +15,13 @@ use std::sync::LazyLock;
 use chrono::NaiveDate;
 use regex::Regex;
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 /// genai-prices' `prices/data.json` at tag v0.2.1 (tag object
 /// 1964e1dcefb9b2900f9ebade5efe04ad252dbdf3), byte for byte; MIT License, Copyright (c) Pydantic
 /// Services Inc.; see `LICENSE-genai-prices` next to it.
+#[cfg(test)]
 const GENAI_PRICES: &str = include_str!("../prices/genai-prices.json");
 
 /// The SHA-256 of [`GENAI_PRICES`], which a test checks, so an edit to the vendored file fails.
@@ -28,13 +29,16 @@ const GENAI_PRICES: &str = include_str!("../prices/genai-prices.json");
 const GENAI_PRICES_SHA256: &str =
     "f41075aab069a7dc378f83b7586523f72682a6c9860b23a89ad0b57c073aec41";
 
+#[cfg(test)]
 const SUPPLEMENT: &str = include_str!("../prices/supplement.toml");
 
 /// The catalog built into this binary.
 pub fn price_catalog() -> &'static PriceCatalog {
     static CATALOG: LazyLock<PriceCatalog> = LazyLock::new(|| {
-        PriceCatalog::parse(SUPPLEMENT, GENAI_PRICES)
-            .expect("the vendored price sources parse, which a test checks")
+        PriceCatalog::from_models(
+            serde_json::from_str(include_str!("../prices/prices.json"))
+                .expect("just prices writes catalog models"),
+        )
     });
     &CATALOG
 }
@@ -56,16 +60,18 @@ pub fn epoch_day() -> NaiveDate {
 }
 
 /// A token bucket, as `prices.bucket` and a priced line's columns name it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(try_from = "String", rename_all = "snake_case")]
 pub enum TokenBucket {
     /// Input tokens read from no cache.
     InputUncached,
     /// Input tokens read from the prompt cache.
     CacheRead,
     /// Input tokens written to a five-minute cache.
+    #[serde(rename = "cache_write_5m")]
     CacheWrite5m,
     /// Input tokens written to a one-hour cache.
+    #[serde(rename = "cache_write_1h")]
     CacheWrite1h,
     /// Output tokens.
     Output,
@@ -120,8 +126,16 @@ impl TryFrom<String> for TokenBucket {
     }
 }
 
+impl TokenBucket {
+    /// The column of a priced line that holds the bucket's price in
+    /// force, in nano-dollars per million tokens, as the `llm_usage_lines` view names it.
+    pub fn price_column(self) -> String {
+        format!("price_{}_nano_usd_per_mtok", self.as_str())
+    }
+}
+
 /// A call's speed as prices tell them apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PriceSpeed {
     /// Standard speed.
@@ -145,7 +159,7 @@ impl PriceSpeed {
 
 /// Which of a model's rates a price is: its base rate, or the rate a whole request takes once
 /// its prompt passes the model's long-prompt size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptTier {
     /// The base rate.
@@ -173,7 +187,7 @@ pub struct PriceCatalog {
 }
 
 /// One model the catalog prices.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogModel {
     id: Box<str>,
     rules: Box<[MatchRule]>,
@@ -191,7 +205,7 @@ pub struct CatalogModel {
 }
 
 /// One bucket's price under one key, as a `prices` row stores it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogPrice {
     /// The token bucket.
     pub bucket: TokenBucket,
@@ -238,7 +252,9 @@ impl CatalogPrice {
 }
 
 /// A model id as its provider spells it, around the model's own name, which is the one group that
-/// takes part in a match. Amazon Bedrock puts a region and `anthropic.` before the name and a
+/// takes part in a match.
+///
+/// Amazon Bedrock puts a region and `anthropic.` before the name and a
 /// version after it, in an ARN or not (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`), Google's
 /// Vertex AI puts the day after an `@` (`claude-sonnet-4-5@20250929`, `claude-opus-4-6@default`),
 /// and Claude Code marks the variant with a 1M-token context (`claude-opus-4-6[1m]`). Of what else
@@ -247,7 +263,7 @@ impl CatalogPrice {
 /// strip the snapshot and custom suffix only for those families.
 ///
 /// ClickHouse and the `regex` crate both read it, each taking the first branch that matches.
-pub(crate) const MODEL_SPELLING: &str = concat!(
+pub const MODEL_SPELLING: &str = concat!(
     r"^(?:(?:arn:aws[a-z-]*:bedrock:[^/]*/)?(?:[a-z]+(?:-[a-z]+)*\.)?anthropic\.(claude-.+?)",
     r"(?:-20[0-9]{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12][0-9]|3[01]))?(?:-v[0-9]+(?::[0-9]+)?)?",
     r"|(claude-[^@]+?)(?:-v[0-9]+)?@(?:20[0-9]{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12][0-9]|3[01])|default|latest)",
@@ -259,8 +275,8 @@ pub(crate) const MODEL_SPELLING: &str = concat!(
 );
 
 /// The name of the model `model_id` spells, without its provider's marks and its day
-/// (`MODEL_SPELLING`).
-fn model_name(model_id: &str) -> Cow<'_, str> {
+/// ([`MODEL_SPELLING`]).
+pub(crate) fn model_name(model_id: &str) -> Cow<'_, str> {
     static SPELLING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(MODEL_SPELLING).expect("a valid pattern, which a test reads"));
     SPELLING.replace(model_id, "$1$2$3$4$5$6")
@@ -271,8 +287,8 @@ fn model_name(model_id: &str) -> Cow<'_, str> {
 /// genai-prices lets a `starts_with` or `contains` rule take any id around its pattern, which
 /// prices a model nobody has listed yet as an older one. So scry reads every kind the same way: the
 /// pattern is a name, and an id matches it when it is that name, as written or once its
-/// `MODEL_SPELLING` is taken off.
-#[derive(Debug, PartialEq, Eq)]
+/// [`MODEL_SPELLING`] is taken off.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MatchRule {
     /// A rule written as `equals`.
     Equals(Box<str>),
@@ -375,6 +391,10 @@ impl PriceCatalog {
         for model in &mut models {
             model.add_region_prices()?;
         }
+        Ok(Self::from_models(models.into()))
+    }
+
+    fn from_models(models: Box<[CatalogModel]>) -> Self {
         // A model's own price wins over a rule, as it does in the price dictionary.
         let mut by_name: HashMap<_, _> = models
             .iter()
@@ -383,13 +403,12 @@ impl PriceCatalog {
             .collect();
         for (place, model) in models.iter().enumerate() {
             for rule in &model.rules {
-                by_name.entry(rule.name().into()).or_insert(place);
+                by_name
+                    .entry(rule_name(rule.pattern()).into())
+                    .or_insert(place);
             }
         }
-        Ok(Self {
-            models: models.into(),
-            by_name,
-        })
+        Self { models, by_name }
     }
 
     /// Every model, in the order their rules are tried: the supplement's first.
@@ -472,12 +491,12 @@ impl CatalogModel {
     }
 }
 
-impl MatchRule {
-    /// The name it gives its model: its pattern without the separator some end with.
-    fn name(&self) -> &str {
-        self.pattern().trim_end_matches(['-', '@'])
-    }
+/// A rule's pattern without the separator some end with.
+pub(crate) fn rule_name(pattern: &str) -> &str {
+    pattern.trim_end_matches(['-', '@'])
+}
 
+impl MatchRule {
     /// Its kind as `model_rules` stores it: `equals`, `starts_with` or `contains`.
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -924,6 +943,20 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_bundled_prices_are_current() {
+        let prices = PriceCatalog::parse(SUPPLEMENT, GENAI_PRICES).expect("the sources parse");
+        let json = serde_json::to_string(prices.models()).expect("serializes") + "\n";
+        let path = "prices/prices.json";
+        if std::env::var_os("SCRY_WRITE_PRICES").is_some() {
+            std::fs::write(path, &json).expect("writes");
+        }
+        assert!(
+            std::fs::read_to_string(path).is_ok_and(|file| file == json),
+            "run just prices"
+        );
+    }
+
     fn day(text: &str) -> NaiveDate {
         text.parse().expect("a valid day")
     }
@@ -1318,21 +1351,7 @@ output = "1"
 
     #[test]
     fn only_a_listed_fine_tune_gets_its_fine_tuning_rate() {
-        for (id, expected) in [
-            ("ft:gpt-4o-2024-08-06:org:task:id", Some("ft:gpt-4o")),
-            ("ft:gpt-4o-mini-2024-07-18:org::id", Some("ft:gpt-4o-mini")),
-            (
-                "ft:gpt-3.5-turbo-0125:org:task:id",
-                Some("ft:gpt-3.5-turbo-"),
-            ),
-            (
-                "gpt-4o-mini-2024-07-18.ft-example",
-                Some("gpt-4o-mini-2024-07-18.ft-"),
-            ),
-            ("ft:gpt-4o-other-2024-08-06:org:task:id", None),
-            ("anthropic.gpt-4o", None),
-            ("gpt-4o@latest", None),
-        ] {
+        for &(id, expected) in crate::names::FINE_TUNES {
             assert_eq!(
                 price_catalog().resolve(id).map(CatalogModel::id),
                 expected,
@@ -1343,33 +1362,14 @@ output = "1"
 
     #[test]
     fn only_a_day_after_a_known_name_keeps_its_price() {
-        for (model_id, model) in [
-            ("claude-sonnet-4-5-20250929", "claude-sonnet-4-5"),
-            ("claude-opus-5-6-20270104", "claude-opus-5-6"),
-            ("gpt-6.2-astra-2026-12-11", "gpt-6.2-astra"),
-            // Another name genai-prices gives the model, with a day after it.
-            ("claude-4.5-haiku-20251001", "claude-haiku-4-5"),
-        ] {
+        for &(model_id, model) in crate::names::DATES {
             assert_eq!(
                 price_catalog().resolve(model_id).map(CatalogModel::id),
                 Some(model),
                 "{model_id}"
             );
         }
-        for unknown in [
-            "claude-opus-5-7",
-            "claude-opus-5-6-mini",
-            "claude-opus-5-6-20271301",
-            "claude-opus-5-6-20270104-mini",
-            "claude-sonnet-5-60",
-            "claude-opus-50",
-            "gpt-6.2-astra-mini",
-            "gpt-6.2-astra-2026-12-41",
-            "gpt-5-nano-2",
-            "my-moderation-model",
-            "@20250929",
-            "",
-        ] {
+        for &unknown in crate::names::DATES_UNKNOWN {
             assert_eq!(price_catalog().resolve(unknown), None, "{unknown}");
         }
     }
@@ -1387,44 +1387,14 @@ output = "1"
 
     #[test]
     fn a_providers_spelling_of_a_model_is_priced_as_the_model() {
-        for (model_id, model) in [
-            (
-                "anthropic.claude-sonnet-4-5-20250929-v1:0",
-                "claude-sonnet-4-5",
-            ),
-            (
-                "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-                "claude-sonnet-4-5",
-            ),
-            (
-                "global.anthropic.claude-sonnet-4-5-20250929-v1:0[1m]",
-                "claude-sonnet-4-5",
-            ),
-            ("us-gov.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"),
-            (
-                "arn:aws:bedrock:us-east-2:000000000000:inference-profile/eu.anthropic.claude-opus-5-5",
-                "claude-opus-5-5",
-            ),
-            ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5"),
-            ("claude-opus-4-6@default", "claude-opus-4-6"),
-            ("claude-3-5-sonnet-v2@20241022", "claude-3-5-sonnet"),
-            ("claude-opus-4-6[1m]", "claude-opus-4-6"),
-            ("claude-sonnet-4-5-20250929[1m]", "claude-sonnet-4-5"),
-        ] {
+        for &(model_id, model) in crate::names::SPELLINGS {
             assert_eq!(
                 price_catalog().resolve(model_id).map(CatalogModel::id),
                 Some(model),
                 "{model_id}"
             );
         }
-        for unknown in [
-            // A version only follows the name in Bedrock's and Vertex AI's spellings.
-            "claude-opus-5-6-v2",
-            "us.anthropic.claude-opus-7-v1:0",
-            "claude-opus-7@default",
-            "claude-opus-5-6[2m]",
-            "arn:aws:bedrock:us-east-2:000000000000:application-inference-profile/a1b2c3",
-        ] {
+        for &unknown in crate::names::SPELLINGS_UNKNOWN {
             assert_eq!(price_catalog().resolve(unknown), None, "{unknown}");
         }
     }

@@ -2,9 +2,10 @@
 //! calls cost.
 
 use chrono::{DateTime, Utc};
+use scry_count::TokenBucket;
 use scry_query::{
-    BillingKind, CompiledQuery, Param, ParamValue, TenantCondition, TokenBucket,
-    priced_session_call_lines_sql, shown_step_facts_sql, stored_session_steps_sql,
+    BillingKind, CompiledQuery, Param, ParamValue, TenantCondition, priced_session_call_lines_sql,
+    shown_step_facts_sql, stored_session_steps_sql,
 };
 use scry_schema::{
     CompactionTrigger, DecisionSource, EventId, HookEvent, PermissionDecision, ServiceTier,

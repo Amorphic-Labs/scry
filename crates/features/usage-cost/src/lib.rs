@@ -7,8 +7,9 @@
 //! or one of the feature's own (`migrations/20261228105811_records_views.sql`). No metric sums
 //! money across billing kinds: each one that carries money has `billing_kind` as a dimension.
 
+use scry_count::TokenBucket;
 use scry_query::{
-    Dimension, EmptyBucket, MetricDef, MetricUnit, MetricValue, Records, TokenBucket, is_call_sql,
+    Dimension, EmptyBucket, MetricDef, MetricUnit, MetricValue, Records, is_call_sql,
 };
 use scry_schema::{DataClass, Migration, MigrationSet};
 

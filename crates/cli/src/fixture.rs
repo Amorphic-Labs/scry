@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, bail, ensure};
+use scry_count::price_catalog;
 use scry_pipeline::fixture::{
     CountedCall, Replacements, SessionFile, TOKEN_NAMES, counted_calls, files_of,
 };
 use scry_pipeline::{Harness, JsonlTail, NativeIds, Roots, SurfaceSpec, is_compressed};
-use scry_query::price_catalog;
 use scry_schema::{NativeId, Owner, SessionId};
 
 use crate::site::Site;

@@ -13,11 +13,11 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
+use scry_count::call_tokens_max;
 use scry_pipeline::{
     MapOutcome, MappedRows, NativeIds, Normalizer, RawInput, RawLog, RawRecord, RawSignal,
     RowContext, RuleName, SkipRule, SkippedRecord, message_template,
 };
-use scry_query::call_tokens_max;
 use scry_schema::{
     CLAUDE_CODE_REQUEST_STATUS_ATTRIBUTE, CLAUDE_CODE_UNKEYED_CALL_ATTRIBUTE,
     ClaudeCodeAttribution, CoreRow, CoreTable, ErrorRow, EventId, FallibleRow,

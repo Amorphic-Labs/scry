@@ -85,7 +85,7 @@ notice "jemalloc" "$(dirname "$jemalloc")/jemalloc/COPYING"
 # Vendored data, the components and product marks copied into the web app, and the projects some of
 # the Claude Code transcript rules follow.
 notice "gitleaks' secret rules" crates/sanitizer/rules/LICENSE-gitleaks
-notice "genai-prices' price data" crates/query/prices/LICENSE-genai-prices
+notice "genai-prices' price data" crates/count/prices/LICENSE-genai-prices
 notice "shadcn/ui" deploy/licenses/shadcn
 notice "T3 Code's product marks" deploy/licenses/t3code
 notice "agentsview" deploy/licenses/agentsview
