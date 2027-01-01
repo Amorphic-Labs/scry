@@ -2183,6 +2183,7 @@ dependencies = [
  "scry-harness-synthetic",
  "scry-pipeline",
  "scry-platform",
+ "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "scry-server",
@@ -2201,6 +2202,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
