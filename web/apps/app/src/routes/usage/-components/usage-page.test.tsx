@@ -164,6 +164,7 @@ const DIMENSIONS: Readonly<Record<string, readonly string[]>> = {
   "usage.sessions": ["model", "harness", "billing_kind"],
   "usage.cache_read_share": ["model", "harness"],
   "usage.coverage": ["status", "model", "harness"],
+  "usage.unpriced_tokens": ["model", "harness"],
   "usage.cache_misses_after_idle": ["model", "harness"],
   "usage.cache_rebuild_cost": ["model", "harness", "billing_kind"],
   "usage.context_window_share": ["session_id"],
@@ -195,6 +196,12 @@ const VALUES: Readonly<Record<string, Omit<MetricValue, "description">>> = {
     empty_bucket: "gap",
   },
   "usage.coverage": { name: "calls", unit: "count", is_additive: true, empty_bucket: "zero" },
+  "usage.unpriced_tokens": {
+    name: "tokens",
+    unit: "tokens",
+    is_additive: true,
+    empty_bucket: "zero",
+  },
   "usage.cache_misses_after_idle": {
     name: "misses",
     unit: "count",
@@ -424,44 +431,46 @@ function serveMetrics(
         comparedFrom === null ? null : { from: comparedFrom, to: search.get("compared_to") ?? "" };
       return {
         // Spent and Plan value read one metric, which the API answers once.
-        figures: [...new Set(Object.values(FIGURE_METRIC_IDS))].map((metricId) => ({
-          metric: metricId,
-          current: {
-            total: metricAnswer(metricId, { ...range, bucket: null }, usage),
-            buckets: metricAnswer(metricId, { ...range, bucket }, usage),
-            headline: headlineAnswer(
-              metricId,
-              { ...range, bucket: null },
-              usage,
-              headlines[metricId],
-            ),
-            groupings: groupingsAnswer(
-              metricId,
-              { range, bucket },
-              groupingUsage,
-              headlines[metricId],
-            ),
-          },
-          compared:
-            compared === null
-              ? null
-              : {
-                  total: metricAnswer(metricId, { ...compared, bucket: null }, previousUsage),
-                  buckets: metricAnswer(metricId, { ...compared, bucket }, previousUsage),
-                  headline: headlineAnswer(
-                    metricId,
-                    { ...compared, bucket: null },
-                    previousUsage,
-                    previousHeadlines[metricId],
-                  ),
-                  groupings: groupingsAnswer(
-                    metricId,
-                    { range: compared, bucket },
-                    previousUsage,
-                    previousHeadlines[metricId],
-                  ),
-                },
-        })),
+        figures: [...new Set([...Object.values(FIGURE_METRIC_IDS), "usage.unpriced_tokens"])].map(
+          (metricId) => ({
+            metric: metricId,
+            current: {
+              total: metricAnswer(metricId, { ...range, bucket: null }, usage),
+              buckets: metricAnswer(metricId, { ...range, bucket }, usage),
+              headline: headlineAnswer(
+                metricId,
+                { ...range, bucket: null },
+                usage,
+                headlines[metricId],
+              ),
+              groupings: groupingsAnswer(
+                metricId,
+                { range, bucket },
+                groupingUsage,
+                headlines[metricId],
+              ),
+            },
+            compared:
+              compared === null
+                ? null
+                : {
+                    total: metricAnswer(metricId, { ...compared, bucket: null }, previousUsage),
+                    buckets: metricAnswer(metricId, { ...compared, bucket }, previousUsage),
+                    headline: headlineAnswer(
+                      metricId,
+                      { ...compared, bucket: null },
+                      previousUsage,
+                      previousHeadlines[metricId],
+                    ),
+                    groupings: groupingsAnswer(
+                      metricId,
+                      { range: compared, bucket },
+                      previousUsage,
+                      previousHeadlines[metricId],
+                    ),
+                  },
+          }),
+        ),
         first_line_at: firstLineAt(compared?.to ?? null),
       };
     }),
@@ -899,6 +908,23 @@ test(
       expect.stringContaining("Can't be opened · Claude Code"),
     ]);
     within(list).getByText("newest 1 of 4");
+  },
+);
+
+test(
+  "spend names the tokens it leaves out of a model that only a running total names",
+  RENDER_TIMEOUT,
+  async () => {
+    serveMetrics({
+      ...USAGE,
+      "usage.unpriced_tokens": [{ dimensions: { model: "gpt-side" }, value: 1_200 }],
+    });
+    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    renderUsagePage("/usage");
+
+    await screen.findAllByRole("button", {
+      name: "1,200 tokens of gpt-side have no price, so Spent leaves them out.",
+    });
   },
 );
 

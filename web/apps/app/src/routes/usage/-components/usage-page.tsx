@@ -105,6 +105,7 @@ import {
   groupingsOf,
   tokenMix,
   unpricedLine,
+  unpricedRestLine,
   overallValues,
   wholeSeries,
 } from "./usage-data";
@@ -687,10 +688,13 @@ function uncountedGapsOf(
   return reason === null ? [] : [{ reason, onShow }];
 }
 
-/** What spend leaves out as figure gaps: unpriced calls, and the coverage read when it failed. */
-function spendGapsOf(unpriced: string | null, coverageFailure: Failure | null): FigureGap[] {
+/** What spend leaves out as figure gaps: unpriced usage, and the coverage read when it failed. */
+function spendGapsOf(
+  unpriced: ReadonlyArray<string | null>,
+  coverageFailure: Failure | null,
+): FigureGap[] {
   return [
-    unpriced === null ? null : { reason: unpriced },
+    ...unpriced.map((reason) => (reason === null ? null : { reason })),
     // Without coverage, spend can't say what it leaves out, so it says that instead.
     coverageFailure === null
       ? null
@@ -870,7 +874,18 @@ export function UsagePage() {
   const covered = coverageQuery.data === undefined ? null : coverage(coverageQuery.data.data);
   // Only a first load: a failed refresh keeps its coverage and joins the page's one error line.
   const coverageFailure = covered === null ? failureOf([coverageQuery]) : null;
-  const unpriced = covered === null ? null : unpricedLine(covered);
+  const unpricedTokens = figuresData?.figures.find(
+    ({ metric }) => metric === "usage.unpriced_tokens",
+  );
+  const unpriced =
+    covered === null
+      ? []
+      : [
+          unpricedLine(covered),
+          unpricedTokens === undefined
+            ? null
+            : unpricedRestLine(unpricedTokens.current.total, covered),
+        ];
   const spendGaps = spendGapsOf(unpriced, coverageFailure);
   const hasCalls = (callsAnswer?.current.total.series.length ?? 0) > 0;
   // A range with calls may still hold nothing of one basis, such as plan value on an API key.
