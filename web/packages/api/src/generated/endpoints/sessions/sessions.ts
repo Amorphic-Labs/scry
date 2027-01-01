@@ -30,6 +30,7 @@ import {
   SearchPage,
   SessionDetail,
   SessionPage,
+  SessionStateTable,
   SessionTurnCosts,
   TimelinePage,
   ToolContent
@@ -784,6 +785,129 @@ export function useListSessions<TData = Awaited<ReturnType<typeof listSessions>>
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getListSessionsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type sessionStatesResponse200 = {
+  data: SessionStateTable
+  status: 200
+}
+
+export type sessionStatesResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type sessionStatesResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type sessionStatesResponseSuccess = (sessionStatesResponse200) & {
+  headers: Headers;
+};
+export type sessionStatesResponseError = (sessionStatesResponse400 | sessionStatesResponse500) & {
+  headers: Headers;
+};
+
+export const getSessionStatesUrl = () => {
+
+
+
+
+  return `/api/v0/sessions/states`
+}
+
+/**
+ * @summary Reads the current session states without waiting for delivery or storage.
+ */
+export const sessionStates = async ( options?: Parameters<typeof apiFetch>[1]): Promise<sessionStatesResponseSuccess> => {
+
+  return apiFetch<sessionStatesResponseSuccess>(getSessionStatesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+    ,
+    schema: SessionStateTable
+  }
+);}
+
+
+
+
+
+export const getSessionStatesQueryKey = () => {
+    return [
+    `/api/v0/sessions/states`
+    ] as const;
+    }
+
+
+export const getSessionStatesQueryOptions = <TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getSessionStatesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof sessionStates>>> = ({ signal }) => sessionStates({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type SessionStatesQueryResult = NonNullable<Awaited<ReturnType<typeof sessionStates>>>
+export type SessionStatesQueryError = ErrorType<Problem>
+
+
+export function useSessionStates<TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessionStates>>,
+          TError,
+          Awaited<ReturnType<typeof sessionStates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessionStates<TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof sessionStates>>,
+          TError,
+          Awaited<ReturnType<typeof sessionStates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useSessionStates<TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Reads the current session states without waiting for delivery or storage.
+ */
+
+export function useSessionStates<TData = Awaited<ReturnType<typeof sessionStates>>, TError = ErrorType<Problem>>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof sessionStates>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getSessionStatesQueryOptions(options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

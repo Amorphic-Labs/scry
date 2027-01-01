@@ -9,6 +9,10 @@ import * as zod from 'zod';
 
 export const liveEventOneOneDoneHiMin = 0;
 
+export const liveEventFourNumberMin = 0;
+
+export const liveEventFourStateOneNineMoreMin = 0;
+
 
 export const LiveEvent = zod.union([zod.object({
   "done_hi": zod.int().min(liveEventOneOneDoneHiMin).describe('The last block done.'),
@@ -109,6 +113,63 @@ export const LiveEvent = zod.union([zod.object({
 })).describe('Rows a session\'s page reads changed.').and(zod.object({
   "kind": zod.enum(['session_changed'])
 })).describe('Rows a session\'s page reads changed.'),zod.object({
+  "kind": zod.enum(['state_changed']),
+  "number": zod.int().min(liveEventFourNumberMin).describe('All changes to the same snapshot share its number.'),
+  "root_id": zod.string(),
+  "session_id": zod.string(),
+  "state": zod.union([zod.object({
+  "in_subagent": zod.string().nullable().describe('The descendant waiting on a person, if any.'),
+  "kind": zod.enum(['needs_approval']),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Needs approval.'),zod.object({
+  "in_subagent": zod.string().nullable().describe('The descendant waiting on a person, if any.'),
+  "kind": zod.enum(['asked_question']),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Asked a question.'),zod.object({
+  "continues_at": zod.iso.datetime({"offset":true}).nullable().describe('When the harness expects to resume on its own.'),
+  "kind": zod.enum(['hit_limit']),
+  "resets_at": zod.iso.datetime({"offset":true}).nullable().describe('When the quota resets, if known.'),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Hit a limit.'),zod.object({
+  "kind": zod.enum(['went_on']),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Went on without your answer.'),zod.object({
+  "kind": zod.enum(['failed']),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Failed.'),zod.object({
+  "kind": zod.enum(['cancelled']),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Cancelled.'),zod.object({
+  "kind": zod.enum(['stopped']),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Stopped without finishing.'),zod.object({
+  "can_see_approvals": zod.boolean().describe('Whether a reader or hook can report approval prompts.'),
+  "kind": zod.enum(['working']),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Working.'),zod.object({
+  "kind": zod.enum(['own_work']),
+  "more": zod.int().min(liveEventFourStateOneNineMoreMin).describe('Additional outstanding tasks.'),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.'),
+  "work": zod.object({
+  "kind": zod.enum(['command', 'monitor', 'subagent', 'workflow', 'wake_up']).describe('The source of the next turn.'),
+  "name": zod.string().nullable().describe('A description when the harness provides one.'),
+  "since": zod.iso.datetime({"offset":true}).describe('When the task began.')
+}).describe('The oldest outstanding task.')
+}).describe('Waiting for its own work.'),zod.object({
+  "kind": zod.enum(['finished']),
+  "since": zod.iso.datetime({"offset":true}).describe('When this state began.')
+}).describe('Finished.'),zod.object({
+  "kind": zod.enum(['unknown'])
+}).describe('No end recorded.')]).describe('What a session is doing, or how it was left.').and(zod.object({
+  "icon": zod.enum(['hand', 'question', 'gauge', 'forward', 'cross', 'ban', 'stop', 'live_dot', 'hourglass', 'check', 'dashed_circle']).describe('Symbol paired with a state label.'),
+  "label": zod.string(),
+  "needs_person": zod.boolean(),
+  "short": zod.string(),
+  "tone": zod.enum(['your_turn', 'running', 'failed', 'over']).describe('How prominently to show the state.')
+})).describe('One state and the presentation shared by all views of it.')
+}).describe('A live session changed state, before the collector necessarily took the record.'),zod.object({
+  "kind": zod.enum(['tick'])
+}).describe('A heartbeat sent every two seconds without an id or replay entry.'),zod.object({
   "kind": zod.enum(['resync'])
 }).describe('Read everything again: the feed lost events this subscriber didn\'t receive, or a re-price\nchanged stored costs.')]).describe('One live event. Each SSE event\'s data is one of these; `kind` names the variant.')
 

@@ -33,6 +33,8 @@ mod report;
 mod sanitize;
 mod spool;
 mod state;
+mod states;
+pub use states::{LiveSession, SessionStates, StateTable};
 mod stored_text;
 mod tail;
 
@@ -241,15 +243,19 @@ pub async fn start(
         .instrument(debug_span!("receive", protocol = "http")),
     );
     let streams = hook::declared_streams(&harnesses);
+    let states = Arc::new(SessionStates::awaiting_seed());
     let serving = hook::serve(
         listeners.hook,
         streams.clone(),
+        harnesses.clone().into(),
+        Arc::clone(&states),
         spool.clone(),
         cancel.clone(),
     );
     tasks.spawn(serving.instrument(debug_span!("hook")));
 
     Ok(Receiving {
+        states,
         delivery_notice: Arc::default(),
         open_feeds: watch::Sender::new(1),
         agent: AgentAttributes { build, host_name },
@@ -274,6 +280,7 @@ pub async fn start(
 /// to start the rest.
 #[must_use = "dropping it stops the receivers"]
 pub struct Receiving {
+    states: Arc<SessionStates>,
     delivery_notice: Arc<Notify>,
     open_feeds: watch::Sender<usize>,
     agent: AgentAttributes,
@@ -295,6 +302,11 @@ pub struct Receiving {
 }
 
 impl Receiving {
+    /// States shared with the server, including hooks received before delivery starts.
+    pub const fn states(&self) -> &Arc<SessionStates> {
+        &self.states
+    }
+
     /// The single waiter's signal that the collector took a request of any kind. A wake can cover
     /// several requests, and the collector can still be writing them to raw storage.
     pub const fn delivery_notice(&self) -> &Arc<Notify> {
@@ -354,6 +366,7 @@ impl Receiving {
         pacing: Pacing,
     ) -> Result<(), AgentError> {
         let Self {
+            states,
             agent,
             harnesses,
             connectors,
@@ -383,14 +396,9 @@ impl Receiving {
         let forwarder = Forwarder::new(collector, token, free, delivery_notice);
 
         // The receivers forward from now on, and the resender sends what they spooled.
-        let sanitizer = Sanitizer::new(policy);
+        let sanitizer = Sanitizer::new(Arc::clone(&policy));
         let envelope = Arc::new(Envelope::new(tenant, host, &harnesses, agent));
-        let otlp_forwarder = Arc::new(OtlpForwarder {
-            envelope: Arc::clone(&envelope),
-            sanitizer: sanitizer.clone(),
-            forwarder: forwarder.clone(),
-            counts: Arc::clone(&counts),
-        });
+        let otlp_forwarder = otlp_forwarder(&envelope, &sanitizer, &forwarder, &counts);
         passthrough.start_forwarding(Arc::clone(&otlp_forwarder));
         let (resend_sink, spooled) = mpsc::channel(RESEND_QUEUE);
         let resending = receive::resend(otlp_forwarder, spooled, cancel.clone());
@@ -405,9 +413,14 @@ impl Receiving {
             &cursors.subscribe_files(),
             &sink,
             &held,
-            pacing.open_files,
-            expiry,
+            &tail::Options {
+                open_files: pacing.open_files,
+                expiry,
+                states: Arc::clone(&states),
+            },
         );
+        // Register every initial listing before the first snapshot can be published.
+        states.start(&mut tasks, &harnesses, &roots, policy, &cancel);
         for tailer in tailers {
             tasks.spawn(tailer.run(cancel.clone()).instrument(debug_span!("tail")));
         }
@@ -463,6 +476,20 @@ impl Receiving {
         );
         first_error(tasks, &cancel).await
     }
+}
+
+fn otlp_forwarder(
+    envelope: &Arc<Envelope>,
+    sanitizer: &Sanitizer,
+    forwarder: &Forwarder,
+    counts: &Arc<Counts>,
+) -> Arc<OtlpForwarder> {
+    Arc::new(OtlpForwarder {
+        envelope: Arc::clone(envelope),
+        sanitizer: sanitizer.clone(),
+        forwarder: forwarder.clone(),
+        counts: Arc::clone(counts),
+    })
 }
 
 /// How the agent paces its parts: the open files its tailers may hold, how a held file is

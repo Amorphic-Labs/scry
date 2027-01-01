@@ -195,8 +195,18 @@ fn tailers(home: &Path) -> (Vec<Tailer>, mpsc::Receiver<Line>) {
     let (_held_sender, held) = watch::channel(Held::default());
     let (_cursor_sender, cursors) = watch::channel(SavedCursors::default());
     let (sink, lines) = mpsc::channel(1024);
-    let tailers =
-        Tailer::for_harnesses(&harnesses(), &roots(home), &cursors, &sink, &held, 64, None);
+    let tailers = Tailer::for_harnesses(
+        &harnesses(),
+        &roots(home),
+        &cursors,
+        &sink,
+        &held,
+        &Options {
+            open_files: 64,
+            expiry: None,
+            states: Arc::default(),
+        },
+    );
     (tailers, lines)
 }
 

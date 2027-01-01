@@ -16,6 +16,7 @@ rmcp = { workspace = true, features = ["server", "transport-streamable-http-serv
 rust-embed.workspace = true
 rustc-hash.workspace = true
 rustix = { workspace = true, features = ["time"] }
+scry-agent.workspace = true
 scry-feature-attention.workspace = true
 scry-feature-changes.workspace = true
 scry-feature-latency.workspace = true

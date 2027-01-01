@@ -5,6 +5,8 @@ use scry_harness_claude_code::fixture::{Fixture, VERSION};
 
 use super::*;
 
+mod states;
+
 /// One tailer per Claude Code transcript surface over `<home>/.claude`, and their lines.
 fn claude_tailers(home: &Path) -> (Vec<Tailer>, mpsc::Receiver<Line>) {
     let harnesses: Vec<Arc<dyn Harness>> = vec![Arc::new(ClaudeCode::default())];
@@ -12,7 +14,18 @@ fn claude_tailers(home: &Path) -> (Vec<Tailer>, mpsc::Receiver<Line>) {
     let (_cursor_sender, cursors) = watch::channel(SavedCursors::default());
     let (sink, lines) = mpsc::channel(256);
     let roots = roots(home);
-    let tailers = Tailer::for_harnesses(&harnesses, &roots, &cursors, &sink, &held, 64, None);
+    let tailers = Tailer::for_harnesses(
+        &harnesses,
+        &roots,
+        &cursors,
+        &sink,
+        &held,
+        &Options {
+            open_files: 64,
+            expiry: None,
+            states: Arc::default(),
+        },
+    );
     (tailers, lines)
 }
 

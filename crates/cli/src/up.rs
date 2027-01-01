@@ -687,6 +687,7 @@ async fn serve(
         admin: listen(config.server.admin_port).await?,
         sign_in_key: secrets.sign_in_key(),
         delivery_notice: Arc::clone(agent.delivery_notice()),
+        states: Arc::clone(agent.states()),
         open_feeds: agent.open_feeds().clone(),
     };
     let host = host_context(

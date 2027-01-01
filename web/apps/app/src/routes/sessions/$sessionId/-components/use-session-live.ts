@@ -285,6 +285,9 @@ export function useSessionLive({
           }
           askKeys(changedKeys(sessionId, event));
           return;
+        case "tick":
+        case "state_changed":
+          return;
         // A feed that names a session carries neither.
         case "alert":
         case "normalizer_progress":

@@ -131,7 +131,7 @@ fn cases(order: &[usize], restart: usize) {
     let end = End(90000, Finished);
     let question = Question(FileAsk::Question);
     let timeout = Line::Answer(Answer::TimedOut);
-    let answered = || HookFact::Done(id("call"));
+    let answered = || HookFact::Done(id("call"), at(4000));
     let check = |lines: &[Line], events: &[HookFact], live: Liveness<'_>, ms: i64, want: &str| {
         let state = check_replay(order, restart, lines, events, live, ms, None);
         assert_eq!(
@@ -247,6 +247,14 @@ fn endings(order: &[usize], restart: usize) {
     };
     check(&[], &[], working, 5000, "Working");
     check(&[end], &[stop()], done, 5000, "Finished");
+    check(&[End(2500, Finished)], &[ask()], done, 5000, "Finished");
+    check(
+        &[End(2500, Finished)],
+        &[HookFact::Prompt(at(2700)), ask()],
+        working,
+        5000,
+        "Needs approval",
+    );
     check(
         &[],
         &[],
@@ -315,6 +323,41 @@ proptest! {
 }
 
 #[test]
+fn a_late_duplicate_cannot_reopen_an_answered_wait() {
+    let mut hooks = HookFold::default();
+    hooks.join(HookFact::Prompt(at(1000)));
+    hooks.join(ask());
+    hooks.join(HookFact::Done(id("call"), at(4000)));
+    hooks.join(HookFact::Ask(
+        EventId::from_bytes([2; 16]),
+        at(500),
+        Some(id("call")),
+        None,
+    ));
+    hooks.join(HookFact::Prompt(at(1000)));
+    assert_eq!(hooks.wait(&TurnFold::default(), None, at(5000)), None);
+}
+
+#[test]
+fn completed_turns_do_not_accumulate_calls_or_waits() {
+    let mut hooks = HookFold::default();
+    let mut file = TurnFold::default();
+    for turn in 0..5000 {
+        let call = id(&format!("call-{turn}"));
+        let wait = EventId::from_bytes(u128::try_from(turn).unwrap().to_be_bytes());
+        hooks.join(HookFact::Ask(wait, at(turn), Some(call.clone()), None));
+        hooks.join(HookFact::Done(call.clone(), at(turn)));
+        hooks.join(HookFact::Done(id(&format!("unpaired-{turn}")), at(turn)));
+        file.answer(at(turn), &call, Answer::Given);
+        file.start(at(turn + 1), None);
+        hooks.join(HookFact::Prompt(at(turn + 1)));
+    }
+    assert!(file.done.is_empty());
+    assert!(hooks.asks.is_empty());
+    assert!(hooks.done.is_empty());
+}
+
+#[test]
 fn the_earliest_wait_time_survives_a_seed_and_a_process_report() {
     let mut hooks = HookFold::default();
     hooks.join(ask());
@@ -339,7 +382,7 @@ fn the_earliest_wait_time_survives_a_seed_and_a_process_report() {
             in_subagent: None
         }
     );
-    hooks.join(HookFact::Done(id("call")));
+    hooks.join(HookFact::Done(id("call"), at(4000)));
     assert_eq!(hooks.wait(&TurnFold::default(), None, at(4200)), None);
 }
 
