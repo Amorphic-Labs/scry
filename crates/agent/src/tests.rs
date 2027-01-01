@@ -2624,6 +2624,7 @@ async fn acknowledged_cursors_wait_out_the_save_interval_unless_one_moves_back_o
                 inode: 2,
                 birth_unix_nanos: None,
             },
+            number: 1,
             start: end - 1,
             end,
             body: end.to_string().into_bytes(),

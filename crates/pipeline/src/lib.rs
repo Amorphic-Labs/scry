@@ -25,6 +25,7 @@ mod source;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
 mod uncounted;
+mod unread;
 
 pub use cursor::{AgentCursor, DatabaseCursor, FileContext, FileCursor, FileFingerprint};
 pub use deleted::{DeletedSession, DeletedSessions, DeletedSessionsError, DeletionCause, Listed};
@@ -59,3 +60,4 @@ pub use source::{
     Captured, Position, SinkClosedError, Source, SourceCtx, SourceDescriptor, SourceError,
     is_lasting_start_error,
 };
+pub use unread::{UnreadPath, UnreadPathReason, UnreadPaths};

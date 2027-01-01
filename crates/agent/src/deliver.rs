@@ -688,6 +688,7 @@ mod tests {
                 inode: 2,
                 birth_unix_nanos: None,
             },
+            number: 1,
             start,
             end: start + 2,
             body: vec![b'x'],

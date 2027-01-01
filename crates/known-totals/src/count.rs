@@ -370,26 +370,38 @@ fn codex(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
         }
     }
 
-    // A total seen before, in the thread or in one it was forked from, is no new call.
     let mut calls: Vec<CountedCall> = records.into_values().collect();
-    for (id, thread) in &threads {
-        let recorded = recorded_totals.get(id).into_iter().flatten();
-        let mut seen: HashSet<&str> = recorded.map(String::as_str).collect();
+    calls.extend(running_calls(&threads, &recorded_totals));
+    CountedFiles {
+        calls,
+        sessions: threads.into_keys().collect(),
+    }
+}
+
+/// The calls of `threads` that only running totals name, and no usage record with its total in
+/// `recorded`: a total seen before, in the thread or in one it was forked from, is no new call.
+fn running_calls(
+    threads: &BTreeMap<String, RunningTotals>,
+    recorded: &HashMap<String, HashSet<String>>,
+) -> Vec<CountedCall> {
+    let recorded = |id: &String| recorded.get(id).into_iter().flatten();
+    let mut calls = Vec::new();
+    for (id, thread) in threads {
+        let mut seen: HashSet<&str> = recorded(id).map(String::as_str).collect();
         let mut originals = HashSet::new();
         let mut original = thread.original.as_ref();
         while let Some(of) = original.filter(|of| originals.insert(*of))
             && let Some(thread) = threads.get(of)
         {
-            seen.extend(thread.totals.iter().map(|total| &**total));
+            // A process that ended at a reply's record never wrote the line of the total after it.
+            let totals = thread.totals.iter().chain(recorded(of));
+            seen.extend(totals.map(String::as_str));
             original = thread.original.as_ref();
         }
         let new = thread.calls.iter().filter(|call| seen.insert(&call.id));
         calls.extend(new.cloned());
     }
-    CountedFiles {
-        calls,
-        sessions: threads.into_keys().collect(),
-    }
+    calls
 }
 
 /// The thread a rollout's name ends with, `rollout-2026-08-20T09-00-00-<thread>.jsonl`.
@@ -687,6 +699,20 @@ mod tests {
                     .iter()
                     .any(|found| found.id == call.id && found.session == call.session)
             );
+        }
+    }
+
+    #[test]
+    fn a_fork_repeats_no_call_of_a_file_that_ends_at_its_record() {
+        // Half the seeds number the threads' lines, whose fork copies none.
+        for seed in 0..20 {
+            let troubles = [Trouble::Fork, Trouble::MissingFinalNewline];
+            let history = History::invent(Harness::Codex, &troubles, seed);
+            let calls: u64 = counted(Harness::Codex, &history)
+                .values()
+                .map(|totals| totals.calls)
+                .sum();
+            assert_eq!(calls, history.calls.len() as u64, "seed {seed}");
         }
     }
 

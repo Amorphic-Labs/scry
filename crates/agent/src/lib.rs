@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 use scry_pipeline::envelope::Build;
 use scry_pipeline::{
     AgentCursor, Connector, DatabaseCursor, DeletedSessions, Harness, Roots, SessionExpiry, Source,
-    SourceCtx,
+    SourceCtx, UnreadPaths,
 };
 use scry_sanitizer::{Policy, SecretFingerprint};
 use scry_schema::{HarnessKind, HostId, HostName, Person, StreamName, TenantId};
@@ -266,6 +266,7 @@ pub async fn start(
     Ok(Receiving {
         states,
         delivery_notice: Arc::default(),
+        unread_paths: UnreadPaths::default(),
         open_feeds: watch::Sender::new(1),
         agent: AgentAttributes { build, host_name },
         withheld: Withheld::new(deleted_sessions, &harnesses, &connectors),
@@ -292,6 +293,7 @@ pub async fn start(
 pub struct Receiving {
     states: Arc<SessionStates>,
     delivery_notice: Arc<Notify>,
+    unread_paths: UnreadPaths,
     open_feeds: watch::Sender<usize>,
     agent: AgentAttributes,
     harnesses: Vec<Arc<dyn Harness>>,
@@ -322,6 +324,11 @@ impl Receiving {
     /// several requests, and the collector can still be writing them to raw storage.
     pub const fn delivery_notice(&self) -> &Arc<Notify> {
         &self.delivery_notice
+    }
+
+    /// The files and folders the agent can't read now, kept current by each listing.
+    pub const fn unread_paths(&self) -> &UnreadPaths {
+        &self.unread_paths
     }
 
     /// The number of open live feeds: 1 until a server in this process counts them in a clone.
@@ -368,6 +375,10 @@ impl Receiving {
         self.serve(tenant, token, policy, queue_disk, pacing).await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one list of the parts to start, each after the ones it reads from"
+    )]
     async fn serve(
         self,
         tenant: TenantId,
@@ -394,6 +405,7 @@ impl Receiving {
             state_disk_free_bytes,
             mut tasks,
             delivery_notice,
+            unread_paths,
             open_feeds,
             cancel,
         } = self;
@@ -434,6 +446,7 @@ impl Receiving {
         // Register every initial listing before the first snapshot can be published.
         states.start(&mut tasks, &harnesses, &roots, policy, &cancel);
         for tailer in tailers {
+            let tailer = tailer.reporting_to(unread_paths.clone());
             tasks.spawn(tailer.run(cancel.clone()).instrument(debug_span!("tail")));
         }
         drop(sink);
