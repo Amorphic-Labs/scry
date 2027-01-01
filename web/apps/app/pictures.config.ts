@@ -1,7 +1,8 @@
 import { defineConfig } from "@playwright/test";
 import { z } from "zod";
 
-// Run the same tests against both builds, even when the base predates these tests.
+// Each revision photographs its own build with its own sample data, since an older page can't read
+// a newer API's answers.
 const revision = z.enum(["before", "after"]).default("after").parse(process.env["SCRY_PICTURES"]);
 
 export default defineConfig({

@@ -35,7 +35,7 @@ const PAGES = [
   })),
 ];
 
-// Both builds read the same world at the browser's instant, with fresh edits per page.
+// Every run reads the same world at the browser's instant, with fresh edits per page.
 async function fixData(page: Page): Promise<void> {
   await page.clock.setFixedTime(NOW);
   const edits = initialEdits(world);
@@ -89,6 +89,8 @@ for (const { name, path, panel } of PAGES) {
             { timeout: 30_000 },
           )
           .toBe(0);
+        // An answer a page can't read fails no request, only the panel that wanted it.
+        await expect(page.getByRole("alert")).toHaveCount(0);
         await page.evaluate(async () => {
           window.scrollTo(0, 0);
           await Promise.all([
