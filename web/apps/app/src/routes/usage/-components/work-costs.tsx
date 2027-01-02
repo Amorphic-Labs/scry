@@ -6,6 +6,7 @@ import { BillingKindsTip } from "#/components/billing-kinds-tip";
 import { countOf, formatValue } from "#/components/charts/format";
 import { Button } from "#/components/ui/button";
 import { InfoTip, WarningTip } from "#/components/ui/info-tip";
+import { LinkHost } from "#/components/ui/link-host";
 import { Panel } from "#/components/ui/panel";
 import { PanelError } from "#/components/ui/panel-error";
 import { Sheet, SheetContent, SheetTitle } from "#/components/ui/sheet";
@@ -33,6 +34,7 @@ import { TruncatedText } from "#/components/ui/truncated-text";
 import { basisAmount, dollarAmounts, useSpendBasis } from "#/lib/billing";
 import type { BillingAmounts, SpendBasis } from "#/lib/billing";
 import { useHasShown } from "#/lib/has-shown";
+import { outsideLink } from "#/lib/outside-link";
 import { failureOf, panelState } from "#/lib/refresh-failure";
 import type { TimeWindow } from "#/lib/time-range";
 import { SplitSpend } from "./split-spend";
@@ -439,18 +441,32 @@ function RepositorySheet({
 function PullRequestRow({ row, maxSpend }: { row: WorkRow<PullRequestCost>; maxSpend: number }) {
   const { pull_request: pullRequest } = row.group;
   const label = `#${String(pullRequest.number)} ${pullRequest.title ?? pullRequest.url}`;
+  const opened = outsideLink(pullRequest.url);
   return (
     <TableRow>
       <TableCell>
-        <a
-          href={pullRequest.url}
-          target="_blank"
-          rel="noreferrer"
-          aria-label={label}
-          className="flex min-w-0 pl-4 text-muted-foreground hover:text-foreground hover:underline"
-        >
-          <TruncatedText tip={label}>{label}</TruncatedText>
-        </a>
+        {opened === null ? (
+          <TruncatedText className="pl-4 text-muted-foreground">{label}</TruncatedText>
+        ) : (
+          <a
+            href={opened.href}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={label}
+            className="flex min-w-0 pl-4 text-muted-foreground hover:text-foreground hover:underline"
+          >
+            <TruncatedText
+              tip={
+                <>
+                  {label}
+                  <LinkHost host={opened.host} />
+                </>
+              }
+            >
+              {label}
+            </TruncatedText>
+          </a>
+        )}
       </TableCell>
       <ColumnCell columns={BRANCH_COLUMNS} column="sessions" variant="numeric">
         {formatValue(row.sessions, "count")}

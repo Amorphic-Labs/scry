@@ -4,7 +4,9 @@ import { formatValue } from "#/components/charts/format";
 import { CappedList } from "#/components/ui/capped-list";
 import type { CappedPlace } from "#/components/ui/capped-list";
 import { InfoTip } from "#/components/ui/info-tip";
+import { LinkHost } from "#/components/ui/link-host";
 import { TruncatedText } from "#/components/ui/truncated-text";
+import { outsideLink } from "#/lib/outside-link";
 import { cn } from "cn";
 
 type PullRequest = Extract<PublishedArtifactOutput, { kind: "pull_request" }>;
@@ -92,23 +94,43 @@ function PullRequestLink({
 }) {
   const { repository, number, title, url } = pullRequest;
   const name = `#${String(number)}`;
-  return (
-    // The pull request's repository and title in the shared tooltip.
-    <TruncatedText
-      tip={`${repository}${name}${title === null ? "" : `: ${title}`}`}
-      // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the name is the link's text, passed as TruncatedText's children
-      render={<a href={url} target="_blank" rel="noreferrer" />}
-      // Above a row's stretched link, so the pointer reaches it. In its line it keeps its number
-      // whole; in the popover a long name wraps.
-      // A header's fact reads as plain text, as its neighbours do; a row's chip wears the icon.
-      className={cn(
-        "relative z-1 inline-flex items-center gap-1 text-xs hover:underline",
-        variant === "header" ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-        place === "line" ? "shrink-0" : "min-w-0",
-      )}
-    >
+  const opened = outsideLink(url);
+  const shown = (
+    <>
       {variant === "row" && <GitPullRequestIcon aria-hidden="true" className="size-3.5 shrink-0" />}
       {isRepositoryNamed ? `${repository.split("/").at(-1) ?? repository}${name}` : name}
+    </>
+  );
+  // Above a row's stretched link, so the pointer reaches it. In its line it keeps its number
+  // whole; in the popover a long name wraps.
+  // A header's fact reads as plain text, as its neighbours do; a row's chip wears the icon.
+  const className = cn(
+    "relative z-1 inline-flex items-center gap-1 text-xs",
+    variant === "header" ? "text-foreground" : "text-muted-foreground",
+    place === "line" ? "shrink-0" : "min-w-0",
+  );
+  // The pull request's repository and title in the shared tooltip, and where its link leads.
+  const tip = `${repository}${name}${title === null ? "" : `: ${title}`}`;
+  if (opened === null) {
+    return (
+      <TruncatedText tip={tip} className={className}>
+        {shown}
+      </TruncatedText>
+    );
+  }
+  return (
+    <TruncatedText
+      tip={
+        <>
+          {tip}
+          <LinkHost host={opened.host} />
+        </>
+      }
+      // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the name is the link's text, passed as TruncatedText's children
+      render={<a href={opened.href} target="_blank" rel="noreferrer" />}
+      className={cn(className, "hover:text-foreground hover:underline")}
+    >
+      {shown}
     </TruncatedText>
   );
 }

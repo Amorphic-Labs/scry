@@ -90,7 +90,7 @@ test("a reply's Markdown reads as formatted text", () => {
     screen.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]),
   ).toEqual([
     ["calendar", "https://docs.example/calendar"],
-    ["www.docs.example", "http://www.docs.example/"],
+    ["www.docs.example", "https://www.docs.example/"],
     ["ops@docs.example", "mailto:ops@docs.example"],
   ]);
   for (const link of screen.getAllByRole("link")) {
@@ -110,6 +110,7 @@ test.each([
   ["a script link split by a reference", "[click](javascript&#58;alert(1))"],
   ["a script link split by a tab", "[click](<java\tscript:alert(1)>)"],
   ["a data link", "[click](data:text/html;base64,PHNjcmlwdD4=)"],
+  ["a link over plain http to another computer", "[click](http://docs.example/a)"],
   ["a file link", "<file:///etc/passwd>"],
   ["a link into the page", "[click](#turn-1) [home](/settings)"],
   ["a reference link", "[click][x]\n\n[x]: javascript:alert(1)"],
@@ -138,6 +139,28 @@ test("an image shows as its alt text and its address as a link, and is never loa
     "https://ci.example/",
   ]);
 });
+
+test("a labelled link names the host it opens, whatever its label or its address claims", () => {
+  const reply = renderReply(
+    "[the docs](https://docs.example/a) [github.com](https://github.com@other.example/a) [the app](http://localhost:3000) https://docs.example [mail us](mailto:ops@docs.example) <https://github.com@other.example/b>",
+  );
+  expect([...reply.querySelectorAll("a")].map((link) => [link.href, hostAfter(link)])).toEqual([
+    ["https://docs.example/a", " (docs.example)"],
+    ["https://other.example/a", " (other.example)"],
+    ["http://localhost:3000/", " (localhost:3000)"],
+    // Its address is its label.
+    ["https://docs.example/", undefined],
+    ["mailto:ops@docs.example", " (ops@docs.example)"],
+    // Its address is its label, which reads as another host's.
+    ["https://other.example/b", " (other.example)"],
+  ]);
+});
+
+/** The host shown after `link`, which the style sheet draws from this attribute. */
+function hostAfter(link: Element): string | undefined {
+  const next = link.nextElementSibling;
+  return next instanceof HTMLElement ? next.dataset["host"] : undefined;
+}
 
 test("a link whose label or title would hide its address shows it", () => {
   const reply = renderReply(

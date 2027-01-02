@@ -6,6 +6,8 @@ import { SecretCode } from "#/components/tool-content/secret-code";
 import { SecretText, textParts } from "#/components/tool-content/secret-text";
 import type { RevealSource } from "#/components/tool-content/secret-text";
 import { Checkbox } from "#/components/ui/checkbox";
+import { LinkHost } from "#/components/ui/link-host";
+import { outsideLink } from "#/lib/outside-link";
 
 // Unclosed links and emphasis take the parser time quadratic in their paragraph, so a paragraph of
 // more characters than this, longer than any written to be read, keeps its text as written.
@@ -21,9 +23,6 @@ const DEPTH_MAX = 16;
 // to a second; one past it shows as written.
 const CODE_BLOCK_COST = 40;
 const COST_MAX = 100_000;
-
-/** The only addresses a reply's link opens. */
-const LINK_PROTOCOLS: ReadonlySet<string> = new Set(["http:", "https:", "mailto:"]);
 
 const markdownParser = parser.configure([
   GFM,
@@ -330,23 +329,44 @@ function inlineCode(node: SyntaxNode, drawing: Drawing): ReactNode {
 }
 
 /**
- * `label` as a link to `address`; null where the page may not open it: inside another link, an
- * address that isn't web or mail, or one that a masked secret leaves incomplete.
+ * `label` as a link to `address`, and the host it leads to unless `label` names it; null
+ * where the page may not open it: inside another link, an address that is neither mail nor an
+ * {@link outsideLink}, or one that a masked secret leaves incomplete.
  */
 function link(address: string, label: ReactNode, drawing: Drawing): ReactNode {
-  if (drawing.isInLink || hasSecret(address) || !URL.canParse(address)) return null;
-  const { protocol, href } = new URL(address);
-  if (!LINK_PROTOCOLS.has(protocol)) return null;
+  if (drawing.isInLink || hasSecret(address)) return null;
+  const opened = mailLink(address) ?? outsideLink(address);
+  if (opened === null) return null;
   return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="text-primary underline underline-offset-2"
-    >
-      {label}
-    </a>
+    <>
+      <a
+        href={opened.href}
+        target="_blank"
+        rel="noreferrer"
+        className="text-primary underline underline-offset-2"
+      >
+        {label}
+      </a>
+      {!namesHost(label, opened.host) && <LinkHost host={opened.host} />}
+    </>
   );
+}
+
+/**
+ * Whether `label` is an address that says where it leads, as one written on its own does:
+ * `https://github.com@other.example` is one that doesn't.
+ */
+function namesHost(label: ReactNode, host: string): boolean {
+  if (typeof label !== "string") return false;
+  const afterScheme = label.toLowerCase().replace(/^(?:https?:\/\/|mailto:)/, "");
+  return afterScheme.startsWith(host) && /^(?:[/:?#]|$)/.test(afterScheme.slice(host.length));
+}
+
+/** A `mailto:` address as a link, its mailbox for the host; null for any other. */
+function mailLink(address: string): ReturnType<typeof outsideLink> {
+  if (!URL.canParse(address)) return null;
+  const { protocol, href, pathname } = new URL(address);
+  return protocol === "mailto:" ? { href, host: pathname } : null;
 }
 
 function hasSecret(text: string): boolean {
@@ -357,7 +377,7 @@ function hasSecret(text: string): boolean {
 function bareLink(node: SyntaxNode, drawing: Drawing): ReactNode {
   const address = sliceOf(node, drawing);
   let scheme = "";
-  if (/^www\./i.test(address)) scheme = "http://";
+  if (/^www\./i.test(address)) scheme = "https://";
   else if (!/^[a-z][\w+.-]*:/i.test(address)) scheme = "mailto:";
   return link(scheme + address, address, drawing);
 }

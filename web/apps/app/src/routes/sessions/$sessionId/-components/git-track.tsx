@@ -3,9 +3,12 @@ import { cn } from "cn";
 import GitBranchIcon from "lucide-react/icons/git-branch";
 import GitCommitHorizontalIcon from "lucide-react/icons/git-commit-horizontal";
 import GitPullRequestIcon from "lucide-react/icons/git-pull-request";
+import type { ReactElement } from "react";
 import { countOf, formatDuration } from "#/components/charts/format";
 import { Button, buttonVariants } from "#/components/ui/button";
+import { LinkHost } from "#/components/ui/link-host";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip";
+import { outsideLink } from "#/lib/outside-link";
 import { spanFraction } from "./session-steps";
 import type { Span } from "./session-steps";
 import { percent } from "./timeline-lane";
@@ -86,7 +89,7 @@ function GitMarkView({
   const placedMs = Math.min(span.endMs, Math.max(span.startMs, atMs));
   if (placedMs < drawn.startMs || placedMs > drawn.endMs) return null;
   const at = spanFraction(drawn, placedMs);
-  const style: LaneStyle = { "--at": percent(at) };
+  const opened = mark.kind === "commit" ? null : outsideLink(mark.url);
   const label =
     atMs < span.startMs
       ? `${mark.label} before the first step`
@@ -94,31 +97,15 @@ function GitMarkView({
   return (
     <Tooltip>
       <TooltipTrigger
-        render={
-          mark.kind === "commit" ? (
-            <Button
-              variant="ghost"
-              size="icon-2xs"
-              aria-label={label}
-              style={style}
-              className="absolute top-1/2 left-(--at) -translate-1/2"
-              onClick={() => onJump(mark.step)}
-            />
-          ) : (
-            // A link styled as the kit's icon button, so it keeps a link's role.
-            <a
-              href={mark.url}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={label}
-              style={style}
-              className={cn(
-                buttonVariants({ variant: "ghost", size: "icon-2xs" }),
-                "absolute top-1/2 left-(--at) -translate-1/2",
-              )}
-            />
-          )
-        }
+        render={markControl(
+          mark,
+          {
+            "aria-label": label,
+            style: { "--at": percent(at) } satisfies LaneStyle,
+            className: "absolute top-1/2 left-(--at) -translate-1/2",
+          },
+          onJump,
+        )}
       >
         {mark.kind === "commit" ? (
           <GitCommitHorizontalIcon aria-hidden="true" className="size-3.5" />
@@ -126,7 +113,40 @@ function GitMarkView({
           <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
         )}
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent>
+        {label}
+        {opened !== null && <LinkHost host={opened.host} />}
+      </TooltipContent>
     </Tooltip>
+  );
+}
+
+interface PlacedProps {
+  readonly "aria-label": string;
+  readonly style: LaneStyle;
+  readonly className: string;
+}
+
+/** What a mark does: a commit jumps to its step, and a pull request opens where the app may. */
+function markControl(
+  mark: GitMark,
+  placed: PlacedProps,
+  onJump: (step: TimelineStepOutput) => void,
+): ReactElement {
+  if (mark.kind === "commit") {
+    return <Button variant="ghost" size="icon-2xs" {...placed} onClick={() => onJump(mark.step)} />;
+  }
+  const opened = outsideLink(mark.url);
+  if (opened === null) return <Button variant="ghost" size="icon-2xs" {...placed} aria-disabled />;
+  return (
+    // A link styled as the kit's icon button, so it keeps a link's role.
+    <a
+      href={opened.href}
+      target="_blank"
+      rel="noreferrer"
+      aria-label={placed["aria-label"]}
+      style={placed.style}
+      className={cn(buttonVariants({ variant: "ghost", size: "icon-2xs" }), placed.className)}
+    />
   );
 }

@@ -31,6 +31,28 @@ test.each([
   expect(screen.getByRole("link", { name: `Pull request acme/notes #72 ${label}` })).toBeDefined();
 });
 
+test("a pull request whose address the app may not open is a mark and no link", () => {
+  render(
+    <GitTrack
+      marks={[
+        {
+          kind: "pull_request",
+          key: "pr",
+          atMs: 60_000,
+          url: "javascript:alert(1)//acme/notes/pull/72",
+          label: "Pull request acme/notes #72",
+        },
+      ]}
+      span={SPAN}
+      drawn={SPAN}
+      onJump={() => undefined}
+    />,
+  );
+  expect(screen.queryByRole("link")).toBeNull();
+  const mark = screen.getByRole("button", { name: "Pull request acme/notes #72 at +1 m 00 s" });
+  expect(mark.getAttribute("aria-disabled")).toBe("true");
+});
+
 test("a zoomed Git track draws only the marks inside it, placed on it and timed from the session's start", () => {
   render(
     <GitTrack
