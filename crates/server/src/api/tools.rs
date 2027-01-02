@@ -298,7 +298,7 @@ pub(crate) async fn error_groups(
     let rows = app
         .stores
         .clickhouse
-        .fetch(&tools::error_groups(range, actionable))
+        .fetch(&tools::error_groups(range, actionable, None))
         .await
         .map_err(Problem::internal)?;
     let tools::ErrorGroupList {

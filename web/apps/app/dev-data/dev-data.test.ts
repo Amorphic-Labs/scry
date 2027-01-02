@@ -560,3 +560,22 @@ it("pins matching usage and keeps local days on the same table", () => {
   const logins = UsageTotal.parse(read(world, `${path}&filter=account_kind:login`).body);
   expect(logins.total).toEqual(total);
 });
+
+describe("the exports", () => {
+  const world = worldOf("typical");
+  const week = `from=${new Date(NOW_MS - 7 * DAY_MS).toISOString()}&to=${new Date(NOW_MS).toISOString()}`;
+  const root = [...world.sessions.values()].find(
+    (record) => record.summary.parent_session_id === null,
+  );
+  it.each([
+    [`/api/v0/sessions.csv?${week}`, "text/csv", '"id","title",'],
+    [`/api/v0/usage.csv?${week}`, "text/csv", '"day","harness","model",'],
+    [`/api/v0/sessions/${root?.summary.id}/markdown`, "text/markdown", "# "],
+  ])("%s answers a file's text", (path, contentType, start) => {
+    const { status, file } = read(world, path);
+    expect(status).toBe(200);
+    expect(file?.contentType).toBe(`${contentType}; charset=utf-8`);
+    expect(file?.text.startsWith(start)).toBe(true);
+    expect(file?.text.split("\n").length).toBeGreaterThan(5);
+  });
+});

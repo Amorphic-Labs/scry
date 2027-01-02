@@ -7,18 +7,22 @@
 
 mod rankings;
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
-use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Utc};
 pub(super) use rankings::ExactCost;
 use rankings::RankingPage;
 use scry_count::{TokenBucket, epoch_day, price_catalog};
-use scry_feature_usage_cost::{self as usage_cost, ModelAliasRow, PriceRow};
-use scry_query::{MetricDef, MetricPage, TimeRange};
+use scry_feature_usage_cost::{self as usage_cost, Figure, ModelAliasRow, PriceRow};
+use scry_query::{
+    BUCKETS_MAX, BucketUnit, CalendarBucket, MetricDef, MetricPage, MetricRow, TimeRange, TimeZone,
+};
 use scry_schema::{HostId, ModelId, Person as PersonName, PersonId, TenantId};
 use scry_store::{PostgresQueryError, ReaderPool};
 use serde::{Deserialize, Serialize};
@@ -26,7 +30,7 @@ use thiserror::Error;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::sessions::first_prompt_lines;
+use super::sessions::{TokenCounts, first_prompt_lines};
 use super::{DEFAULT_PAGE_LIMIT, JsonBody, ListRange, PageParams, Params, PathParams, RangeParams};
 use crate::caller::Caller;
 use crate::counter::UsageRead;
@@ -1198,6 +1202,37 @@ pub(crate) struct CostByBillingKind {
     pub(crate) unknown: u64,
 }
 
+impl CostByBillingKind {
+    fn new(included: u64, overflow: u64, metered: u64, unknown: u64) -> Self {
+        Self {
+            included,
+            overflow,
+            metered,
+            unknown,
+        }
+    }
+
+    /// The cost of the billing kind named `kind`; an unnamed one is unknown.
+    fn kind_mut(&mut self, kind: &str) -> &mut u64 {
+        match kind {
+            "included" => &mut self.included,
+            "overflow" => &mut self.overflow,
+            "metered" => &mut self.metered,
+            _ => &mut self.unknown,
+        }
+    }
+
+    /// The cost at API prices, every kind added.
+    pub(crate) const fn total(&self) -> u64 {
+        self.included + self.overflow + self.metered + self.unknown
+    }
+
+    /// The money spent: what a plan doesn't include.
+    pub(crate) const fn spent(&self) -> u64 {
+        self.overflow + self.metered
+    }
+}
+
 /// One session's usage over the range.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub(crate) struct SessionCost {
@@ -1618,6 +1653,228 @@ fn figures_problem(err: &usage_cost::CompileFiguresError) -> Problem {
     metrics::compile_problem(source, shape, Interface::Api, range)
 }
 
+/// What the calls of one day on one model through one harness used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DayUsage {
+    /// The start of the day in the zone asked for, absent for an undated balance.
+    pub(crate) day: Option<DateTime<Utc>>,
+    /// The harness, such as `claude-code`; empty when unknown.
+    pub(crate) harness: String,
+    /// The model; empty when unknown.
+    pub(crate) model: String,
+    /// Its calls; one whose iterations ran on two models counts under each.
+    pub(crate) call_count: u64,
+    /// Those with an estimated cost.
+    priced_call_count: u64,
+    /// Its tokens, by bucket.
+    pub(crate) tokens: TokenCounts,
+    /// Its estimated cost, per billing kind.
+    pub(crate) cost_estimated_nano_usd: CostByBillingKind,
+}
+
+impl DayUsage {
+    /// An undated balance counts towards the total without claiming it happened on a day.
+    pub(crate) fn day_label(&self, days: &BTreeMap<DateTime<Utc>, NaiveDate>) -> String {
+        self.day
+            .map_or_else(|| "undated".to_owned(), |at| days[&at].to_string())
+    }
+
+    /// Its calls without an estimated cost, such as those on a model without a known price.
+    pub(crate) const fn unpriced_call_count(&self) -> u64 {
+        self.call_count.saturating_sub(self.priced_call_count)
+    }
+}
+
+/// The usage of a range by day, harness and model, with the range's distinct counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DailyUsage {
+    /// One row per day, harness and model with usage, undated balances first.
+    pub(crate) rows: Vec<DayUsage>,
+    /// The range's model calls, each once.
+    pub(crate) call_count: u64,
+    /// The sessions that made them.
+    pub(crate) session_count: u64,
+}
+
+/// Reads `range`'s usage by harness, model and day of `time_zone` from the figures the Usage page
+/// shows, so the two add up to the same totals.
+pub(crate) async fn daily_usage(
+    app: &App,
+    caller: Caller,
+    range: TimeRange,
+    time_zone: &TimeZone,
+) -> Result<(DailyUsage, UsageRead), Problem> {
+    let tenant = app.reader_tenant(caller).await?;
+    let (parts, usage) =
+        metrics::counted::read(app, tenant, None, move |counted| day_ranges(counted, range))
+            .await?;
+    let parts = parts?;
+    let read = async |range, days: NonZeroU32| {
+        let query = usage_cost::FiguresQuery {
+            range,
+            compared: None,
+            bucket: CalendarBucket::new(days, BucketUnit::Day).map_err(Problem::internal)?,
+            time_zone: time_zone.clone(),
+        };
+        query.compile().map_err(|err| figures_problem(&err))?;
+        let (answer, _) = metrics::counted::figures(app, tenant, Some(usage.number), query).await?;
+        Ok::<_, Problem>(answer.figures)
+    };
+    let mut days = UsageByDay::new();
+    let mut counts = DistinctCounts::default();
+    for &part in &parts {
+        let figures = read(part, NonZeroU32::MIN).await?;
+        add_days(&mut days, &figures);
+        counts = DistinctCounts::new(&figures);
+    }
+    // A session can call in two parts, so the counts of several are of the whole of them.
+    if let [first, .., last] = parts.as_slice() {
+        let whole = TimeRange::new(first.start(), last.end())?;
+        let bucket = NonZeroU32::new(u32::try_from(parts.len()).unwrap_or(u32::MAX));
+        counts = DistinctCounts::new(&read(whole, bucket.unwrap_or(NonZeroU32::MIN)).await?);
+    }
+    let DistinctCounts {
+        call_count,
+        session_count,
+    } = counts;
+    Ok((
+        DailyUsage {
+            rows: days.into_values().collect(),
+            call_count,
+            session_count,
+        },
+        usage,
+    ))
+}
+
+/// The ranges that cover the calls of `range`, in order, each of no more days than one series
+/// answers: `range` itself unless it is longer, else the parts of it that the stored calls span.
+fn day_ranges(
+    counted: &crate::counter::Counted,
+    range: TimeRange,
+) -> Result<Vec<TimeRange>, Problem> {
+    // A series counts three buckets more than its range's days: partial ones at its ends, and one
+    // for a daylight-saving change.
+    let part = TimeDelta::days(i64::from(BUCKETS_MAX) - 3);
+    if range.end() - range.start() <= part {
+        return Ok(vec![range]);
+    }
+    let mut calls = counted
+        .table
+        .calls_in(range.start()..range.end())
+        .map(|call| call.at);
+    let Some(at) = calls.next() else {
+        return Ok(Vec::new());
+    };
+    let (first, last) = calls.fold((at, at), |(first, last), at| (first.min(at), last.max(at)));
+    let end = range.end().min(last + TimeDelta::seconds(1));
+    let mut start = range.start().max(first);
+    let mut parts = Vec::new();
+    while start < end {
+        let part_end = end.min(start + part);
+        parts.push(TimeRange::new(start, part_end)?);
+        start = part_end;
+    }
+    Ok(parts)
+}
+
+/// Usage by the start of its day, its harness and its model.
+type UsageByDay = BTreeMap<(Option<DateTime<Utc>>, String, String), DayUsage>;
+
+/// The counts that no sum over days or models gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DistinctCounts {
+    call_count: u64,
+    session_count: u64,
+}
+
+impl DistinctCounts {
+    fn new(figures: &[usage_cost::FigureAnswer]) -> Self {
+        let count = |figure: Figure| {
+            let answer = figures.iter().find(|answer| answer.figure == figure);
+            let rows = answer.map_or(&[][..], |answer| &answer.current.headline.rows);
+            rows.iter().map(first_value).sum()
+        };
+        Self {
+            call_count: count(Figure::Calls),
+            session_count: count(Figure::Sessions),
+        }
+    }
+}
+
+/// Adds the calls, tokens and cost of `figures`, series of days, to `days`.
+pub(super) fn add_days(days: &mut UsageByDay, figures: &[usage_cost::FigureAnswer]) {
+    for usage_cost::FigureAnswer {
+        figure, current, ..
+    } in figures
+    {
+        if matches!(
+            figure,
+            Figure::Sessions | Figure::CacheHit | Figure::Unpriced
+        ) {
+            continue;
+        }
+        let def = figure.def();
+        let position = |name: &str| def.dimensions.iter().position(|d| d.name.as_str() == name);
+        let (harness, model) = (position("harness"), position("model"));
+        let (billing, bucket) = (position("billing_kind"), position("kind"));
+        let dated = current
+            .buckets
+            .rows
+            .iter()
+            .map(|row| (Some(row.start), row));
+        let undated = current.buckets.undated.iter().map(|row| (None, row));
+        for (day, row) in dated.chain(undated) {
+            // A series answers every bucket, those without a call too.
+            if row.samples == 0 {
+                continue;
+            }
+            let value = first_value(row);
+            let text = |at: Option<usize>| {
+                at.and_then(|at| row.dimensions.get(at)?.clone())
+                    .unwrap_or_default()
+            };
+            let key = (day, text(harness), text(model));
+            let usage = days.entry(key.clone()).or_insert_with(|| DayUsage {
+                day: key.0,
+                harness: key.1,
+                model: key.2,
+                call_count: 0,
+                priced_call_count: 0,
+                tokens: TokenCounts::default(),
+                cost_estimated_nano_usd: CostByBillingKind::new(0, 0, 0, 0),
+            });
+            match figure {
+                Figure::Calls => usage.call_count += value,
+                Figure::Spend => {
+                    usage.priced_call_count += row.samples;
+                    *usage
+                        .cost_estimated_nano_usd
+                        .kind_mut(text(billing).as_str()) += value;
+                }
+                Figure::Tokens => {
+                    if let Some(count) = usage.tokens.bucket_mut(text(bucket).as_str()) {
+                        *count += value;
+                    }
+                }
+                Figure::Sessions | Figure::CacheHit | Figure::Unpriced => {}
+            }
+        }
+    }
+}
+
+/// A figure row's value, a count or nano-dollars; 0 when it has none.
+fn first_value(row: &MetricRow) -> u64 {
+    let value = row.values.first().copied().flatten().unwrap_or_default();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "counts and sums of unsigned integers, exact below 2^53"
+    )]
+    let whole = value.round() as u64;
+    whole
+}
+
 /// Answers the Usage page's headline figures over `[from, to)`, and over
 /// `[compared_from, compared_to)` when given, from one numbered count.
 #[utoipa::path(
@@ -1670,10 +1927,7 @@ pub(crate) async fn read_figures(
         }
     };
     let bucket = metrics::parse_bucket(&bucket)?;
-    let time_zone = match time_zone {
-        Some(name) => metrics::parse_time_zone(&app.time_zones, &name)?,
-        None => app.time_zones.first().clone(),
-    };
+    let time_zone = metrics::time_zone_or_first(&app.time_zones, time_zone.as_deref())?;
     let query = usage_cost::FiguresQuery {
         range,
         compared,

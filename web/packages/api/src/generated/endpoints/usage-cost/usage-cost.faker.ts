@@ -60,6 +60,8 @@ export const getGetSharedAccountsResponseMock = (overrideResponse: Partial<Extra
 
 export const getPutSharedAccountsResponseMock = (overrideResponse: Partial<Extract<SharedAccounts, object>> = {}): SharedAccounts => ({accounts: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => (faker.string.alpha({length: {min: 10, max: 20}}))), ...overrideResponse})
 
+export const getUsageCsvResponseMock = (): string => (faker.word.sample())
+
 export const getUsageFiguresResponseCalendarBucketMock = (overrideResponse: Partial<CalendarBucket> = {}): CalendarBucket => ({...{count: faker.number.int({min: 1}), time_zone: faker.string.alpha({length: {min: 10, max: 20}}), unit: faker.helpers.arrayElement(Object.values(BucketUnit))}, ...overrideResponse});
 
 export const getUsageFiguresResponseUndatedUsageMock = (overrideResponse: Partial<UndatedUsage> = {}): UndatedUsage => ({...{samples: faker.number.int({min: 0}), values: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => (faker.helpers.arrayElement([faker.number.float({fractionDigits: 2}), null])))}, ...overrideResponse});

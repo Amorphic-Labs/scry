@@ -75,6 +75,7 @@ fn a_daily_total_needs_both_readings_on_that_local_day() {
         let usage = Usage::read(&counted.table, &query, vec![day], &[day], |_| {
             Attribution::default()
         });
+        check_export(&usage, range, zone);
         let value = |query: &scry_query::MetricQuery| {
             let page = usage.answer(&def, query, None);
             let answer = crate::metrics::MetricResponse::new(&def, query, page, Some(1));
@@ -88,4 +89,33 @@ fn a_daily_total_needs_both_readings_on_that_local_day() {
         assert_eq!(total["points"][0]["values"][0], 12.0);
         assert!(total.get("undated").is_none());
     }
+}
+
+fn check_export(usage: &Usage<'_>, range: TimeRange, zone: &str) {
+    let figures = scry_feature_usage_cost::FiguresQuery {
+        range,
+        compared: None,
+        time_zone: time_zone(zone),
+        bucket: "1d".parse().expect("day"),
+    };
+    let answer = figures.answer(usage, None, None);
+    let mut exported = BTreeMap::new();
+    crate::api::usage_cost::add_days(&mut exported, &answer.figures);
+    assert_eq!(
+        exported
+            .values()
+            .map(|row| row.tokens.input_uncached)
+            .sum::<u64>(),
+        12,
+        "the export must add up to the range even when no day owns the balance",
+    );
+    let unknown = exported
+        .values()
+        .find(|row| row.day.is_none())
+        .expect("a balance");
+    assert_eq!(unknown.day_label(&BTreeMap::new()), "undated");
+    assert_eq!(
+        unknown.tokens.input_uncached,
+        if zone == "UTC" { 5 } else { 12 }
+    );
 }

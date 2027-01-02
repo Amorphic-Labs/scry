@@ -4,6 +4,7 @@
 mod activity;
 mod cursor;
 mod facts;
+mod find;
 mod first_prompt;
 mod list;
 mod request;
@@ -26,6 +27,7 @@ pub use facts::{
     StoredSessionRow, normalizer_versions, session_billing, session_facts_insert_sql,
     stale_session_facts_sql, stored_sessions, stored_title, stored_tree,
 };
+pub use find::{ExportSessionRow, named_sessions};
 pub use first_prompt::{FirstPromptRow, first_prompts};
 pub use list::{
     FacetCount, FacetRow, ForeignPageTokenError, Origin, RUNNING_WINDOW_MINUTES, RootFacets,
@@ -47,7 +49,8 @@ pub use tool_content::{
 pub use tool_filter::{InvalidToolFilter, ToolFilter};
 pub use transcript::{
     ContentBlock, MessageContent, MessageRow, PageTools, ParseThreadCursorError, ThreadCursor,
-    ToolCallIdRow, ToolResultContent, ToolResultRow, TranscriptPage, TranscriptRead, tool_call_ids,
+    ToolCallIdRow, ToolResultContent, ToolResultRow, TranscriptExtentRow, TranscriptPage,
+    TranscriptRead, tool_call_ids, transcript_extent,
 };
 pub use tree::{
     NamedSessionRow, ReportedCost, SessionTrees, TreeMemberRow, TreeRollup, session_exists,

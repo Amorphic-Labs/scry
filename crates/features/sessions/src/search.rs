@@ -9,6 +9,7 @@ use scry_schema::{EventId, MessageRole, SessionId};
 use serde::Deserialize;
 
 use crate::cursor::Cursor;
+use crate::facts::SESSION_SQL;
 
 /// One message whose text holds every word searched for.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -30,11 +31,14 @@ pub struct HitRow {
 }
 
 /// One page of the reading tenant's shown messages written in `range` whose text holds every
-/// token of `text` in any case of any script, as the index's tokenizer splits it, newest first,
-/// starting after `after`.
+/// token of `text`, newest first, starting after `after`.
+///
+/// A token matches in any case of any script, as the index's tokenizer splits the text. With
+/// `session`, only that session's messages.
 pub fn search_messages(
     range: TimeRange,
     text: &str,
+    session: Option<SessionId>,
     after: Option<Cursor>,
     limit: u32,
 ) -> CompiledQuery<HitRow> {
@@ -53,6 +57,7 @@ pub fn search_messages(
          FROM (SELECT session_id, event_id, ts, text FROM core_content_messages \
             WHERE {tenant_and_range} AND hasAllTokens(lowerUTF8(text), lowerUTF8({{text:String}})) \
             AND {shown} \
+            AND (NOT {{has_session:Bool}} OR session_id = {SESSION_SQL}) \
             AND (NOT {{has_after:Bool}} OR (ts, event_id) < \
                 (fromUnixTimestamp64Nano({{after_ts:Int64}}, 'UTC'), \
                  toFixedString(unhex({{after_id:String}}), 16))) \
@@ -68,6 +73,11 @@ pub fn search_messages(
         sql,
         vec![
             Param::new("text", ParamValue::Text(text.to_owned())),
+            Param::new("has_session", ParamValue::Bool(session.is_some())),
+            Param::new(
+                "session_id",
+                ParamValue::Text(session.map_or_default(|session| session.to_string())),
+            ),
             Param::new("has_after", ParamValue::Bool(after.is_some())),
             Param::new(
                 "after_ts",

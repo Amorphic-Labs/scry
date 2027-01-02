@@ -372,6 +372,8 @@ pub struct TreeRollup {
     pub llm_call_count: u64,
     /// Tool calls.
     pub tool_call_count: u64,
+    /// Those that ended in an error.
+    pub failed_tool_call_count: u64,
     /// Errors.
     pub error_count: u64,
     /// Uncached input tokens.
@@ -420,6 +422,7 @@ impl TreeRollup {
             duration_ms: _,
             llm_call_count,
             tool_call_count,
+            failed_tool_call_count,
             error_count,
             input_uncached,
             cache_read,
@@ -436,6 +439,7 @@ impl TreeRollup {
         } = self;
         *llm_call_count += stored.llm_call_count;
         *tool_call_count += stored.tool_call_count;
+        *failed_tool_call_count += stored.failed_tool_call_count;
         *error_count += stored.error_count;
         *input_uncached += stored.input_uncached;
         *cache_read += stored.cache_read;
@@ -555,7 +559,7 @@ mod tests {
             turn_count: 1,
             harness_turn_count: 0,
             tool_call_count: 2,
-            failed_tool_call_count: 0,
+            failed_tool_call_count: 1,
             denied_tool_call_count: 0,
             error_count: 1,
             retryable_error_count: 0,
@@ -621,6 +625,7 @@ mod tests {
                 duration_ms: 25 * 60_000,
                 llm_call_count: 1 + 2 + 3 + 4 + 5,
                 tool_call_count: 10,
+                failed_tool_call_count: 5,
                 error_count: 5,
                 output: 50,
                 included_nano_usd: 1500,

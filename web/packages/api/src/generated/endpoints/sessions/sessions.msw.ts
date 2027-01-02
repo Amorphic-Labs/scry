@@ -40,7 +40,9 @@ import {
   getRepositoriesResponseMock,
   getRevealSecretsResponseMock,
   getSearchResponseMock,
+  getSessionMarkdownResponseMock,
   getSessionStatesResponseMock,
+  getSessionsCsvResponseMock,
   getSessionsResponseMock,
   getStatusLineResponseMock,
   getTimelineResponseMock,
@@ -48,7 +50,7 @@ import {
   getTurnCostsResponseMock
 } from './sessions.faker.ts';
 
-export { getBucketsResponseMock, getRepositoriesResponseMock, getSessionsResponseMock, getSearchResponseMock, getListSessionsResponseMock, getSessionStatesResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock, getStatusLineResponseMock } from './sessions.faker.ts';
+export { getBucketsResponseMock, getRepositoriesResponseMock, getSessionsResponseMock, getSearchResponseMock, getListSessionsResponseMock, getSessionsCsvResponseMock, getSessionStatesResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getSessionMarkdownResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock, getStatusLineResponseMock } from './sessions.faker.ts';
 
 
 export const getBucketsMockHandler = (overrideResponse?: ActivityBuckets | ((info: Parameters<HttpResponseResolver>[0]) => Promise<ActivityBuckets> | ActivityBuckets), options?: RequestHandlerOptions) => {
@@ -111,6 +113,19 @@ export const getListSessionsMockHandler = (overrideResponse?: SessionPage | ((in
   }, options)
 }
 
+export const getSessionsCsvMockHandler = (overrideResponse?: string | ((info: Parameters<HttpResponseResolver>[0]) => Promise<string> | string), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/sessions.csv', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+  const resolvedBody = overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getSessionsCsvResponseMock();
+    const textBody = typeof resolvedBody === 'string' ? resolvedBody : JSON.stringify(resolvedBody ?? null);
+    return HttpResponse.text(textBody,
+      { status: 200, headers: { 'Content-Type': 'text/csv' }
+      })
+  }, options)
+}
+
 export const getSessionStatesMockHandler = (overrideResponse?: SessionStateTable | ((info: Parameters<HttpResponseResolver>[0]) => Promise<SessionStateTable> | SessionStateTable), options?: RequestHandlerOptions) => {
   return http.get('*/api/v0/sessions/states', async (info: Parameters<HttpResponseResolver>[0]) => {
 
@@ -143,6 +158,19 @@ export const getCallRequestMockHandler = (overrideResponse?: CallRequestPage | (
     ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
     : getCallRequestResponseMock(),
       { status: 200
+      })
+  }, options)
+}
+
+export const getSessionMarkdownMockHandler = (overrideResponse?: string | ((info: Parameters<HttpResponseResolver<{ sessionId: string }>>[0]) => Promise<string> | string), options?: RequestHandlerOptions) => {
+  return http.get<{ sessionId: string }>('*/api/v0/sessions/:sessionId/markdown', async (info: Parameters<HttpResponseResolver<{ sessionId: string }>>[0]) => {
+
+  const resolvedBody = overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getSessionMarkdownResponseMock();
+    const textBody = typeof resolvedBody === 'string' ? resolvedBody : JSON.stringify(resolvedBody ?? null);
+    return HttpResponse.text(textBody,
+      { status: 200, headers: { 'Content-Type': 'text/markdown' }
       })
   }, options)
 }
@@ -224,9 +252,11 @@ export const getSessionsMock = () => [
   getSessionsMockHandler(),
   getSearchMockHandler(),
   getListSessionsMockHandler(),
+  getSessionsCsvMockHandler(),
   getSessionStatesMockHandler(),
   getGetSessionMockHandler(),
   getCallRequestMockHandler(),
+  getSessionMarkdownMockHandler(),
   getMessagesMockHandler(),
   getRevealSecretsMockHandler(),
   getTimelineMockHandler(),

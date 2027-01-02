@@ -456,7 +456,7 @@ mod tests {
 
     use chrono::{SecondsFormat, TimeDelta};
     use scry_store::test_util::{
-        DedicatedDatabase, OwnQueries, hex_id_for, id_literal_for, query_log, random, site_tenant,
+        DedicatedDatabase, OwnQueries, hex_id_for, query_log, random, site_tenant,
         store_call_lines_on, store_session_batch_on, store_slow_thresholds_on,
     };
 
@@ -467,8 +467,8 @@ mod tests {
     use crate::mcp::tools::tests::{call, connect, linked_route_body, problem, route_get};
     use crate::mcp::usage::LIST_COSTLIEST_SESSIONS;
     use crate::stored_tests::{
-        app, app_reading, client_on, raw_client, send, store_session_facts_on,
-        write_ranked_sessions,
+        PROMPT_WORDS, app, app_reading, client_on, raw_client, send, store_session_facts_on,
+        write_prompts, write_ranked_sessions,
     };
 
     /// `arguments` as `list_sessions`' query string pairs.
@@ -1010,78 +1010,6 @@ mod tests {
             assert_eq!(refused, routed, "{name}");
         }
         client.cancel().await.expect("the client stops");
-    }
-
-    /// Words of every prompt [`write_prompts`] writes, and of nothing else.
-    const PROMPT_WORDS: &str = "before the launch";
-
-    /// Gives [`write_ranked_sessions`]' sessions of `tenant` a prompt each, its secret masked,
-    /// after a message their harness wrote: 21, root of its subagent 22, and 24 have no title, and
-    /// 23 has one.
-    async fn write_prompts(app: &App, client: &clickhouse::Client, tenant: TenantId) {
-        let id = |n| id_literal_for(tenant, n);
-        let at = "'2026-11-01 10:00:00'";
-        let mut statements = vec![
-            format!(
-                "INSERT INTO core_session (tenant_id, event_id, ts, stream, harness, \
-                 parent_session_id, root_session_id, relation) VALUES \
-                 ('{tenant}', {root}, {at}, {claude}, NULL, NULL, NULL), \
-                 ('{tenant}', {}, {at}, {claude}, {root}, {root}, 'subagent'), \
-                 ('{tenant}', {}, {at}, {claude}, NULL, NULL, NULL), \
-                 ('{tenant}', {}, {at}, 'codex.rollout', 'codex', NULL, NULL, NULL)",
-                id(22),
-                id(23),
-                id(24),
-                root = id(21),
-                claude = "'claude-code.transcript', 'claude-code'",
-            ),
-            format!(
-                "INSERT INTO core_session_event (tenant_id, event_id, ts, stream, session_id, \
-                 kind, title) VALUES \
-                 ('{tenant}', {}, {at}, 'claude-code.transcript', {}, 'ai-title', 'Ship the parser')",
-                id(50),
-                id(23)
-            ),
-        ];
-        for session in 21..=24 {
-            for (offset, is_injected, text) in [
-                (0, true, "<environment_context>".to_owned()),
-                (
-                    1,
-                    false,
-                    format!("Rotate [secret:test-rule:0] {PROMPT_WORDS} of {session}\\nThen push"),
-                ),
-            ] {
-                let event = id(session * 10 + offset);
-                let row = format!(
-                    "'{tenant}', {event}, '2026-11-01 10:00:0{offset}', 'claude-code.transcript', {}",
-                    id(session)
-                );
-                statements.push(format!(
-                    "INSERT INTO core_message (tenant_id, event_id, ts, stream, session_id, role, \
-                     is_injected) VALUES ({row}, 'user', {is_injected})"
-                ));
-                statements.push(format!(
-                    "INSERT INTO core_content_messages (tenant_id, event_id, ts, stream, \
-                     session_id, blocks, text, secrets) VALUES \
-                     ({row}, '[]', '{text}', ['tok-synthetic'])"
-                ));
-            }
-        }
-        for statement in statements {
-            client
-                .query(&statement)
-                .execute()
-                .await
-                .expect("writes the prompts' rows");
-        }
-        let sessions = [21, 22, 23, 24].map(|n| hex_id_for(tenant, n));
-        store_session_facts_on(
-            &app.stores,
-            tenant,
-            &sessions.each_ref().map(String::as_str),
-        )
-        .await;
     }
 
     /// How many statements on `database` read message text so far.

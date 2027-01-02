@@ -95,6 +95,8 @@ export const sessionTreeNodesItemTreeErrorCountMin = 0;
 
 export const sessionTreeNodesItemTreeFailedChildSessionCountMin = 0;
 
+export const sessionTreeNodesItemTreeFailedToolCallCountMin = 0;
+
 export const sessionTreeNodesItemTreeLlmCallCountMin = 0;
 
 export const sessionTreeNodesItemTreeTokensCacheReadMin = 0;
@@ -242,8 +244,9 @@ export const SessionTree = zod.object({
   "session_count": zod.int().min(sessionTreeNodesItemTreeCostReportedOneSessionCountMin).describe('How many sessions reported one, so a part of a tree can tell none from $0.')
 }).describe('The cost its sessions\' harnesses reported; null when none of its sessions reported one.'),zod.null()]),
   "duration_ms": zod.int().min(sessionTreeNodesItemTreeDurationMsMin).describe('The wall-clock time from the first start to the last end or activity, in milliseconds.'),
-  "error_count": zod.int().min(sessionTreeNodesItemTreeErrorCountMin).describe('Errors.'),
+  "error_count": zod.int().min(sessionTreeNodesItemTreeErrorCountMin).describe('Errors: failed model requests and their attempts.'),
   "failed_child_session_count": zod.int().min(sessionTreeNodesItemTreeFailedChildSessionCountMin).describe('The sessions below it that ended in an error.'),
+  "failed_tool_call_count": zod.int().min(sessionTreeNodesItemTreeFailedToolCallCountMin).describe('Tool calls that ended in an error.'),
   "llm_call_count": zod.int().min(sessionTreeNodesItemTreeLlmCallCountMin).describe('Model calls.'),
   "tokens": zod.object({
   "cache_read": zod.int().min(sessionTreeNodesItemTreeTokensCacheReadMin).describe('Read from the prompt cache.'),

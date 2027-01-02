@@ -4,6 +4,8 @@
 
 pub(crate) mod attention;
 pub(crate) mod changes;
+pub(crate) mod export;
+pub(crate) mod period;
 pub(crate) mod pipeline_health;
 pub(crate) mod quota;
 pub(crate) mod sessions;
