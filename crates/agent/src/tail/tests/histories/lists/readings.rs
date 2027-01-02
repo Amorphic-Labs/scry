@@ -252,6 +252,20 @@ async fn only_the_recorded_reply_has_a_day_when_the_readings_straddle_local_midn
                 .find(|c| c.cell.source == UsageSource::WorkedOut)
                 .expect("a rise without its earlier record");
             assert_eq!(balance.cell.day_in(&Utc), None);
+            // A smaller byte offset from another file cannot date this rise.
+            let mut unrelated = history.records[3].clone();
+            let RawSignal::Log(log) = &mut unrelated.signal else {
+                unreachable!()
+            };
+            log.attributes
+                .insert(envelope::FILE_ID.into(), "another".into());
+            let mixed = table(&[unrelated, last.as_ref().clone()]);
+            let mixed_calls = mixed.calls(session_id(name, "a"));
+            let gap = mixed_calls
+                .iter()
+                .find(|c| c.cell.source == UsageSource::WorkedOut)
+                .expect("the rise");
+            assert_eq!(gap.cell.day_in(&Utc), None);
         }
         let rows = test_util::rows(&normalizers, &last);
         assert_ne!(rows, [] as [CoreRow; 0]);

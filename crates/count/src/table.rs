@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use scry_schema::{InferenceGeo, ModelId, ServiceTier, SessionId, Speed, UsageSource};
+use scry_schema::{EventId, InferenceGeo, ModelId, ServiceTier, SessionId, Speed, UsageSource};
 use serde::Serialize;
 
 use crate::belongs::{Decisions, owners};
@@ -262,7 +262,7 @@ struct Builder<'a> {
     prices: &'a PriceBook,
     session: SessionId,
     cells: Vec<Cell>,
-    readings: BTreeMap<u64, i64>,
+    readings: BTreeMap<(Option<EventId>, u64), i64>,
 }
 
 impl Builder<'_> {
@@ -299,8 +299,9 @@ impl Builder<'_> {
         let since = if let (UsageSource::WorkedOut, CallKey::RunningTotal { offset, .. }) =
             (detail.source, usage.id)
         {
+            let file = detail.file.map(|(file, _)| file);
             self.readings
-                .range(..offset)
+                .range((file, 0)..(file, offset))
                 .next_back()
                 .map(|(_, &at)| DateTime::from_timestamp_nanos(at))
         } else {
@@ -357,12 +358,15 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
         .any(|(d, _)| d.source == UsageSource::WorkedOut)
     {
         for row in &list.calls {
-            if let Some(offset) = row.total_offset(list.detail(row)) {
-                readings.insert(offset, row.at(list.detail(row)));
+            let detail = list.detail(row);
+            if let Some(offset) = row.total_offset(detail) {
+                let file = detail.file.map(|(file, _)| file);
+                readings.insert((file, offset), row.at(detail));
             }
         }
         if let Some(&start) = list.own_times.first() {
-            readings.entry(0).or_insert(start);
+            // Only legacy rows without a file position can share this fallback.
+            readings.entry((None, 0)).or_insert(start);
         }
     }
     let mut builder = Builder {

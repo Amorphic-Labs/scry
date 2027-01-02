@@ -106,7 +106,7 @@ pub(crate) struct Detail {
     // File timestamps usually have millisecond precision. Keep the other
     // nanoseconds and the common high part here so the offset fits in the row.
     epoch: i64,
-    file: Option<(EventId, u32)>,
+    pub file: Option<(EventId, u32)>,
     pub has_request: bool,
     pub offset_high: Option<u32>,
     pub model: Option<ModelId>,
