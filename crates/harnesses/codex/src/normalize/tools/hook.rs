@@ -124,7 +124,7 @@ pub(super) struct HookNormalizer(Identity);
 /// its own run has no command, end or outcome.
 pub(crate) const CAPTURE_HOOK_PAYLOAD: SkipRule = SkipRule {
     name: RuleName::new("capture_hook_payload"),
-    source: "a capture hook is not a hook run: `scry hook` posts its stdin payload \
+    source: "a capture hook is not a hook run: `scry hook` writes its stdin payload \
              before it exits (`crates/cli/src/hook.rs`); Codex never persists `hook_completed` \
              to the rollout (`rollout/src/policy.rs:214-215`)",
     record: SkippedRecord::NothingToWrite,

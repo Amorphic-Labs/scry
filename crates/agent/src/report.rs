@@ -8,10 +8,12 @@
 //! The counts are cumulative totals whose start time is the agent's start, so a report the
 //! collector stored twice, or one it never took, changes no total: a reader takes the latest
 //! point of each series and start time and sums across start times. Counts not yet reported when
-//! the agent stops are lost.
+//! the agent stops are lost, except the drops `scry hook` left files for: each file stays until the
+//! collector took a report that counts it. An agent killed right after that counts it twice.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,6 +38,7 @@ use tracing::debug;
 use crate::AgentError;
 use crate::envelope::{Envelope, string_attribute};
 use crate::forward::Forwarder;
+use crate::spool;
 use crate::tail::unix_nanos_now;
 
 /// How often the agent reports.
@@ -78,6 +81,8 @@ drop_reasons! {
     NoHookStream => "no_hook_stream",
     /// A hook payload was over [`crate::HOOK_PAYLOAD_LIMIT_BYTES`].
     TooLarge => "too_large",
+    /// The waiting hook records took [`crate::spool::HOOK_SPOOL_BYTES_MAX`] bytes.
+    HookSpoolFull => "hook_spool_full",
 }
 
 impl fmt::Display for DropReason {
@@ -130,7 +135,11 @@ impl OtlpSignal {
 /// The totals since the agent started, shared by every part that drops, refuses or holds a record,
 /// saves the cursors or forwards tagged records.
 #[derive(Debug, Default)]
-pub(crate) struct Counts(Mutex<Totals>);
+pub(crate) struct Counts {
+    totals: Mutex<Totals>,
+    /// The files of `scry hook` whose drops are in the totals, to delete once a report told of them.
+    counted: Mutex<Vec<PathBuf>>,
+}
 
 /// The totals at one moment.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -194,6 +203,18 @@ impl Counts {
         if records > 0 {
             *self.lock().dropped.entry(reason).or_default() += records;
         }
+    }
+
+    /// Counts the `drops` that the file `marked`, which `scry hook` left, stands for.
+    pub(crate) fn count_marked(&self, reason: DropReason, drops: u64, marked: PathBuf) {
+        // First, so a report that takes the file has its drops.
+        self.count_drops(reason, drops);
+        self.lock_counted().push(marked);
+    }
+
+    /// The files whose drops the totals have gained since this was last asked.
+    pub(crate) fn take_counted(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.lock_counted())
     }
 
     /// Counts `records` of `signal` refused while the collector's disk was low.
@@ -266,9 +287,15 @@ impl Counts {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Totals> {
-        self.0
+        self.totals
             .lock()
             .expect("no count update panics while holding the lock")
+    }
+
+    fn lock_counted(&self) -> std::sync::MutexGuard<'_, Vec<PathBuf>> {
+        self.counted
+            .lock()
+            .expect("no list update panics while holding the lock")
     }
 }
 
@@ -287,29 +314,36 @@ pub(crate) struct Reporter {
 
 impl Reporter {
     /// Reports every `interval` until cancelled; never fails. A report the collector doesn't
-    /// take needs nothing more: the next one carries the same totals.
+    /// take needs nothing more: the next one carries the same totals. Once it took one, the files
+    /// of the drops in it are deleted.
     pub(crate) async fn run(self, cancel: CancellationToken) -> Result<(), AgentError> {
         let start = unix_nanos_now();
         let mut reports = tokio::time::interval(self.interval);
         reports.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // The first tick is immediate, and nothing has been counted yet.
         reports.tick().await;
+        let mut counted = Vec::new();
         loop {
             tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
                 _ = reports.tick() => {}
             }
+            counted.append(&mut self.counts.take_counted());
             // The lock is held only while the report is built, which awaits nothing.
             let metrics = self.metrics(&self.counts.lock(), start, unix_nanos_now());
             if metrics.is_empty() {
                 continue;
             }
-            if let Err(error) = self
-                .forwarder
-                .report(self.envelope.agent_metrics(metrics))
-                .await
-            {
-                debug!(code = ?error.code(), "the agent's metrics wait for the next report");
+            let report = self.envelope.agent_metrics(metrics);
+            match self.forwarder.report(report).await {
+                Ok(()) => {
+                    for marked in std::mem::take(&mut counted) {
+                        spool::remove(&marked).await;
+                    }
+                }
+                Err(error) => {
+                    debug!(code = ?error.code(), "the agent's metrics wait for the next report");
+                }
             }
         }
     }

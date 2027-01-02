@@ -146,6 +146,26 @@ fn status_reports_the_containers_down_and_fails_when_docker_is_unreachable() {
     );
 }
 
+#[test]
+fn status_tells_how_many_hooks_wait_while_scry_is_stopped_and_how_many_were_dropped() {
+    let install = Install::new(STOPPED_DOCKER);
+    let (hook, port) = hold_port();
+    drop(hook);
+    install.write_config(&format!("[agent]\nhook_port = {port}\n"));
+    let spool = scry_agent::spool_dir(&install.home.path().join("state/scry"), port);
+    scry_agent::mark_too_large(&spool);
+    for id in 1..=2 {
+        fs::write(spool.join(format!("{id:020}-{id}.2.record")), b"{}").expect("a hook's file");
+    }
+
+    let status = install.scry(&["status"]).output().expect("runs scry");
+
+    let report = String::from_utf8(status.stdout).expect("UTF-8");
+    let hooks = report.lines().last().expect("a line");
+    let expected = "hooks       2 wait for scry; 1 dropped since 20";
+    assert!(hooks.starts_with(expected), "{report}");
+}
+
 // A paused or stuck scry still has its ports, and systemd's file descriptor store keeps the OTLP
 // ones while scry's service restarts, so neither is a program that keeps scry from starting.
 #[test]

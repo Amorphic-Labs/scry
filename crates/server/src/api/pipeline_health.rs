@@ -65,7 +65,7 @@ pub enum StreamRole {
     SessionLog,
     /// The OTLP it exports.
     Otel,
-    /// The hook payloads `scry hook <kind>` posts.
+    /// The hook payloads `scry hook <kind>` writes.
     Hooks,
     /// A custom source's records, which it captures on its own schedule, such as a quota poll.
     Custom,

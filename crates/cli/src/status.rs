@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use scry_agent::{AgentConfig, DISK_FREE_BYTES_MIN, free_bytes_on, is_low_on_space};
+use scry_agent::{AgentConfig, DISK_FREE_BYTES_MIN, HookBacklog, free_bytes_on, is_low_on_space};
 use scry_pipeline::SessionExpiry;
 use scry_pipeline::envelope::Build;
 use scry_server::{
@@ -274,6 +274,40 @@ impl fmt::Display for Report {
     }
 }
 
+/// The line of `scry status` on the hooks scry hasn't taken, which prints nothing without any.
+#[derive(Debug)]
+pub(crate) struct Hooks(HookBacklog);
+
+impl fmt::Display for Hooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let HookBacklog {
+            waiting,
+            dropped,
+            dropped_since_unix_seconds,
+        } = self.0;
+        let verb = if waiting == 1 { "waits" } else { "wait" };
+        let waiting = (waiting > 0).then(|| format!("{waiting} {verb} for scry"));
+        let since = dropped_since_unix_seconds
+            .and_then(|since| DateTime::from_timestamp(since, 0))
+            .map_or_default(|since| format!(" since {}", since.format("%Y-%m-%d %H:%M UTC")));
+        let dropped = (dropped > 0).then(|| format!("{dropped} dropped{since}"));
+        let parts: Vec<String> = waiting.into_iter().chain(dropped).collect();
+        if parts.is_empty() {
+            return Ok(());
+        }
+        writeln!(f, "{:<11} {}", "hooks", parts.join("; "))
+    }
+}
+
+/// What `scry hook` left for the agent, which shows even while nothing runs.
+pub(crate) fn hooks(site: &Site) -> Hooks {
+    Hooks(
+        scry_agent::hook_backlog(&site.spool_dir())
+            .inspect_err(|error| tracing::warn!(%error, "cannot count the waiting hooks"))
+            .unwrap_or_default(),
+    )
+}
+
 /// The report: the stores by their compose health checks (ClickHouse's `/ping`, Postgres's
 /// `pg_isready`), the collector by its `health_check`, the agent by its hook receiver and the
 /// server by its health route. When `docker ps` fails, the container parts read down and it still
@@ -519,6 +553,30 @@ mod tests {
             }),
         };
         insta::assert_snapshot!(report.to_string());
+    }
+
+    #[test]
+    fn the_hooks_line_shows_only_what_waits_or_was_dropped() {
+        let line = |waiting, dropped, dropped_since_unix_seconds| {
+            Hooks(HookBacklog {
+                waiting,
+                dropped,
+                dropped_since_unix_seconds,
+            })
+            .to_string()
+        };
+        let since = Some(1_798_885_860);
+        assert_eq!(line(0, 0, None), "");
+        assert_eq!(line(1, 0, None), "hooks       1 waits for scry\n");
+        assert_eq!(line(0, 3, None), "hooks       3 dropped\n");
+        assert_eq!(
+            line(0, 3, since),
+            "hooks       3 dropped since 2027-01-02 10:31 UTC\n"
+        );
+        assert_eq!(
+            line(24_414, 120, since),
+            "hooks       24414 wait for scry; 120 dropped since 2027-01-02 10:31 UTC\n"
+        );
     }
 
     #[test]

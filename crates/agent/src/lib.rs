@@ -29,6 +29,7 @@ mod disk;
 mod envelope;
 mod forward;
 mod hook;
+mod hook_states;
 mod receive;
 mod report;
 mod sanitize;
@@ -54,12 +55,15 @@ use envelope::{AgentAttributes, Envelope};
 use forward::Forwarder;
 pub use forward::{CollectorToken, InvalidCollectorTokenError};
 pub use hook::HOOK_PAYLOAD_LIMIT_BYTES;
+use hook_states::HookStates;
 use receive::{OtlpForwarder, Passthrough};
 use report::{Counts, REPORT_INTERVAL, Reporter};
 use sanitize::Sanitizer;
+pub use spool::HookBacklog;
 use spool::Spool;
 pub use spool::SpoolAction;
 pub use spool::check_spool_format;
+pub use spool::hook_backlog;
 pub use spool::mark_too_large;
 pub use spool::spool_dir;
 pub use spool::spool_hook;
@@ -77,7 +81,7 @@ pub struct AgentConfig {
     pub otlp_grpc_port: u16,
     /// The OTLP/HTTP receiver's port on 127.0.0.1.
     pub otlp_http_port: u16,
-    /// The hook receiver's port on 127.0.0.1, which `scry hook` posts to.
+    /// The hook receiver's port on 127.0.0.1, which also names the spool `scry hook` writes to.
     pub hook_port: u16,
     /// The largest request either receiver accepts, in bytes. Above axum's 2 MiB and tonic's
     /// 4 MiB defaults, so a record up to the collector's 8 MiB arrives and a larger one
@@ -257,21 +261,26 @@ pub async fn start(
         .instrument(debug_span!("receive", protocol = "http")),
     );
     let streams = hook::declared_streams(&harnesses);
+    let kinds: Arc<[_]> = harnesses.clone().into();
     let mut states = SessionStates::awaiting_seed();
     states.deleted = Arc::clone(&deleted_sessions);
     let states = Arc::new(states);
     let serving = hook::serve(
         listeners.hook,
         streams.clone(),
-        harnesses.clone().into(),
+        Arc::clone(&kinds),
         Arc::clone(&states),
         spool.clone(),
         cancel.clone(),
     );
     tasks.spawn(serving.instrument(debug_span!("hook")));
+    let hook_states = Arc::new(HookStates::new(kinds, Arc::clone(&states)));
+    let watching = Arc::clone(&hook_states).watch(spool.clone(), cancel.clone());
+    tasks.spawn(watching.instrument(debug_span!("hook_states")));
 
     Ok(Receiving {
         states,
+        hook_states,
         delivery_notice: Arc::default(),
         unread_paths: UnreadPaths::default(),
         open_feeds: watch::Sender::new(1),
@@ -300,6 +309,7 @@ pub async fn start(
 #[must_use = "dropping it stops the receivers"]
 pub struct Receiving {
     states: Arc<SessionStates>,
+    hook_states: Arc<HookStates>,
     delivery_notice: Arc<Notify>,
     unread_paths: UnreadPaths,
     open_feeds: watch::Sender<usize>,
@@ -399,6 +409,7 @@ impl Receiving {
     ) -> Result<(), AgentError> {
         let Self {
             states,
+            hook_states,
             agent,
             harnesses,
             connectors,
@@ -466,7 +477,9 @@ impl Receiving {
         // full delivery queue holds up no other's live records; the spool's reader and the
         // routers feed the delivery's second queue.
         let (queued_sink, queued) = mpsc::channel(CAPTURED_QUEUE);
-        let reader = spool.reader(streams, queued_sink.clone(), resend_sink);
+        let reader = spool
+            .reader(streams, queued_sink.clone(), resend_sink)
+            .after(hook_states);
         tasks.spawn(reader.run(cancel.clone()).instrument(debug_span!("spool")));
         for source in sources_of(&harnesses, &connectors, &roots) {
             let resume = resume_for(source.as_ref(), cursors.databases());

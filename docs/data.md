@@ -66,7 +66,7 @@ Neither purge changes backups or the harness's own files. A [restore](running.md
 
 scry reads saved sessions and receives telemetry. It never sits between an agent and its model.
 
-With the [suggested hooks](harnesses.md#claude-code-and-codex), your agent runs `scry hook` on events such as a tool call. The hook sends the event to scry on your machine. If scry doesn't answer, the hook tries to save the event locally for later. It gives up after 2 seconds in total and returns success even if delivery fails.
+With the [suggested hooks](harnesses.md#claude-code-and-codex), your agent runs `scry hook` on events such as a tool call. The hook writes each event to a local file of its own, and scry looks for new files every 50 ms. If scry is stopped, the files wait until it starts again, up to about 100 MB of them. `scry status` shows how many wait or were dropped. The hook returns success even if it can't save the event.
 
 The suggested settings also limit how long your agent waits if the command hangs. Claude Code waits at most 5 seconds per hook. Codex runs hooks in the background except at `SessionEnd`, when it waits at most 3 seconds.
 

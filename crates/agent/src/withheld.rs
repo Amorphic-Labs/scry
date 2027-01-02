@@ -61,7 +61,12 @@ impl Withheld {
             for scope in &mut logs.scope_logs {
                 scope.log_records.retain(|record| {
                     !sender.withholds(RawSignal::Log(RawLog {
-                        timestamp: DateTime::UNIX_EPOCH,
+                        timestamp: DateTime::from_timestamp_nanos(
+                            record
+                                .observed_time_unix_nano
+                                .try_into()
+                                .unwrap_or_default(),
+                        ),
                         event_name: record.event_name.clone(),
                         body: record.body.as_ref().and_then(text).unwrap_or_default(),
                         attributes: texts(&record.attributes),
@@ -234,13 +239,15 @@ impl Sender<'_> {
     }
 }
 
-/// Whether `record` of `harness` shows its session in use after `since`: a hook's or OTel's record
-/// always does, a file's line when the file was written later, and a database's row when what it
-/// records happened later, since a source reads old rows again after a restore.
+/// Whether `record` shows use after expiry. A queued hook can predate expiry, as can a file
+/// or a database row read again after a restore.
 fn was_written_since(harness: &dyn Harness, record: &RawRecord, since: DateTime<Utc>) -> bool {
     let RawSignal::Log(log) = &record.signal else {
         return true;
     };
+    if log.attributes.contains_key(envelope::HOOK_ID) {
+        return log.timestamp > since;
+    }
     if let Some(file) = log.attributes.get(envelope::FILE) {
         return fs::metadata(file)
             .and_then(|metadata| metadata.modified())
@@ -496,6 +503,29 @@ mod tests {
         };
         assert_eq!(gauge.data_points.len(), 1);
         assert_eq!(gauge.data_points[0].attributes, sessions[1]);
+    }
+
+    #[tokio::test]
+    async fn a_queued_hook_does_not_bring_back_a_deleted_or_expired_session() {
+        let body = r#"{"hook_event_name":"Stop","session_id":"gone"}"#;
+        let hook = |at| {
+            let mut request = logs(
+                "claude-code.hook",
+                &string_attribute(envelope::HOOK_ID, "h"),
+                &[body],
+            );
+            request.resource_logs[0].scope_logs[0].log_records[0].observed_time_unix_nano = at;
+            request
+        };
+        let deleted_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(10);
+        let asked = list(DeletionCause::Asked, deleted_at);
+        assert_eq!(sent(&asked, hook(11)).await, NONE);
+        let expired = list(DeletionCause::Expired, deleted_at);
+        assert_eq!(sent(&expired, hook(9)).await, NONE);
+        assert_eq!(sent(&expired, hook(10)).await, NONE);
+        assert!(expired.listed().get(session("gone")).is_some());
+        assert_eq!(sent(&expired, hook(11)).await, [body]);
+        assert!(expired.listed().is_empty());
     }
 
     #[tokio::test]

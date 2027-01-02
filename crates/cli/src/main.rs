@@ -525,7 +525,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
 
 async fn show_status(site: &Site) -> anyhow::Result<ExitCode> {
     let report = status::report(site).await;
-    print(&report)?;
+    print(format_args!("{report}{}", status::hooks(site)))?;
     if !report.is_healthy() {
         if deletion_list::needs_confirmation(site)? {
             print(format_args!(

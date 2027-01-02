@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn hooks_land_on_the_codex_hook_stream() {
-        // `scry hook codex` posts to `/v1/hooks/codex`, which the receiver puts on this stream.
+        // The agent puts what `scry hook codex` writes on this stream.
         let hooks: Vec<&StreamName> = def()
             .surfaces
             .iter()

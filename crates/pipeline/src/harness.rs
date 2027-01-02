@@ -299,7 +299,7 @@ pub enum SurfaceSpec {
     JsonlTail(JsonlTail),
     /// OTLP the harness exports to the agent.
     Otlp(OtlpSurface),
-    /// Hook payloads `scry hook <kind>` posts to the agent's hook receiver.
+    /// Hook payloads `scry hook <kind>` writes for the agent.
     Hook(HookSurface),
 }
 

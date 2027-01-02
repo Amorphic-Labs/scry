@@ -2405,6 +2405,40 @@ async fn a_full_state_disk_refuses_spool_writes_and_reports_them_with_the_readin
     agent.stop().await;
 }
 
+/// An agent can be killed at any moment between counting the drops and reporting them.
+#[tokio::test]
+async fn drops_a_hook_left_stay_on_disk_until_a_report_of_them_arrived() {
+    let state = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("tempdir");
+    let (collector, address) = Collector::start(Mode::Refuse).await;
+    let start = || Agent::start(address, state.path(), home.path());
+    let agent = start().await;
+    let spool = spool_of(state.path(), agent.hook);
+    for _ in 0..3 {
+        crate::mark_too_large(&spool);
+    }
+    let counted = spool.join("hooks-counted.too_large.dropped");
+    eventually("the drops are counted", || counted.exists()).await;
+    crate::mark_too_large(&spool);
+    agent.stop().await;
+    assert_eq!(agent_metric(&collector, "scry.agent.dropped_records"), []);
+
+    collector.set(Mode::Accept);
+    let agent = start().await;
+    let next = spool_of(state.path(), agent.hook);
+    for entry in std::fs::read_dir(&spool).expect("the first agent's spool") {
+        let path = entry.expect("an entry").path();
+        std::fs::rename(&path, next.join(path.file_name().expect("a name"))).expect("moved");
+    }
+    let drops = (Some("too_large".to_owned()), 4);
+    eventually("every drop is reported", || {
+        agent_metric(&collector, "scry.agent.dropped_records").contains(&drops)
+    })
+    .await;
+    eventually("their files are gone", || file_count(&next) == 0).await;
+    agent.stop().await;
+}
+
 #[tokio::test]
 async fn a_hook_is_spooled_and_sent_from_a_state_disk_too_low_for_an_otlp_request() {
     let state = tempfile::tempdir().expect("tempdir");

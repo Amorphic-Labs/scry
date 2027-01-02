@@ -1019,8 +1019,9 @@ fn agent_dropped_records() -> MetricDef {
                       so they are lost, by when the agent reported them: its state disk was full \
                       (`state_disk_full`), a spool write failed (`spool_write_failed`), a spool \
                       file didn't parse (`spool_unreadable`), a hook came for a harness with no \
-                      hook stream (`no_hook_stream`), or a hook payload was over 16 MiB \
-                      (`too_large`)."
+                      hook stream (`no_hook_stream`), a hook payload was over 16 MiB \
+                      (`too_large`), or the hooks waiting in the spool had reached about 100 MB \
+                      (`hook_spool_full`)."
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([

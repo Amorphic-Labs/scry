@@ -1,13 +1,13 @@
-//! The hook receiver: a loopback endpoint `scry hook <kind>` posts each hook payload to,
-//! answered as soon as the record is in the agent's spool (`crate::spool`), never after
-//! forwarding, so a slow or down collector never holds up the harness (`REVIEW_RULES.md` rule
-//! 7). Codex reuses it.
+//! The hook receiver: a loopback endpoint that takes a hook payload over HTTP, answered as soon as
+//! the record is in the agent's spool (`crate::spool`), never after forwarding. `scry hook` doesn't
+//! use it: it opens no connection and writes the record there itself. The receiver's port names the
+//! spool and tells the commands which scry runs.
 //!
-//! The request: `POST /v1/hooks/<kind>` with the payload bytes as the body, the id `scry hook`
-//! minted for the invocation in the `scry-hook-id` header, and the time it read the payload, in
-//! Unix nanoseconds, in the `scry-received-at` header. The record goes on the hook stream the
-//! kind's harness declares, with that id as its [`Position::Hook`] and that time as its observed
-//! time, so a copy `scry hook` spooled as well is the same record. The answer is `202` once
+//! The request: `POST /v1/hooks/<kind>` with the payload bytes as the body, an id for the
+//! invocation in the `scry-hook-id` header, and the time the payload was read, in Unix
+//! nanoseconds, in the `scry-received-at` header. The record goes on the hook stream the kind's
+//! harness declares, with that id as its [`Position::Hook`] and that time as its observed time, so
+//! a copy `scry hook` wrote is the same record. The answer is `202` once
 //! spooled, `503` when the spool refused it (its disk is low or the write failed), `413` for a
 //! payload over [`HOOK_PAYLOAD_LIMIT_BYTES`], `400` without a usable id or receive time, `403` for a
 //! web page's request and `404` for a kind no harness declares a hook stream for. Each `503` and
@@ -35,17 +35,17 @@ use crate::receive::refuse_web_page;
 use crate::report::DropReason;
 use crate::spool::Spool;
 
-/// The header carrying the id `scry hook` minted for one invocation.
+/// The header carrying the id of one hook invocation.
 pub(crate) const HOOK_ID_HEADER: &str = "scry-hook-id";
 
-/// The header carrying the time `scry hook` read the payload, in Unix nanoseconds.
+/// The header carrying the time the payload was read, in Unix nanoseconds.
 pub(crate) const RECEIVED_AT_HEADER: &str = "scry-received-at";
 
 /// The largest hook payload the agent takes, in bytes.
 ///
-/// The receiver refuses a larger one, and `scry hook`, which reads no config, neither posts nor
-/// spools one. A payload above the collector's 8 MiB becomes a placeholder in delivery, as an
-/// OTLP record does.
+/// The receiver refuses a larger one, and `scry hook`, which reads no config, writes
+/// none. A payload above the collector's 8 MiB becomes a placeholder in delivery, as an OTLP record
+/// does.
 pub const HOOK_PAYLOAD_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Serves hook payloads on `listener` until `cancel` fires, writing each into `spool`, which the
@@ -158,8 +158,8 @@ async fn receive(
         Ok(body) => body,
         Err(rejection) => {
             let status = rejection.status();
-            // Any other failed read is a payload that never arrived whole: `scry hook` got no
-            // answer, so it spools the payload itself.
+            // Any other failed read is a payload that never arrived whole, whose sender got no
+            // answer.
             if status == StatusCode::PAYLOAD_TOO_LARGE {
                 receiver.spool.count_drop(DropReason::TooLarge);
             }

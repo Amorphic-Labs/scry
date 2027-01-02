@@ -3,15 +3,16 @@
 //! loses one.
 //!
 //! An agent's spool is the folder [`spool_dir`] names for its hook port, which `scry hook` finds
-//! from the port it posts to. Only the agent's start creates it, and `scry hook`, which may run
+//! from the port it is given. Only the agent's start creates it, and `scry hook`, which may run
 //! before any agent did; the agent's writes never do, so a spool deleted under a running agent
 //! stays deleted. Each record is one file, written under a temporary name starting with `.` and
 //! renamed into place, so a reader never sees half of one and concurrent writers never
 //! interleave. It holds a JSON header line, then the record's body bytes unchanged: an OTLP
 //! request's body is its protobuf encoding as received, before the envelope and the sanitizer.
 //! The agent writes every hook and live record there before queueing it, and an OTLP request it
-//! can't forward yet or whose forward failed with an error a retry can pass; `scry hook` writes
-//! there when it can't hand a payload to the agent. The reader sends the files in name order,
+//! can't forward yet or whose forward failed with an error a retry can pass. `scry hook` writes
+//! each payload there as a file of its own, whether an agent runs or not: no hook waits for another
+//! or for the agent, whatever state either is in. The reader sends the files in name order,
 //! which is the order they were written in, hook and live records to the delivery and OTLP
 //! requests to the resender (`crate::receive::resend`), and each deletes a file once the
 //! collector acknowledges it, so a restart sends every file still there again: a record is sent
@@ -23,21 +24,31 @@
 //! cursor file does. A folder sync that fails after the rename is logged at warn and keeps the
 //! record, since the reader may already be sending it. `scry hook` syncs nothing, because a sync
 //! can take longer than a harness may wait for it: a host crash can lose what it wrote in the last
-//! seconds, as it can the harness's own transcript. Before writing any bytes the writer
-//! adds the complete file's hash to its temporary name. If the writer exits before publication,
-//! the reader can send a verified file in place and keep it until acknowledgement.
+//! seconds, as it can the harness's own transcript. Before writing any bytes the agent adds the
+//! complete file's hash to its temporary name. If it exits before publication, the reader can send
+//! a verified file in place and keep it until acknowledgement. `scry hook` leaves out the hash,
+//! which would take too long for 16 MiB, so what a killed one left is deleted and counted.
+//!
+//! A hook record's name ends in its length, so `scry hook` learns from one listing what the hook
+//! records take, and refuses a payload that would bring them over [`HOOK_SPOOL_BYTES_MAX`]. The
+//! other records' names end in their kind. A record that is shorter than its name says lost its end
+//! in a crash of the host: it is rejected.
 //!
 //! A write is refused while the state disk has less than 1 GiB free for an OTLP request, or 64 MiB
 //! for a hook or live record, and fails when the disk is full; either is counted with its reason.
-//! `scry hook` lives for one payload and can't keep a count, so it leaves an empty marker file
-//! named for the reason, which the reader counts and deletes. A file the reader rejects is counted
-//! once it is deleted, so one that can't be deleted is counted once, when it finally goes.
+//! `scry hook` lives for one payload and can't keep a count, so it adds a byte to a tally named for
+//! the reason, whose length the reader counts, or leaves an empty marker when the tally can't be
+//! written. Both stay until the collector took a report that counts them (`crate::report`), so an
+//! agent that is killed in between counts them again. A file the reader rejects is counted once it
+//! is deleted, so one that can't be deleted is counted once, when it finally goes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead as _, Read as _, Write as _};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
@@ -46,8 +57,12 @@ use axum::body::Bytes;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustc_hash::FxHashMap;
+use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+use rustix::io::Errno;
 use rustix::process::{Pid, getpid, test_kill_process};
-use scry_pipeline::{Captured, DatabaseCursor, NewerFormatError, Position, SinkClosedError};
+use scry_pipeline::{
+    Captured, DatabaseCursor, Harness, NewerFormatError, Position, SinkClosedError,
+};
 use scry_schema::{AttributeKey, HarnessKind, HookId, Sha256Hash, StreamName};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -61,23 +76,39 @@ use uuid::Uuid;
 use crate::deliver::{Kept, Queued};
 use crate::disk::{DISK_FREE_BYTES_MIN, RECORD_FREE_BYTES_MIN, free_bytes_on};
 use crate::hook::HOOK_PAYLOAD_LIMIT_BYTES;
+use crate::hook_states::HookStates;
 use crate::receive::{OtlpRequest, SpooledRequest};
 use crate::report::{Counts, DropReason, OtlpSignal};
 use crate::tail::unix_nanos_now;
-use crate::{AgentError, StateError};
+use crate::{AgentError, SessionStates, StateError};
 
 /// How often the spool is listed for records another process wrote, such as `scry hook`'s.
 pub(crate) const POLL: Duration = Duration::from_secs(1);
 
 /// The extension of a record file.
 const RECORD_EXTENSION: &str = "record";
+/// The extensions of a live record and of an OTLP request, which `scry hook` leaves out of the hooks'
+/// limit.
+const LIVE_EXTENSION: &str = "live.record";
+const OTLP_EXTENSION: &str = "otlp.record";
 const RECORD_FORMAT: u64 = 1;
 /// Decimal digits reserved for the nanosecond timestamp in a sortable file name.
 const TIMESTAMP_WIDTH: usize = 20;
 /// The extension of a `scry hook` marker file, after the drop reason.
 const MARKER_EXTENSION: &str = "dropped";
+/// The name of a tally before the drop reason, where a marker has its time and id.
+const TALLY_STEM: &str = "hooks";
+/// The name of a tally before the drop reason once it is counted, which no hook adds to.
+const COUNTED_TALLY_STEM: &str = "hooks-counted";
+/// The most the waiting hook records take on the disk, in bytes. `scry hook` lists them each time,
+/// and this is also at most 25,000 files, which takes it about 5 ms.
+const HOOK_SPOOL_BYTES_MAX: u64 = 100_000_000;
+/// The smallest part of a disk a file takes, in bytes, on the common file systems.
+const DISK_BLOCK_BYTES: u64 = 4096;
 /// Check for interrupted writes well after `scry hook`'s two-second deadline.
 const TEMPORARY_AGE_MAX: Duration = Duration::from_secs(60);
+/// How long a hook waits before [`hook_backlog`] counts it.
+const BACKLOG_AGE_MIN: Duration = Duration::from_secs(60);
 
 /// The spool folder of the agent whose hook receiver listens on `hook_port`.
 ///
@@ -153,12 +184,12 @@ fn check_record_format(path: &Path) -> Result<(), StateError> {
     Ok(())
 }
 
-/// Spools a hook payload `scry hook` couldn't hand to the agent into `dir`, creating `dir`, for
-/// the agent to send once it is back. `received_unix_nanos`, when the payload was read, becomes
-/// its observed time.
+/// Spools a hook payload into `dir`, creating `dir`, for the agent to take, now or once it is back.
+/// `received_unix_nanos`, when the payload was read, becomes its observed time.
 ///
-/// A payload over [`HOOK_PAYLOAD_LIMIT_BYTES`], a disk with less than 64 MiB free and a failed
-/// write each leave a marker the agent counts instead. Never fails, so the hook still exits 0.
+/// A payload over [`HOOK_PAYLOAD_LIMIT_BYTES`], hook records that take 100 MB, a disk with less than
+/// 64 MiB free and a failed write are each tallied for the agent to count instead. Never fails, so
+/// the hook still exits 0.
 pub fn spool_hook(
     dir: &Path,
     kind: HarnessKind,
@@ -166,12 +197,14 @@ pub fn spool_hook(
     received_unix_nanos: u64,
     payload: &[u8],
 ) {
-    let created = create_dir(dir);
+    // Without a private folder we can't safely write even the tally.
+    if create_dir(dir).is_err() {
+        return;
+    }
     let written = if payload.len() > HOOK_PAYLOAD_LIMIT_BYTES {
         Err(DropReason::TooLarge)
     // A disk that can't be read is tried anyway: the write tells.
-    } else if created
-        .and_then(|()| free_bytes_on(dir.to_owned())())
+    } else if free_bytes_on(dir.to_owned())()
         .is_ok_and(|free_bytes| free_bytes < RECORD_FREE_BYTES_MIN)
     {
         Err(DropReason::StateDiskFull)
@@ -181,26 +214,188 @@ pub fn spool_hook(
             observed_unix_nanos: received_unix_nanos,
             origin: Origin::Hook { kind, hook_id },
         };
-        publish(dir, &header, payload, |_| Ok(()))
+        header_line(&header).and_then(|line| {
+            let name = record_name(&header, line.len() + payload.len());
+            let waiting = waiting_bytes(dir).map_err(|error| write_failure(error.kind()))?;
+            // Hooks that write at the same moment don't count each other.
+            if waiting.saturating_add(hook_bytes(&name).expect("a hook name"))
+                > HOOK_SPOOL_BYTES_MAX
+            {
+                return Err(DropReason::HookSpoolFull);
+            }
+            publish(dir, &name, [&line, payload], false)
+        })
     };
     if let Err(reason) = written {
         mark(dir, reason);
     }
 }
 
-/// Leaves a marker in `dir`, creating `dir`, for a hook payload over
-/// [`HOOK_PAYLOAD_LIMIT_BYTES`] that `scry hook` dropped before reading all of it, which the agent
-/// counts. Never fails, so the hook still exits 0.
+/// Tallies in `dir`, creating `dir`, a hook payload over [`HOOK_PAYLOAD_LIMIT_BYTES`] that
+/// `scry hook` dropped before reading all of it, which the agent counts. Never fails, so the hook
+/// still exits 0.
 pub fn mark_too_large(dir: &Path) {
-    // A folder that can't be created fails the marker's write, which is all that is left to do.
-    let _ = create_dir(dir);
-    mark(dir, DropReason::TooLarge);
+    if create_dir(dir).is_ok() {
+        mark(dir, DropReason::TooLarge);
+    }
 }
 
-/// Leaves a marker in `dir` for a hook payload dropped for `reason`.
+/// Adds one to the tally in `dir` of hook payloads dropped for `reason`, which stays one file however
+/// many are dropped.
 fn mark(dir: &Path, reason: DropReason) {
-    // A marker that can't be written either leaves the drop uncounted: nothing else can count it.
-    let _ = fs::File::create_new(dir.join(SpoolFile::marker_name(reason)));
+    if add_to(&dir.join(format!("{TALLY_STEM}.{reason}.{MARKER_EXTENSION}"))).is_err() {
+        // An empty marker needs no room on a full disk. One that can't be written either leaves the
+        // drop uncounted: nothing else can count it.
+        let _ = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join(SpoolFile::marker_name(reason)));
+    }
+}
+
+/// Adds a byte to the tally at `path`. Hooks share its lock, which only keeps the reader from
+/// counting it meanwhile, and none waits for it.
+fn add_to(path: &Path) -> io::Result<()> {
+    let mut tally = fs::File::options()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    tally.try_lock_shared()?;
+    tally_length(path, &tally)?;
+    tally.write_all(b"\n")
+}
+
+/// A reader can rename the tally between open and lock. Another hook can then reuse its name.
+fn tally_length(path: &Path, tally: &fs::File) -> io::Result<u64> {
+    let opened = tally.metadata()?;
+    if fs::metadata(path)?.ino() != opened.ino() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(opened.len())
+}
+
+/// A partial listing cannot tell a hook whether there is room for it.
+fn waiting_bytes(dir: &Path) -> io::Result<u64> {
+    let mut bytes = 0_u64;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name
+            .to_str()
+            .filter(|name| name.ends_with(RECORD_EXTENSION))
+        else {
+            continue;
+        };
+        let size = if let Some(size) = hook_bytes(name) {
+            size
+        } else if name.ends_with(LIVE_EXTENSION) || name.ends_with(OTLP_EXTENSION) {
+            0
+        } else {
+            // v0.1.0-alpha.2 named every record alike. What it left is rare, so its size is asked.
+            match entry.metadata() {
+                Ok(metadata) => on_disk(metadata.len()).unwrap_or(u64::MAX),
+                // The reader took it.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+                Err(error) => return Err(error),
+            }
+        };
+        bytes = bytes.saturating_add(size);
+        // That scry had no limit, so there can be far more files than it takes to know.
+        if bytes > HOOK_SPOOL_BYTES_MAX {
+            break;
+        }
+    }
+    Ok(bytes)
+}
+
+/// What `scry hook` left in its spool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HookBacklog {
+    /// The hooks that have waited for more than a minute, where a running scry takes each within a
+    /// second.
+    pub waiting: u64,
+    /// The drops no report has told of yet.
+    pub dropped: u64,
+    /// When the first of them was left, where the file system keeps it.
+    pub dropped_since_unix_seconds: Option<i64>,
+}
+
+/// Counts what `scry hook` left in the spool folder `dir`, from its files' names and the drops'
+/// metadata.
+///
+/// # Errors
+///
+/// When `dir` exists but can't be read.
+pub fn hook_backlog(dir: &Path) -> io::Result<HookBacklog> {
+    let mut backlog = HookBacklog::default();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // No hook has run.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(backlog),
+        Err(error) => return Err(error),
+    };
+    let waits_since = u128::from(unix_nanos_now()).saturating_sub(BACKLOG_AGE_MIN.as_nanos());
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        match SpoolFile::of(&name) {
+            Some(SpoolFile::Record) => {
+                let is_waiting = name
+                    .to_str()
+                    .filter(|name| hook_length(name).is_some())
+                    .and_then(|name| name.get(..TIMESTAMP_WIDTH)?.parse::<u128>().ok())
+                    .is_some_and(|written_at| written_at < waits_since);
+                backlog.waiting += u64::from(is_waiting);
+            }
+            Some(SpoolFile::Marker(_)) => {
+                let mask = StatxFlags::SIZE | StatxFlags::BTIME;
+                let marked = match statx(CWD, entry.path(), AtFlags::empty(), mask) {
+                    Ok(marked) => marked,
+                    // Reported since the listing.
+                    Err(Errno::NOENT) => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                backlog.dropped += if is_tally(&name) { marked.stx_size } else { 1 };
+                // Not every file system keeps when a file was created.
+                if StatxFlags::from_bits_retain(marked.stx_mask).contains(StatxFlags::BTIME) {
+                    let since = marked.stx_btime.tv_sec;
+                    let first = backlog.dropped_since_unix_seconds.get_or_insert(since);
+                    *first = since.min(*first);
+                }
+            }
+            Some(SpoolFile::Temporary(_)) | None => {}
+        }
+    }
+    Ok(backlog)
+}
+
+/// Whether the marker file `name` is a tally, which holds a byte for each drop.
+fn is_tally(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(TALLY_STEM.as_bytes())
+}
+
+/// The length the name of a hook record, finished or not, states; `None` for any other file.
+fn hook_length(name: &str) -> Option<u64> {
+    let stem = name.strip_suffix(RECORD_EXTENSION)?.strip_suffix('.')?;
+    stem.rsplit_once('.')?.1.parse().ok()
+}
+
+/// What the hook record `name`, finished or not, takes on the disk; `None` for any other file.
+fn hook_bytes(name: &str) -> Option<u64> {
+    on_disk(hook_length(name)?)
+}
+
+/// What a file of `length` bytes takes on the disk.
+const fn on_disk(length: u64) -> Option<u64> {
+    length.checked_next_multiple_of(DISK_BLOCK_BYTES)
+}
+
+/// Whether `name` is a whole hook record's.
+pub(crate) fn is_hook_record(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| !name.starts_with('.') && hook_bytes(name).is_some())
 }
 
 /// What a record file's header line says about its record.
@@ -258,7 +453,19 @@ fn create_dir(dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)
+        .create(dir)?;
+    let metadata = fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.uid() != rustix::process::geteuid().as_raw() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if metadata.mode() & 0o077 != 0 {
+        let flags = rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC;
+        let folder = rustix::fs::open(dir, flags, rustix::fs::Mode::empty())?;
+        fs::File::from(folder).set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Syncs `folder`, so the entries just written in it survive a host crash. A failure is logged at
@@ -285,17 +492,45 @@ fn file_name(extension: &str) -> String {
     format!("{:0TIMESTAMP_WIDTH$}-{id}.{extension}", unix_nanos_now())
 }
 
-/// The name of the record file for `header`. A hook record's is made of its receive time and id, so
-/// when the agent answers too late and `scry hook` spools the payload as well, both write one file.
-fn record_name(header: &Header) -> String {
+/// A record file's first line for `header`, its line end included.
+fn header_line(header: &Header) -> Result<Vec<u8>, DropReason> {
+    let mut line = serde_json::to_vec(header).map_err(|_| DropReason::SpoolWriteFailed)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// Gives the hook payload in `record`, a record file's bytes, to `states`, unless this agent reads
+/// no such harness or a newer scry wrote it.
+pub(crate) fn show_hook(record: &[u8], harnesses: &[Arc<dyn Harness>], states: &SessionStates) {
+    let Some(line_end) = record.iter().position(|byte| *byte == b'\n') else {
+        return;
+    };
+    let (line, payload) = record.split_at(line_end + 1);
+    if let Ok(Header {
+        observed_unix_nanos,
+        origin: Origin::Hook { kind, hook_id },
+        format,
+    }) = serde_json::from_slice(line)
+        && format.is_none_or(|version| version <= RECORD_FORMAT)
+        && let Some(harness) = harnesses.iter().find(|harness| harness.def().kind == kind)
+        && let Ok(nanos) = i64::try_from(observed_unix_nanos)
+    {
+        let at = chrono::DateTime::from_timestamp_nanos(nanos);
+        states.hook(harness.as_ref(), payload, &hook_id, at);
+    }
+}
+
+/// The name of the record file of `length` bytes for `header`. A hook record's is made of its receive
+/// time and id, so one that the agent was sent over HTTP as well is one file.
+fn record_name(header: &Header, length: usize) -> String {
     match &header.origin {
         Origin::Hook { hook_id, .. } if let Ok(id) = Uuid::parse_str(hook_id.as_str()) => format!(
-            "{:0TIMESTAMP_WIDTH$}-{id}.{RECORD_EXTENSION}",
+            "{:0TIMESTAMP_WIDTH$}-{id}.{length}.{RECORD_EXTENSION}",
             header.observed_unix_nanos
         ),
-        Origin::Hook { .. } | Origin::Live { .. } | Origin::Otlp { .. } => {
-            file_name(RECORD_EXTENSION)
-        }
+        Origin::Hook { .. } => file_name(&format!("{length}.{RECORD_EXTENSION}")),
+        Origin::Live { .. } => file_name(LIVE_EXTENSION),
+        Origin::Otlp { .. } => file_name(OTLP_EXTENSION),
     }
 }
 
@@ -305,31 +540,28 @@ fn record_name(header: &Header) -> String {
 /// The final rename publishes the record, which the reader may send at once. A failed
 /// folder sync then warns but leaves the published file in place.
 fn write_record(dir: &Path, header: &Header, body: &[u8]) -> Result<(), DropReason> {
-    publish(dir, header, body, fs::File::sync_all)?;
+    let line = header_line(header)?;
+    let name = record_name(header, line.len() + body.len());
+    publish(dir, &name, [&line, body], true)?;
     sync_folder(dir);
     Ok(())
 }
 
-/// Publishes a record in `dir` once `sync` ran on its complete temporary file. A write failure
-/// returns the reason to count.
+/// [`write_file`], with the reason to count when it fails.
 fn publish(
     dir: &Path,
-    header: &Header,
-    body: &[u8],
-    sync: impl FnOnce(&fs::File) -> io::Result<()>,
+    name: &str,
+    parts: [&[u8]; 2],
+    is_kept_safe: bool,
 ) -> Result<(), DropReason> {
-    let name = record_name(header);
-    let mut line = serde_json::to_vec(header).map_err(|_| DropReason::SpoolWriteFailed)?;
-    line.push(b'\n');
-    if let Err(error) = write_file(dir, &name, [&line, body], sync) {
+    write_file(dir, name, parts, is_kept_safe).map_err(|error| {
         debug!(
             error = &error as &dyn std::error::Error,
             dir = %dir.display(),
             "a spool write failed"
         );
-        return Err(write_failure(error.kind()));
-    }
-    Ok(())
+        write_failure(error.kind())
+    })
 }
 
 /// Why a spool write that failed with `kind` dropped its record: a full disk or quota is the
@@ -439,7 +671,11 @@ fn pending_path(dir: &Path, name: &str, writer: Writer) -> PathBuf {
     temporary_path(dir, name, writer, "pending")
 }
 
+/// The path `name` has once its hash is known. A hook record's length has no room beside the hash, and
+/// nothing needs it there: a file recovered under this name is sent in place.
 fn checksummed_path(dir: &Path, name: &str, writer: Writer, parts: [&[u8]; 2]) -> PathBuf {
+    let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
+    let name = &format!("{stem}.{RECORD_EXTENSION}");
     let mut hash = Sha256::new();
     for part in parts {
         hash.update(part);
@@ -447,28 +683,35 @@ fn checksummed_path(dir: &Path, name: &str, writer: Writer, parts: [&[u8]; 2]) -
     temporary_path(dir, name, writer, &URL_SAFE_NO_PAD.encode(hash.finalize()))
 }
 
-fn write_file(
-    dir: &Path,
-    name: &str,
-    parts: [&[u8]; 2],
-    sync: impl FnOnce(&fs::File) -> io::Result<()>,
-) -> io::Result<()> {
-    // If the hook's deadline interrupts hashing, the empty file still counts as a drop.
+/// Writes the record `name` of `parts` in `dir` under a temporary name, then publishes it. One that
+/// `is_kept_safe` has its hash in that name and is synced first, which takes longer than a harness
+/// may wait for its hook.
+fn write_file(dir: &Path, name: &str, parts: [&[u8]; 2], is_kept_safe: bool) -> io::Result<()> {
     let writer = Writer::current();
     let mut temporary = pending_path(dir, name, writer);
     let published = dir.join(name);
 
-    let mut file = fs::File::create_new(&temporary)?;
-    let checksummed = checksummed_path(dir, name, writer, parts);
+    let mut file = fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    let named = if is_kept_safe {
+        let checksummed = checksummed_path(dir, name, writer, parts);
+        fs::rename(&temporary, &checksummed).map(|()| temporary = checksummed)
+    } else {
+        Ok(())
+    };
     let [line, body] = parts;
-    let written = fs::rename(&temporary, &checksummed)
-        .and_then(|()| {
-            temporary = checksummed;
-            file.write_all(line)
-        })
+    let written = named
+        .and_then(|()| file.write_all(line))
         .and_then(|()| file.write_all(body))
-        .and_then(|()| sync(&file))
-        .and_then(|()| fs::rename(&temporary, published));
+        .and_then(|()| {
+            if is_kept_safe {
+                file.sync_all()?;
+            }
+            fs::rename(&temporary, published)
+        });
     if written.is_err() {
         let _ = fs::remove_file(temporary);
     }
@@ -521,6 +764,16 @@ impl Spool {
                 "cannot create the spool folder; spool writes fail until it exists"
             );
         }
+    }
+
+    /// The spool's folder.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Makes the reader look for new records now.
+    pub(crate) fn wake_reader(&self) {
+        self.written.notify_one();
     }
 
     /// Counts a record dropped before it reached the spool.
@@ -629,6 +882,7 @@ impl Spool {
             counts: Arc::clone(&self.counts),
             sent: BTreeSet::new(),
             waiting: BTreeSet::new(),
+            hook_states: None,
         }
     }
 
@@ -723,7 +977,7 @@ enum SpoolFile {
     /// A record still being written, or one whose writer died before renaming it. A broken
     /// name has no proof of completeness.
     Temporary(Option<PendingRecord>),
-    /// A drop `scry hook` left to count; a marker naming no known reason counts as unreadable.
+    /// Drops `scry hook` left to count; a marker naming no known reason counts as unreadable.
     Marker(DropReason),
 }
 
@@ -743,13 +997,13 @@ impl PendingRecord {
         };
         let pid = i32::try_from(pid.parse::<u32>().ok()?).ok()?;
         let (digest, published) = rest.split_once('.')?;
-        let (timestamp, id) = published.rsplit_once('.')?.0.split_once('-')?;
+        let (timestamp, id) = published.split_once('-')?;
         if timestamp.len() != TIMESTAMP_WIDTH
             || !timestamp.bytes().all(|byte| byte.is_ascii_digit())
         {
             return None;
         }
-        Uuid::parse_str(id).ok()?;
+        Uuid::parse_str(id.split_once('.')?.0).ok()?;
         Some(Self {
             writer: Writer {
                 pid: Pid::from_raw(pid)?,
@@ -801,12 +1055,15 @@ pub(crate) struct Reader {
     sink: mpsc::Sender<Queued>,
     resend_sink: mpsc::Sender<SpooledRequest>,
     counts: Arc<Counts>,
-    /// Record files sent and not deleted yet, so a later listing doesn't send them again: one
-    /// the collector refused for good waits for the next start.
+    /// Record files sent, and markers and tallies counted, that aren't deleted yet, so a later
+    /// listing doesn't take them again: a record the collector refused for good waits for the next
+    /// start.
     sent: BTreeSet<OsString>,
     /// OTLP files met while the resender's queue was full, whose bodies aren't read until it has
     /// room.
     waiting: BTreeSet<OsString>,
+    /// Who is given each hook record before it is sent.
+    hook_states: Option<Arc<HookStates>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -818,6 +1075,12 @@ enum ReadError {
 }
 
 impl Reader {
+    /// Sends each hook record only once `hook_states` was given it.
+    pub(crate) fn after(mut self, hook_states: Arc<HookStates>) -> Self {
+        self.hook_states = Some(hook_states);
+        self
+    }
+
     /// Reads until cancelled or a queue closes. A newer record stops the agent.
     pub(crate) async fn run(mut self, cancel: CancellationToken) -> Result<(), AgentError> {
         loop {
@@ -834,7 +1097,7 @@ impl Reader {
         }
     }
 
-    /// Sends each record file not sent yet, in name order, counts and deletes the markers
+    /// Sends each record file not sent yet, in name order, counts the markers and tallies
     /// `scry hook` left, and recovers complete files of writers that died. A spool that
     /// can't be listed is tried again at the next read. Stops for a newer format or a closed queue.
     async fn read_new(&mut self) -> Result<(), ReadError> {
@@ -869,7 +1132,12 @@ impl Reader {
                 }
                 continue;
             }
-            if self.sent.contains(&name) {
+            if self.sent.contains(&name)
+                || self
+                    .hook_states
+                    .as_ref()
+                    .is_some_and(|hooks| is_hook_record(&name) && !hooks.has_shown(&name))
+            {
                 continue;
             }
             let path = self.dir.join(&name);
@@ -877,7 +1145,7 @@ impl Reader {
                 Some(SpoolFile::Record) => {
                     is_resend_full = self.send_record(name, &path, is_resend_full).await?;
                 }
-                Some(SpoolFile::Marker(reason)) => self.discard(&path, reason.into()).await,
+                Some(SpoolFile::Marker(reason)) => self.count_marked(&path, reason).await,
                 Some(SpoolFile::Temporary(pending)) if is_recovery_due(&path).await => {
                     // A newer writer can also use a temporary name or digest we don't know.
                     if !self.waiting.contains(&name) {
@@ -992,15 +1260,16 @@ impl Reader {
     }
 
     /// The record file at `path`, open at its body once its header line is read; `None` when it
-    /// can't be read now, or when its header doesn't parse, which discards it.
+    /// can't be read now, or when its header doesn't parse or its end is missing, which discards it.
     async fn open_record(&self, path: &Path) -> Result<Option<OpenedRecord>, NewerFormatError> {
         let read = async {
             let mut file = tokio::io::BufReader::new(tokio::fs::File::open(path).await?);
             let mut line = Vec::new();
             file.read_until(b'\n', &mut line).await?;
-            io::Result::Ok((line, file))
+            let length = file.get_ref().metadata().await?.len();
+            io::Result::Ok((line, file, length))
         };
-        let (line, body) = match read.await {
+        let (line, body, length) = match read.await {
             Ok(read) => read,
             Err(error) => {
                 debug!(path = %path.display(), %error, "a spool file not read this time");
@@ -1015,7 +1284,12 @@ impl Reader {
         if header.as_ref().is_none_or(|h| h.format.is_some()) {
             NewerFormatError::check(path, &line, RECORD_FORMAT)?;
         }
-        let Some(header) = header else {
+        let stated = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(hook_length);
+        let is_cut_short = stated.is_some_and(|stated| length < stated);
+        let Some(header) = header.filter(|_| !is_cut_short) else {
             self.discard(path, DropReason::SpoolUnreadable.into()).await;
             return Ok(None);
         };
@@ -1083,6 +1357,24 @@ impl Reader {
         }))
     }
 
+    /// Counts the drops the marker or tally at `path` stands for, and leaves it for the report that
+    /// tells of them to delete.
+    async fn count_marked(&mut self, path: &Path, reason: DropReason) {
+        let marked = path.to_owned();
+        let counted =
+            tokio::task::spawn_blocking(move || take_marked(&marked, &fs::File::open(&marked)?))
+                .await
+                .expect("counting a tally doesn't panic");
+        match counted {
+            Ok((counted, drops)) => {
+                debug!(%reason, drops, "drops `scry hook` left counted");
+                self.sent.extend(counted.file_name().map(OsStr::to_owned));
+                self.counts.count_marked(reason, drops, counted);
+            }
+            Err(error) => debug!(%error, "drops `scry hook` left not counted this time"),
+        }
+    }
+
     /// Deletes a file the reader rejects and counts its records once this reader deleted it, so
     /// a file that can't be deleted yet is counted once, when it goes.
     async fn discard(&self, path: &Path, rejected: Rejected) {
@@ -1095,6 +1387,31 @@ impl Reader {
             self.counts.count_drops(rejected.reason, rejected.records);
         }
     }
+}
+
+/// The drops the marker or tally at `path` stands for, and where it is from now on: hooks add to a
+/// tally by its name, so one that is counted gets another. While an earlier one has that name, the
+/// tally waits. The lock keeps a hook from adding to it between its count and its new name.
+fn take_marked(path: &Path, marked: &fs::File) -> io::Result<(PathBuf, u64)> {
+    marked.try_lock()?;
+    let name = path.file_name().unwrap_or_default();
+    if !is_tally(name) {
+        return Ok((path.to_owned(), 1));
+    }
+    let drops = tally_length(path, marked)?;
+    let Some(reason) = name
+        .to_str()
+        .and_then(|name| name.strip_prefix(TALLY_STEM)?.strip_prefix('.'))
+    else {
+        // An agent that stopped before its report left it counted.
+        return Ok((path.to_owned(), drops));
+    };
+    let counted = path.with_file_name(format!("{COUNTED_TALLY_STEM}.{reason}"));
+    if counted.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(path, &counted)?;
+    Ok((counted, drops))
 }
 
 /// A spool file the reader rejects: why, and how many records it held, one unless its header
@@ -1270,6 +1587,17 @@ mod tests {
         let spool = Spool::new(dir.to_owned(), None, Arc::clone(&counts));
         let reader = spool.reader_without_resend(streams.collect(), sink);
         (reader, queue, counts)
+    }
+
+    fn unix_seconds_now() -> i64 {
+        i64::try_from(unix_nanos_now() / 1_000_000_000).expect("this century")
+    }
+
+    /// Does what the agent does once the collector took a report of `counts`.
+    async fn report(counts: &Counts) {
+        for marked in counts.take_counted() {
+            assert!(remove(&marked).await, "{marked:?} was there until now");
+        }
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -1477,6 +1805,7 @@ mod tests {
         reader.read_new().await.expect("the queue is open");
         reader.read_new().await.expect("the queue is open");
 
+        report(&counts).await;
         let queued = queue.try_recv().expect("the payload at the limit is sent");
         assert_eq!(queued.record.body.len(), HOOK_PAYLOAD_LIMIT_BYTES);
         assert!(queue.try_recv().is_err(), "nothing sent of the larger one");
@@ -1485,6 +1814,246 @@ mod tests {
             BTreeMap::from([(DropReason::TooLarge, 1)])
         );
         assert_eq!(names(dir).len(), 1, "only the record left");
+    }
+
+    #[tokio::test]
+    async fn a_second_reader_cannot_delete_the_next_tally() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        let path = dir.join("hooks.too_large.dropped");
+        mark(dir, DropReason::TooLarge);
+        let opened = fs::File::open(&path).expect("second reader opens the tally");
+        let (mut reader, _queue, counts) = reader_of(dir);
+        reader.read_new().await.expect("first reader counts it");
+        report(&counts).await;
+        mark(dir, DropReason::TooLarge);
+        mark(dir, DropReason::TooLarge);
+        assert!(take_marked(&path, &opened).is_err());
+        reader.read_new().await.expect("the next tally survives");
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([(DropReason::TooLarge, 3)])
+        );
+    }
+
+    #[tokio::test]
+    async fn every_tallied_drop_and_every_marker_is_counted_once() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        for _ in 0..3 {
+            mark(dir, DropReason::HookSpoolFull);
+        }
+        // A tally a full disk left empty beside the marker that stands for its drop.
+        fs::File::create_new(dir.join("hooks.state_disk_full.dropped")).expect("a tally");
+        let marker = SpoolFile::marker_name(DropReason::StateDiskFull);
+        fs::File::create_new(dir.join(marker)).expect("a marker");
+        let (mut reader, _queue, counts) = reader_of(dir);
+
+        for _ in 0..2 {
+            reader.read_new().await.expect("the queue is open");
+        }
+
+        assert_eq!(
+            counts.dropped(),
+            BTreeMap::from([
+                (DropReason::HookSpoolFull, 3),
+                (DropReason::StateDiskFull, 1)
+            ])
+        );
+        report(&counts).await;
+        assert_eq!(names(dir), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_hook_killed_while_it_writes_is_deleted_and_counted() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        self::spool(dir, kind(), "h-1", b"payload");
+        let [name] = &names(dir)[..] else {
+            panic!("one record");
+        };
+        let whole = fs::read(dir.join(name)).expect("a record");
+        fs::remove_file(dir.join(name)).expect("never published");
+        let exited = reap_writer().await;
+        let killed = pending_path(dir, name, exited);
+        let (mut reader, mut queue, counts) = reader_of(dir);
+
+        // Without a hash a file that has all its bytes can't be told from one cut short.
+        for (number, length) in (1..).zip([0, 1, whole.len() - 1, whole.len()]) {
+            fs::write(&killed, &whole[..length]).expect("a killed hook's file");
+            age(&killed);
+            reader.read_new().await.expect("the queue is open");
+
+            assert_eq!(names(dir), Vec::<String>::new());
+            assert!(queue.try_recv().is_err(), "{length} bytes sent");
+            assert_eq!(
+                counts.dropped(),
+                BTreeMap::from([(DropReason::SpoolUnreadable, number)])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hook_is_sent_only_once_the_session_states_were_given_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let states = Arc::new(SessionStates::default());
+        let hook_states = Arc::new(HookStates::new(Arc::new([]), states));
+        let (reader, mut queue, _counts) = reader_of(dir.path());
+        let mut reader = reader.after(Arc::clone(&hook_states));
+        spool(dir.path(), kind(), "h-1", b"{}");
+
+        reader.read_new().await.expect("the queue is open");
+        assert!(queue.try_recv().is_err());
+        hook_states.show_new(dir.path()).expect("listed");
+        reader.read_new().await.expect("the queue is open");
+        assert!(queue.try_recv().is_ok());
+    }
+
+    #[test]
+    fn the_limit_counts_every_hook_record_whether_it_is_finished_or_not() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        // Two blocks of the disk less than the limit, in files of a length their names tell.
+        let blocks = HOOK_SPOOL_BYTES_MAX / DISK_BLOCK_BYTES - 2;
+        let name = |blocks: u64| {
+            let length = blocks * DISK_BLOCK_BYTES - 1;
+            file_name(&format!("{length}.{RECORD_EXTENSION}"))
+        };
+        let finished = dir.join(name(blocks / 2));
+        let unfinished = pending_path(dir, &name(blocks - blocks / 2), Writer::current());
+        for path in [&finished, &unfinished] {
+            fs::File::create_new(path).expect("a hook's file");
+        }
+        // No hook's, so they take none of their room.
+        for extension in [LIVE_EXTENSION, OTLP_EXTENSION] {
+            fs::File::create_new(dir.join(file_name(extension)))
+                .and_then(|file| file.set_len(HOOK_SPOOL_BYTES_MAX))
+                .expect("another record");
+        }
+        let hook = |id: &str| {
+            let before = names(dir).len();
+            self::spool(dir, kind(), id, &[b'x'; 2000]);
+            names(dir).len() - before
+        };
+        let tallied = || {
+            let tally = dir.join("hooks.hook_spool_full.dropped");
+            fs::metadata(tally).map_or(0, |tally| tally.len())
+        };
+
+        assert_eq!((hook("h-1"), hook("h-2"), tallied()), (1, 1, 0));
+        hook("h-3");
+        assert_eq!((hook("h-4"), tallied()), (0, 2), "refused and tallied");
+        // The collector took one, and a killed one was cleared away.
+        for path in [finished, unfinished] {
+            fs::remove_file(path).expect("deleted");
+            assert_eq!((hook("h-5"), tallied()), (1, 2));
+        }
+    }
+
+    #[test]
+    fn the_limit_counts_records_an_earlier_scry_left_by_their_size() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        let blocks = HOOK_SPOOL_BYTES_MAX / DISK_BLOCK_BYTES - 1;
+        for length in [blocks / 2, blocks - blocks / 2] {
+            fs::File::create_new(dir.join(file_name(RECORD_EXTENSION)))
+                .and_then(|file| file.set_len(length * DISK_BLOCK_BYTES))
+                .expect("a record whose name states no length");
+        }
+
+        self::spool(dir, kind(), "h-1", b"{}");
+        assert_eq!(names(dir).len(), 3, "room for one more");
+        self::spool(dir, kind(), "h-2", b"{}");
+
+        let tally = dir.join("hooks.hook_spool_full.dropped");
+        assert_eq!(fs::metadata(tally).expect("a tally").len(), 1);
+        assert_eq!(names(dir).len(), 4, "the records and the tally");
+    }
+
+    #[tokio::test]
+    async fn a_hook_record_that_lost_its_end_is_counted_and_the_next_one_sent() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        self::spool(dir, kind(), "h-1", b"whole");
+        let path = dir.join(&names(dir)[0]);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_len(file.metadata()?.len() - 1))
+            .expect("loses its last byte");
+        self::spool(dir, kind(), "h-2", b"next");
+        let (mut reader, mut queue, counts) = reader_of(dir);
+
+        reader.read_new().await.expect("the queue is open");
+
+        assert_eq!(&*queue.try_recv().expect("one record").record.body, b"next");
+        assert!(queue.try_recv().is_err());
+        assert!(!path.exists());
+        let unreadable = BTreeMap::from([(DropReason::SpoolUnreadable, 1)]);
+        assert_eq!(counts.dropped(), unreadable);
+    }
+
+    #[test]
+    fn the_backlog_is_the_hooks_that_wait_and_the_drops_not_reported() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        let missing = hook_backlog(&dir.join("missing")).expect("no hook has run");
+        assert_eq!(missing, HookBacklog::default());
+
+        self::spool(dir, kind(), "just now", b"{}");
+        let long_ago = format!("{:0TIMESTAMP_WIDTH$}-{}", 7, Uuid::nil());
+        for extension in ["2.record", LIVE_EXTENSION, OTLP_EXTENSION, RECORD_EXTENSION] {
+            fs::write(dir.join(format!("{long_ago}.{extension}")), b"{}").expect("a record");
+        }
+        let before = unix_seconds_now();
+        mark(dir, DropReason::TooLarge);
+        mark(dir, DropReason::TooLarge);
+        fs::write(dir.join(SpoolFile::marker_name(DropReason::TooLarge)), b"").expect("a marker");
+        fs::write(dir.join("hooks-counted.state_disk_full.dropped"), b"\n\n").expect("a tally");
+
+        let backlog = hook_backlog(dir).expect("listed");
+
+        assert_eq!((backlog.waiting, backlog.dropped), (1, 5));
+        let since = backlog
+            .dropped_since_unix_seconds
+            .expect("when the first was left");
+        // A file's time comes from a coarser clock.
+        assert!((before - 1..=unix_seconds_now()).contains(&since));
+    }
+
+    #[test]
+    fn an_unlistable_spool_cannot_grow_past_the_limit() {
+        let spool = tempfile::tempdir().expect("tempdir");
+        let dir = spool.path();
+        let full = file_name(&format!("{HOOK_SPOOL_BYTES_MAX}.{RECORD_EXTENSION}"));
+        fs::File::create_new(dir.join(&full)).expect("a record");
+        set_mode(dir, 0o300);
+        self::spool(dir, kind(), "h-1", b"{}");
+        set_mode(dir, 0o700);
+        let tally = "hooks.spool_write_failed.dropped";
+        assert_eq!(names(dir), [full, tally.to_owned()]);
+        assert_eq!(fs::metadata(dir.join(tally)).expect("a tally").len(), 1);
+    }
+
+    #[test]
+    fn hooks_are_private_in_a_folder_that_was_open_to_others() {
+        let state = tempfile::tempdir().expect("tempdir");
+        let dir = state.path().join("spool");
+        fs::create_dir(&dir).expect("a folder");
+        set_mode(&dir, 0o755);
+        spool(&dir, kind(), "h-1", b"private");
+        mark(&dir, DropReason::TooLarge);
+        let tally = fs::File::open(dir.join("hooks.too_large.dropped")).expect("tally");
+        tally.lock().expect("the reader is counting");
+        mark(&dir, DropReason::TooLarge);
+
+        let mode = |path: &Path| fs::metadata(path).expect("exists").mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        let modes: Vec<_> = names(&dir)
+            .iter()
+            .map(|name| mode(&dir.join(name)))
+            .collect();
+        assert_eq!(modes, [0o600, 0o600, 0o600]);
     }
 
     #[tokio::test]
@@ -1586,6 +2155,7 @@ mod tests {
 
         reader.read_new().await.expect("the queue is open");
 
+        report(&counts).await;
         assert!(queue.try_recv().is_err());
         assert_eq!(names(dir), Vec::<String>::new());
         assert_eq!(
@@ -1786,6 +2356,30 @@ mod tests {
             assert_eq!(record.writer, writer);
             assert_eq!(record.digest, digest);
             assert_eq!(record.published, OsStr::new(&name));
+        }
+    }
+
+    #[test]
+    fn temporary_names_of_the_longest_hook_fit_the_encrypted_filename_limit() {
+        let writer = Writer {
+            pid: Pid::from_raw(i32::MAX).expect("positive"),
+            incarnation: Some([255; 16]),
+        };
+        let name = file_name(&format!(
+            "{}.{RECORD_EXTENSION}",
+            2 * HOOK_PAYLOAD_LIMIT_BYTES
+        ));
+        let dir = Path::new("spool");
+        for path in [
+            pending_path(dir, &name, writer),
+            checksummed_path(dir, &name, writer, [b"header\n", b"body"]),
+        ] {
+            let filename = path.file_name().expect("temporary name");
+            assert!(filename.len() <= 143, "{}", filename.len());
+            assert!(matches!(
+                SpoolFile::of(filename),
+                Some(SpoolFile::Temporary(Some(_)))
+            ));
         }
     }
 

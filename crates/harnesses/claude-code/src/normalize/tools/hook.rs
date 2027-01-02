@@ -33,7 +33,7 @@ pub(super) struct HookNormalizer(Identity);
 /// command, end or outcome.
 const CAPTURE_HOOK_PAYLOAD: SkipRule = SkipRule {
     name: RuleName::new("capture_hook_payload"),
-    source: "a capture hook is not a hook run: `scry hook` posts its stdin payload \
+    source: "a capture hook is not a hook run: `scry hook` writes its stdin payload \
              before it exits (`crates/cli/src/hook.rs`); the user's hook runs are the \
              transcript's `hook_*` attachments and OTel `hook_execution_complete` (Claude Code \
              2.1.312)",
