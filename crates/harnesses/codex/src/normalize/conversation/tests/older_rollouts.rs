@@ -1243,6 +1243,29 @@ fn a_copied_record_after_a_forks_own_settings_counts_once() {
 }
 
 #[test]
+fn a_copied_record_in_a_fork_that_lost_every_header_counts_once() {
+    let original = [
+        meta(0, "0.180.0", PARENT, None),
+        output(),
+        token_count(5, FIRST, FIRST),
+        record_of(PARENT, "resp-1"),
+    ];
+    // Only the file's name still says whose rollout this is.
+    let fork = [record_of(PARENT, "resp-1"), record_of(THREAD, "resp-2")];
+    let mut records = records(PARENT, &original);
+    records.extend(self::records(THREAD, &fork));
+    let mapped = normalize(&records);
+    let sessions: Vec<_> = calls(&mapped)
+        .iter()
+        .map(|call| call.step.session_id)
+        .collect();
+    assert_eq!(sessions, [PARENT, THREAD].map(|id| session_id(&native(id))));
+    // A header that names the records' thread says more than the name of the file.
+    let renamed = self::records(THREAD, &original);
+    assert_eq!(calls(&normalize(&renamed)).len(), 1);
+}
+
+#[test]
 fn a_record_counts_when_the_total_ahead_of_it_is_unreadable() {
     let total = token_count(5, FIRST, FIRST);
     let damaged = [
