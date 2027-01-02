@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use anyhow::{Context as _, ensure};
 use chrono::{Datelike as _, Days, Local, NaiveDate};
 use clap::{Args, ValueEnum};
-use scry_count::{Cost, LAST_PRICE_CHECK, Marks, Sum};
+use scry_count::{Cost, CountedCall, LAST_PRICE_CHECK, Marks, Sum};
 use scry_schema::{HarnessKind, ModelId, SessionId};
 use scry_store::WorktreeSlug;
 use serde::Serialize;
@@ -258,6 +258,9 @@ struct Report {
     #[serde(flatten)]
     dates: Dates,
     rows: Vec<Row>,
+    /// Usage of this period whose day isn't known, such as a running total's rise across midnight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    undated: Option<Usage>,
     total: Usage,
     first_day: Option<NaiveDate>,
     #[serde(skip)]
@@ -281,6 +284,14 @@ struct Report {
 }
 
 impl By {
+    /// The name to show for a call's model, checked only where it will be.
+    fn model<'a>(self, call: &CountedCall<'a>) -> &'a str {
+        let name = call.cell.model.as_ref().map(ModelId::as_str);
+        let is_shown = matches!(self, Self::Model) || call.sum.unpriced > 0;
+        name.filter(|name| is_shown && cache::label(name))
+            .unwrap_or("unknown")
+    }
+
     fn group(
         self,
         id: SessionId,
@@ -332,6 +343,7 @@ fn note_gaps(warnings: &mut BTreeSet<&'static str>, marks: Marks) {
 impl Report {
     fn new(history: &History, by: By, dates: Dates) -> Self {
         let mut groups = BTreeMap::<_, Usage>::new();
+        let mut undated = None;
         let mut total = Usage::default();
         let mut first_day = None;
         let mut files_from = None;
@@ -364,28 +376,25 @@ impl Report {
             let mut first = true;
             for call in calls {
                 let day = call.at.with_timezone(&Local).date_naive();
-                first_day = Some(day.min(first_day.unwrap_or(day)));
+                let known_day = call.cell.day_in(&Local);
+                first_day = first_day.into_iter().chain(known_day).min();
                 last_day = Some(day.max(last_day.unwrap_or(day)));
                 if !dates.includes(day) {
                     continue;
                 }
-                let model = call
-                    .cell
-                    .model
-                    .as_ref()
-                    .map(ModelId::as_str)
-                    .filter(|m| {
-                        (matches!(by, By::Model) || call.sum.unpriced > 0) && cache::label(m)
-                    })
-                    .unwrap_or("unknown");
+                let model = by.model(&call);
                 if call.sum.unpriced > 0 {
                     *unpriced.entry(model.to_owned()).or_default() +=
                         call.sum.tokens.iter().sum::<u64>();
                 }
-                groups
-                    .entry(by.group(session, kind, place, model, day, start))
-                    .or_default()
-                    .add(call.sum, first);
+                let usage = if matches!(by, By::Day) && known_day.is_none() {
+                    undated.get_or_insert_default()
+                } else {
+                    groups
+                        .entry(by.group(session, kind, place, model, day, start))
+                        .or_default()
+                };
+                usage.add(call.sum, first);
                 total.add(call.sum, first);
                 first = false;
             }
@@ -419,6 +428,7 @@ impl Report {
             by,
             dates,
             rows,
+            undated,
             total,
             first_day,
             files_from: files_from.into_iter().chain(first_day).min(),

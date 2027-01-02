@@ -611,6 +611,82 @@ fn a_skipped_line_without_a_time_is_listed_at_the_time_of_the_line_before_it() {
     }
 }
 
+/// A session whose program starts at 18:00 on 1 January and gets its first reply at 00:10 the next
+/// day. At 20:00 its running total holds 1,005 tokens that no reply lists.
+fn unlisted(home: &Path) -> PathBuf {
+    let total = |input: u32| {
+        json!({"type":"cost-state","sessionId":"one","startTime":1_767_290_400_000_u64,
+            "modelUsage":{"claude-opus-5-5":{"inputTokens":input,"outputTokens":100}}})
+    };
+    let first = reply("a", "2026-01-02T00:10:00Z", "claude-opus-5-5");
+    let later = json!({"type":"system","sessionId":"one","timestamp":"2026-01-02T20:00:00Z"});
+    let lines = format!("{first}{}\n{later}\n{}\n", total(1000), total(2005));
+    write(home, Path::new(PATH), lines.as_bytes())
+}
+
+#[test]
+fn usage_with_no_known_day_is_in_the_total_and_in_no_day() {
+    let home = tempdir().unwrap();
+    unlisted(home.path());
+    for (zone, replied, risen) in [
+        ("UTC", "2026-01-02", None),
+        ("Asia/Kathmandu", "2026-01-02", Some("2026-01-03")),
+        ("Etc/GMT+8", "2026-01-01", Some("2026-01-02")),
+    ] {
+        let run = |args: &[&str]| json(report(home.path()).env("TZ", zone).args(args));
+        let all = run(&["--all"]);
+        assert_eq!(all["rows"].as_array().unwrap().len(), 1, "{zone}");
+        let (day, undated, total) = (&all["rows"][0], &all["undated"], &all["total"]);
+        assert_eq!(day["name"], replied);
+        assert_eq!(all["first_day"], replied);
+        // A running total is no request, so its rise adds tokens and cost but no call.
+        assert_eq!(
+            (&total["tokens"], &total["calls"]),
+            (&json!(2105), &json!(1))
+        );
+        let by_session = run(&["--all", "--by", "session"]);
+        assert_eq!(by_session["rows"][0]["started"], replied);
+        assert_eq!(by_session["rows"][0]["usage"], *total);
+        assert!(by_session.get("undated").is_none());
+        let Some(risen) = risen else {
+            assert_eq!(day["usage"], *total);
+            assert!(all.get("undated").is_none());
+            continue;
+        };
+        assert_eq!(day["usage"]["tokens"], 1100);
+        assert_eq!(
+            (&undated["tokens"], &undated["calls"]),
+            (&json!(1005), &json!(0))
+        );
+        assert_eq!(undated["sessions"], 0);
+        assert_eq!(exact(&day["usage"]) + exact(undated), exact(total));
+        // A period that holds only the second reading counts the rise, as the server does.
+        let last = run(&["--since", risen]);
+        assert_eq!(last["rows"], json!([]));
+        assert_eq!(last["undated"]["tokens"], 1005);
+        assert_eq!(last["total"], last["undated"]);
+        assert!(run(&["--until", replied]).get("undated").is_none());
+    }
+}
+
+#[test]
+fn a_report_of_only_usage_with_no_known_day_has_no_first_day() {
+    let home = tempdir().unwrap();
+    let file = unlisted(home.path());
+    // Without its reply, all the session shows is that its running total rose from zero.
+    let text = fs::read_to_string(&file).unwrap();
+    let prompt = json!({"type":"user","sessionId":"one","timestamp":"2026-01-02T00:10:00Z"});
+    let rest = text.split_once('\n').unwrap().1;
+    fs::write(&file, format!("{prompt}\n{rest}")).unwrap();
+    let all = json(report(home.path()).env("TZ", "Asia/Kathmandu").arg("--all"));
+    assert_eq!(
+        (&all["rows"], &all["first_day"]),
+        (&json!([]), &Value::Null)
+    );
+    assert_eq!(all["undated"]["tokens"], 2105);
+    assert_eq!(all["undated"], all["total"]);
+}
+
 #[test]
 fn an_unreadable_deletion_list_stops_the_report_before_it_creates_its_folder() {
     let home = tempdir().unwrap();

@@ -17,7 +17,9 @@ use scry_pipeline::{
     CallStream, DeletedSessions, Harness, JsonlTail, Listed, MapOutcome, Normalizer, RawRecord,
     Roots, RowContext, SurfaceSpec, UnreadPathReason, billing_id,
 };
-use scry_schema::{CoreRow, EventId, HarnessKind, NativeId, Owner, SessionId, UncountedReason};
+use scry_schema::{
+    CoreRow, EventId, HarnessKind, NativeId, Owner, SessionId, UncountedReason, UsageSource,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::task::JoinSet;
@@ -620,9 +622,12 @@ impl History {
         for (session, readings) in evidence.lines {
             let place = &mut self.places.get_mut(&session).expect("a place per holder").1;
             // Copied history can be much older than the session that copied it.
+            // A running total starts at zero when its program does, which can be a day before
+            // the first prompt.
             for Reading(at, _, holds) in &readings.lines {
                 if matches!(holds, Held::Own | Held::CopiesEnd)
-                    || matches!(holds, Held::Model(call) if call.origin == LineOrigin::Own)
+                    || matches!(holds, Held::Model(call) if call.origin == LineOrigin::Own
+                        && call.source != UsageSource::Unlisted)
                 {
                     place.started = Some(place.started.map_or(*at, |start| start.min(*at)));
                 }
