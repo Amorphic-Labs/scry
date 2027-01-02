@@ -490,6 +490,12 @@ fn replay_batch_limit<'de, D: serde::Deserializer<'de>>(
 /// The server couldn't start, or its listener failed.
 #[derive(Debug, Error)]
 pub enum ServerError {
+    /// The replay pass's lock could not be taken or released at startup.
+    #[error("cannot hold off replay while cancelling pending raw rewrites")]
+    HoldReplayPass(#[source] PostgresError),
+    /// A pending rewrite from an earlier version could change raw positions.
+    #[error("cannot cancel pending rewrites that could change raw positions")]
+    CancelRawRewrites(#[source] ClickHouseError),
     /// Could not start a counter for every tenant.
     #[error("cannot list tenants for usage counting")]
     CountTenants(#[source] scry_store::server::monitors::FetchTenantsError),
@@ -674,7 +680,9 @@ async fn read_time_zones(stores: &Stores, config: &ServerConfig) -> Result<TimeZ
 /// connector and raw table, the replay runner, one cursor loop per linker, table and pass, one
 /// settle loop per linker and the monitor runner.
 ///
-/// Fails before serving when reading the raw tables' heads, finding a raw table a scan reads,
+/// Fails before serving when cancelling pending raw rewrites
+/// ([`ServerError::HoldReplayPass`], [`ServerError::CancelRawRewrites`]),
+/// reading the raw tables' heads, finding a raw table a scan reads,
 /// starting the scans or retiring the recorded index versions of streams no harness reads fails
 /// ([`ServerError::ReadScanHeads`], [`ServerError::MissingRawTable`], [`ServerError::StartScans`],
 /// [`ServerError::RetireStaleIndexVersions`]), when `core_link` holds a newer linker version than
@@ -868,6 +876,10 @@ async fn prepare_prices(stores: &Stores, local: TenantId) -> Result<(), ServerEr
         .map_err(ServerError::ReloadPrices)
 }
 
+/// How long a start waits for the replay pass's lock, which a server that is stopping gives up at
+/// once, before it leaves the pending raw rewrites to the running server that holds it.
+const PASS_LOCK_WAIT: Duration = Duration::from_secs(5);
+
 /// Prepares the scans of `harnesses` and `connectors`. One whose normalizers' versions changed, or
 /// whose scan is new, gets a run that replays its history, and a new scan starts at its table's
 /// head; then the old cursors retire with every other stale one. A stream no harness reads loses
@@ -877,6 +889,18 @@ async fn start_scans(
     harnesses: &[Arc<dyn Harness>],
     connectors: &[Box<dyn Connector>],
 ) -> Result<(), ServerError> {
+    // Only a stopped server's: a running one would take its cancelled mutation for a finished one.
+    // It holds the lock while it rewrites, perhaps for minutes, and this start needn't wait.
+    if let Ok(held) = tokio::time::timeout(PASS_LOCK_WAIT, stores.postgres.lock_replay_pass()).await
+    {
+        let held = held.map_err(ServerError::HoldReplayPass)?;
+        stores
+            .clickhouse
+            .cancel_pending_raw_masks()
+            .await
+            .map_err(ServerError::CancelRawRewrites)?;
+        held.release().await.map_err(ServerError::HoldReplayPass)?;
+    }
     let heads = stores
         .clickhouse
         .read_heads()

@@ -1234,6 +1234,216 @@ async fn a_session_purge_that_fails_partway_retries_to_a_whole_purge_with_its_fi
     assert_eq!(deleted, before);
 }
 
+/// Deletes one session's log in an unmerged part, leaving its purge's rewrite for the next pass.
+async fn delete_log(r: &Replaying, harness: &Arc<dyn Harness>, secret: &str, native: &str) {
+    client_on(&r.database)
+        .query("SYSTEM STOP TTL MERGES raw_otel_logs")
+        .execute()
+        .await
+        .expect("keeps the old test day from merging before the purge");
+    r.insert_tagged(
+        &[
+            "a:1:first".to_owned(),
+            format!("b:1:{secret}"),
+            format!("c:1:{}", "k".repeat(secret.len())),
+        ],
+        secret,
+    )
+    .await;
+    r.normalize(harness).await;
+    r.stores
+        .postgres
+        .start_session_purge(
+            TenantId::from_uuid(r.tenant),
+            &EventsHarness::kind(),
+            EventsHarness::session(native),
+            "local",
+        )
+        .await
+        .expect("starts the purge");
+    let progress = runner(harness).pass(&r.stores).await.expect("deletes");
+    assert_eq!(progress, Progress::Advanced);
+}
+
+/// Applies `rewrite` to the logs' day as a mutation and waits for it.
+async fn mutate_logs(r: &Replaying, rewrite: &str) {
+    client_on(&r.database)
+        .query(&format!(
+            "ALTER TABLE raw_otel_logs {rewrite} IN PARTITION ID '20260102'"
+        ))
+        .with_setting("mutations_sync", "1")
+        .execute()
+        .await
+        .expect("rewrites the day");
+}
+
+/// Every log on disk, including deleted rows and unmasked text under patches.
+async fn physical_logs(r: &Replaying) -> Vec<(u64, u64, String)> {
+    client_on(&r.database)
+        .query(
+            "SELECT _block_number, _block_offset, Body FROM raw_otel_logs \
+             WHERE tenant_id = {tenant:UUID} ORDER BY _block_number, _block_offset \
+             SETTINGS apply_patch_parts = 0, apply_deleted_mask = 0",
+        )
+        .param("tenant", r.tenant.to_string())
+        .fetch_all()
+        .await
+        .expect("reads every log")
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_purge_keeps_the_raw_position_of_each_surviving_log() {
+    let r = Replaying::new("purge-positions").await;
+    let v1 = events_harness(1);
+    delete_log(&r, &v1, &fake_secret(), "a").await;
+    let before = physical_logs(&r).await;
+    assert_eq!(before.len(), 3);
+    assert_eq!(before[0].2, "a:1:first");
+    r.replay(&runner(&v1)).await;
+    assert_eq!(physical_logs(&r).await, before[1..]);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_purge_removing_only_the_last_log_needs_no_partition_merge() {
+    let r = Replaying::new("purge-last").await;
+    let v1 = events_harness(1);
+    delete_log(&r, &v1, &fake_secret(), "c").await;
+    let before = physical_logs(&r).await;
+    r.replay(&runner(&v1)).await;
+    assert_eq!(physical_logs(&r).await, before[..2]);
+    let level: u32 = client_on(&r.database)
+        .query(
+            "SELECT level FROM system.parts WHERE database = currentDatabase() AND active \
+             AND table = 'raw_otel_logs' AND partition_id = '20260102'",
+        )
+        .fetch_one()
+        .await
+        .expect("reads the surviving part");
+    assert_eq!(level, 0, "a mutation removes the last row without a merge");
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_restart_cancels_a_pending_rewrite_that_would_move_raw_positions() {
+    let r = Replaying::new("purge-restart-positions").await;
+    let v1 = events_harness(1);
+    delete_log(&r, &v1, &fake_secret(), "a").await;
+    let before = physical_logs(&r).await;
+    mutate_logs(&r, "APPLY PATCHES").await;
+    let tables = ["raw_otel_logs"];
+    super::compaction::set_merges(&r, "STOP", &tables).await;
+    client_on(&r.database)
+        .query("ALTER TABLE raw_otel_logs APPLY DELETED MASK IN PARTITION ID '20260102'")
+        .execute()
+        .await
+        .expect("leaves the old rewrite pending");
+    let pending =
+        || super::compaction::mutation_count(&r, "table = 'raw_otel_logs' AND NOT is_done");
+    let start = async || {
+        let harnesses = std::slice::from_ref(&v1);
+        let started = crate::start_scans(&r.stores, harnesses, &[]);
+        tokio::time::timeout(Duration::from_secs(60), started)
+            .await
+            .expect("a running server's pass doesn't hold up a start")
+            .expect("prepares the scans");
+    };
+    let held = r.stores.postgres.lock_replay_pass().await.expect("holds");
+    start().await;
+    assert_eq!(pending().await, 1, "the running server waits for it");
+    held.release().await.expect("releases");
+    start().await;
+    assert_eq!(pending().await, 0);
+    super::compaction::set_merges(&r, "START", &tables).await;
+    r.replay(&runner(&v1)).await;
+    assert_eq!(physical_logs(&r).await, before[1..]);
+}
+
+// A purge ends with its rows masked when the disk has no room to merge their day.
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_pass_without_a_run_removes_the_masked_logs_an_ended_purge_left() {
+    let r = Replaying::new("purge-left-masked").await;
+    let v1 = events_harness(1);
+    delete_log(&r, &v1, &fake_secret(), "a").await;
+    let before = physical_logs(&r).await;
+    mutate_logs(&r, "APPLY PATCHES").await;
+    let postgres = &r.stores.postgres;
+    let [purge] = &*postgres.read_unrewritten_purges().await.expect("reads") else {
+        panic!("one purge");
+    };
+    postgres.end_purge(purge.replay).await.expect("ends");
+    assert_eq!(physical_logs(&r).await, before);
+
+    r.replay(&runner(&v1)).await;
+    assert_eq!(physical_logs(&r).await, before[1..]);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn an_update_replays_every_stream_once_where_a_purge_moved_logs() {
+    let migration = include_str!(
+        "../../../store/migrations/postgres/20270102142354_replay_moved_raw_references.sql"
+    );
+    let r = Replaying::new("purge-moved-references").await;
+    let v1 = events_harness(1);
+    r.start(&v1).await;
+    r.replay(&runner(&v1)).await;
+    let update = async || {
+        execute_as_owner(&r.stores.postgres, migration).await;
+        r.start_owners(std::slice::from_ref(&v1), &[]).await.len()
+    };
+    assert_eq!(update().await, 0, "no purge moved a log");
+
+    delete_log(&r, &v1, &fake_secret(), "a").await;
+    mutate_logs(&r, "APPLY PATCHES").await;
+    mutate_logs(&r, "APPLY DELETED MASK").await;
+    r.replay(&runner(&v1)).await;
+    // The events whose reference names their own log.
+    let referenced = async || -> Vec<String> {
+        client_on(&r.database)
+            .query(
+                "SELECT assumeNotNull(e.title) AS title FROM core_session_event AS e \
+                 JOIN raw_otel_logs AS l \
+                   ON l._block_number = e.raw_ref.block AND l._block_offset = e.raw_ref.offset \
+                 WHERE endsWith(l.Body, splitByChar(':', assumeNotNull(e.title))[-1]) ORDER BY title",
+            )
+            .fetch_all()
+            .await
+            .expect("follows the references")
+    };
+    let mut titles = [r.titles("b").await, r.titles("c").await].concat();
+    titles.sort();
+    assert_eq!(titles.len(), 2);
+    assert_eq!(referenced().await, Vec::<String>::new());
+
+    assert_eq!(update().await, 1);
+    r.replay(&runner(&v1)).await;
+    assert_eq!(referenced().await, titles);
+    assert_eq!(r.start_owners(std::slice::from_ref(&v1), &[]).await, []);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_secret_purge_masks_only_the_log_it_found_before_a_rewrite() {
+    let r = Replaying::new("purge-before-rewrite").await;
+    let v1 = events_harness(1);
+    let secret = fake_secret();
+    delete_log(&r, &v1, &secret, "a").await;
+    let api = app(&r, &[&v1]);
+    let body = serde_json::json!({ "rule": RULE, "value": secret }).to_string();
+    let (status, _, _) = send(&api, "POST", "/api/v0/purges/secrets", Some(&body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // The next pass rewrites the session purge's partition before it masks the saved matches.
+    r.replay(&runner(&v1)).await;
+    let logs = physical_logs(&r).await;
+    assert_eq!(logs.len(), 2);
+    assert_eq!(logs[0].2, format!("b:1:{}", "*".repeat(secret.len())));
+    assert_eq!(logs[1].2, format!("c:1:{}", "k".repeat(secret.len())));
+}
+
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_secret_purge_waits_for_a_pending_rewrite_before_masking_raw() {
