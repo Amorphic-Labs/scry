@@ -1,0 +1,12 @@
+Round each contribution to nano-dollars before adding it.
+just test scry-count
+
+--- a/crates/count/src/price.rs
++++ b/crates/count/src/price.rs
+@@ -27,5 +27,5 @@
+ impl AddAssign for Cost {
+     fn add_assign(&mut self, other: Self) {
+-        self.0 += other.0;
++        self.0 += other.nano_usd() * 1_000_000;
+     }
+ }

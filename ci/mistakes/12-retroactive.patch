@@ -1,0 +1,12 @@
+Apply the latest price to calls made before it took effect.
+just test-int scry-feature-usage-cost
+
+--- a/crates/query/src/call_sql.rs
++++ b/crates/query/src/call_sql.rs
+@@ -1439,5 +1439,5 @@
+             "dictGetOrNull('dict_prices', 'nano_usd_per_mtok', \
+              (priced_model, '{bucket}', {tier}, if(speed = '', 'standard', speed), {region}, prompt_tier), \
+-             toDate(ts))"
++             toDate('2149-06-06'))"
+         )
+     };

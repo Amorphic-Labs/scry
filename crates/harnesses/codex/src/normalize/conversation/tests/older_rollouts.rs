@@ -837,6 +837,22 @@ fn what_no_two_readings_place_has_no_model_and_no_turn() {
 }
 
 #[test]
+fn a_fork_uses_only_the_last_of_several_copied_totals_as_its_baseline() {
+    let inherited = FIRST.plus(SECOND);
+    let lines = [
+        meta(0, "0.170.0", THREAD, Some(PARENT)),
+        meta(0, "0.170.0", PARENT, None),
+        token_count(0, FIRST, FIRST),
+        token_count(0, inherited, SECOND),
+        turn_started(1, TURN),
+        turn_context(1, MODEL_NAME, "high"),
+        token_count(2, inherited.plus(THIRD), THIRD),
+    ];
+    let rows = normalize(&records(THREAD, &lines));
+    assert_eq!(counted(&rows), [(THIRD, Some(turn_id(&native(TURN))), 2)]);
+}
+
+#[test]
 fn a_fork_without_usage_records_counts_on_from_its_parents_total() {
     // Its parent had used 100 tokens, which the parent's rollout counts.
     let parent = Counts::new(90, 0, 10, 0);

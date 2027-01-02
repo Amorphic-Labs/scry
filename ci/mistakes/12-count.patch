@@ -1,0 +1,11 @@
+Let a new rate apply before its effective day.
+just test scry-count
+
+--- a/crates/count/src/price.rs
++++ b/crates/count/src/price.rs
+@@ -323,5 +323,4 @@
+         for (own, price) in &model.prices {
+             if price.prompt_tier != tier
+-                || price.effective_from > day
+                 || price.speed.as_str() != key.speed.unwrap_or(Speed::Standard).as_str()
+                 || !(price.region.is_empty() || *price.region == *key.region)

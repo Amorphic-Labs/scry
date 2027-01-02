@@ -3,10 +3,12 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import tomllib
 import unittest
 from unittest.mock import patch
 
+import mistakes
 import steady
 import test_issues
 import test_policy
@@ -113,6 +115,52 @@ class Scheduling(unittest.TestCase):
             env = call.kwargs["env"]
             self.assertEqual("TEST_CLOCK" in env, index in {0, 10})
             self.assertEqual(env.get("LD_PRELOAD") == steady.LIBRARY, index == 1)
+
+
+@patch("builtins.print")
+class Mistakes(unittest.TestCase):
+    @patch("mistakes.subprocess.run")
+    def test_only_a_named_test_failure_after_a_green_baseline_counts(self, run, output):
+        command = "just test scry-count"
+        failed = "  FAIL [ 0.012s] (  1/42) scry-count tests::ownership_cases"
+        for code, log in [(101, failed), (100, "TIMEOUT [ 60s] crate test"), (100, "")]:
+            run.return_value = subprocess.CompletedProcess([], code, log)
+            with self.assertRaises(subprocess.CalledProcessError):
+                mistakes.run(command, patched=True)
+        run.return_value = subprocess.CompletedProcess([], 100, failed)
+        with self.assertRaises(subprocess.CalledProcessError):
+            mistakes.run(command, patched=False)
+        output.reset_mock()
+        self.assertTrue(mistakes.run(command, patched=True))
+        output.assert_any_call("  caught by scry-count tests::ownership_cases")
+        log = "\n".join(c.args[0] for c in output.call_args_list)
+        self.assertEqual(list(test_issues.failures(log)), [])
+
+    def test_every_patch_applies(self, output):
+        # A change to the lines a mistake is put into changes its patch too.
+        for patch_file in Path("ci/mistakes").glob("*.patch"):
+            with self.subTest(patch_file.name):
+                subprocess.run(["git", "apply", "--check", patch_file], check=True)
+
+    @patch("mistakes.subprocess.check_output", return_value=b"")
+    @patch("mistakes.subprocess.run")
+    @patch("mistakes.run")
+    def test_every_patch_is_reversed_even_when_the_build_fails(self, run, git, status, output):
+        run.side_effect = [False, subprocess.CalledProcessError(101, "just")]
+        with self.assertRaises(subprocess.CalledProcessError):
+            mistakes.main()
+        applied, reversed_patch = [call.args[0] for call in git.call_args_list]
+        self.assertEqual(reversed_patch, ["git", "apply", "--reverse", applied[-1]])
+
+    @patch("mistakes.subprocess.check_output", return_value=b"")
+    @patch("mistakes.subprocess.run")
+    @patch("mistakes.run")
+    def test_a_second_patch_cannot_cover_a_survivor(self, run, git, status, output):
+        run.side_effect = lambda command, patched: patched
+        self.assertFalse(mistakes.main())
+        run.side_effect = lambda command, patched: patched and command != "just test scry-harness-codex"
+        self.assertTrue(mistakes.main())
+        output.assert_any_call("Caught 11 of 12 mistakes")
 
 
 class Issues(unittest.TestCase):

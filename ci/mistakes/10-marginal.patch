@@ -1,0 +1,31 @@
+Charge the long rate only on prompt tokens above the threshold.
+just test-int scry-feature-usage-cost
+
+--- a/crates/query/src/call_sql.rs
++++ b/crates/query/src/call_sql.rs
+@@ -792,9 +792,20 @@
+         .map(|(bucket, price)| format!(", {} AS {price}", price_sql(bucket)))
+         .concat();
+-    let costs = buckets
+-        .each_ref()
+-        .map(|(bucket, price)| {
+-            format!("toUInt128(ifNull({bucket}, 0)) * toUInt128(ifNull({price}, 0))")
+-        })
++    let mut preceding = String::from("0");
++    let costs = buckets
++        .each_ref()
++        .map(|(bucket, price)| {
++            let count = format!("ifNull({bucket}, 0)");
++            let full = format!("toUInt128({count}) * toUInt128(ifNull({price}, 0))");
++            if *bucket == "output" {
++                return full;
++            }
++            let base = price_sql(bucket).replace(", prompt_tier)", ", 'base')");
++            let limit = LONG_PROMPT_ABOVE_SQL;
++            let first = format!("least({preceding} + {count}, {limit}) - least({preceding}, {limit})");
++            preceding.push_str(&format!(" + {count}"));
++            format!("if(prompt_tier = 'long', toUInt128({first}) * toUInt128(ifNull({base}, 0)) \
++                + toUInt128({count} - ({first})) * toUInt128(ifNull({price}, 0)), {full})")
++        })
+         .join(" + ");
+     // A count of the buckets with tokens and no price, not an `OR` of them: ClickHouse 26.3's

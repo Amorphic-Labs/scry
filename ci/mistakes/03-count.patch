@@ -1,0 +1,20 @@
+Assign the five-minute cache rate to one-hour writes and vice versa.
+just test scry-count
+
+--- a/crates/count/src/catalog.rs
++++ b/crates/count/src/catalog.rs
+@@ -855,9 +855,9 @@
+                 (TokenBucket::CacheRead, prices.cache_read_mtok.as_ref(), 1.0),
+                 (
+-                    TokenBucket::CacheWrite5m,
+-                    prices.cache_write_mtok.as_ref(),
+-                    1.0,
+-                ),
+-                (TokenBucket::CacheWrite1h, one_hour, 2.0),
++                    TokenBucket::CacheWrite1h,
++                    prices.cache_write_mtok.as_ref(),
++                    1.0,
++                ),
++                (TokenBucket::CacheWrite5m, one_hour, 2.0),
+                 (TokenBucket::Output, prices.output_mtok.as_ref(), 1.0),
+             ];
