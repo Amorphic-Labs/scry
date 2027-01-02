@@ -241,7 +241,7 @@ impl Cell {
         }
     }
 
-    fn lines<'a>(&'a self, list: &'a CallList) -> impl Iterator<Item = CountedCall<'a>> {
+    fn usages<'a>(&'a self, list: &'a CallList) -> impl Iterator<Item = Usage> + 'a {
         self.rows
             .iter()
             .map(|&i| {
@@ -249,12 +249,15 @@ impl Cell {
                 Usage::new(row, list.detail(row))
             })
             .chain(self.extra.iter().copied())
-            .map(|line| CountedCall {
-                id: line.id,
-                at: DateTime::from_timestamp_nanos(line.at),
-                cell: &self.view,
-                sum: self.contribution(line),
-            })
+    }
+
+    fn lines<'a>(&'a self, list: &'a CallList) -> impl Iterator<Item = CountedCall<'a>> {
+        self.usages(list).map(|line| CountedCall {
+            id: line.id,
+            at: DateTime::from_timestamp_nanos(line.at),
+            cell: &self.view,
+            sum: self.contribution(line),
+        })
     }
 }
 

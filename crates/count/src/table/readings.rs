@@ -1,10 +1,10 @@
 //! Claude Code includes unlisted work and subagents in the session's cumulative totals.
 //! Subtract only after resolving ownership, repeated blocks and iterations.
 
-use super::{CallTable, Cell, CellView, CountedCall, Prices, QUARTER, Session, Sum, Usage};
+use super::{CallTable, Cell, CellView, Prices, QUARTER, Session, Sum, Usage};
 use crate::catalog::model_name;
 use crate::list::SessionTotal;
-use crate::{CallKey, CallList, ClassId, LineOrigin, PriceBook, Tokens};
+use crate::{CallKey, ClassId, LineOrigin, PriceBook, Tokens};
 use chrono::DateTime;
 use scry_schema::{ModelId, SessionId, UsageSource};
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,10 +86,10 @@ pub(super) fn reconcile(
             session
                 .cells
                 .iter()
-                .flat_map(|c| c.lines(&session.list))
-                .filter(move |call| inherited.contains(&call.id) == copies)
+                .flat_map(|c| c.usages(&session.list).map(|u| (u, c.view.model.as_ref())))
+                .filter(move |(u, _)| inherited.contains(&u.id) == copies)
         });
-        let extra = balances(&sessions[&id].list, listed, prices);
+        let extra = balances(&sessions[&id], listed, prices);
         let session = Arc::get_mut(sessions.get_mut(&id).expect("root in the count"))
             .expect("the count has not been shared yet");
         session.cells.extend(extra);
@@ -150,24 +150,29 @@ fn same_model(a: &ModelId, b: &ModelId) -> bool {
 }
 
 fn balances<'a>(
-    list: &CallList,
-    listed: impl Iterator<Item = CountedCall<'a>>,
+    session: &Session,
+    listed: impl Iterator<Item = (Usage, Option<&'a ModelId>)>,
     prices: &PriceBook,
 ) -> Vec<Cell> {
+    let list = &session.list;
     let mut listed: Vec<_> = listed.collect();
-    listed.sort_by_key(|call| (call.at, call.id));
-    let mut rises = increases(list, &listed);
-    for call in listed {
-        let Some(model) = call.cell.model.as_ref() else {
+    let mut rises = increases(session, &listed);
+    if rises.len() > 1 {
+        listed.sort_by_key(|(u, _)| (u.at, u.id));
+    }
+    for (usage, model) in listed {
+        if rises.is_empty() {
+            break;
+        }
+        let Some(model) = model else {
             return Vec::new();
         };
-        let at = call.at.timestamp_nanos_opt().expect("a joined call");
-        let mut left = call.sum.tokens;
+        let mut left = usage.tokens.unwrap_or_default().0.map(u64::from);
         // Spend a reply against the first reading that could include it, then
         // earlier surpluses. An absent output count cannot disprove input.
         let split = rises
             .iter()
-            .position(|r| r.reading.at >= at)
+            .position(|r| r.reading.at >= usage.at)
             .unwrap_or(rises.len());
         let (before, after) = rises.split_at_mut(split);
         for rise in after.iter_mut().chain(before.iter_mut().rev()) {
@@ -211,15 +216,18 @@ fn balances<'a>(
         .collect()
 }
 
-fn increases<'a>(list: &'a CallList, listed: &[CountedCall<'_>]) -> Vec<Rise<'a>> {
+fn increases<'a>(session: &'a Session, listed: &[(Usage, Option<&ModelId>)]) -> Vec<Rise<'a>> {
+    let list = &session.list;
     // Old resumes can share a reply without marking it. A call owned by another
     // session is evidence against starting this holder at zero.
-    let owned: BTreeSet<_> = listed.iter().map(|call| call.id.event()).collect();
     let inherited = list.parent.is_some()
-        || list.calls.iter().any(|row| {
-            list.is_copied(row)
-                || list.detail(row).origin == LineOrigin::Own && !owned.contains(&row.event)
-        });
+        || list.calls.iter().any(|row| list.is_copied(row))
+        || session.cells.iter().map(|c| c.total.calls).sum::<u64>() < list.calls.len() as u64 && {
+            let owned: BTreeSet<_> = listed.iter().map(|(u, _)| u.id.event()).collect();
+            list.calls.iter().any(|row| {
+                list.detail(row).origin == LineOrigin::Own && !owned.contains(&row.event)
+            })
+        };
     let mut previous = BTreeMap::new();
     let mut rises = Vec::new();
     let mut first_series = None;
@@ -270,15 +278,10 @@ fn increases<'a>(list: &'a CallList, listed: &[CountedCall<'_>]) -> Vec<Rise<'a>
             }
         }
         let same_series = (prior.offset != 0 || reading.offset == start)
-            && !listed.iter().any(|call| {
-                let at = call.at.timestamp_nanos_opt().expect("a joined call");
-                at > prior.at
-                    && at <= reading.at
-                    && call
-                        .cell
-                        .model
-                        .as_ref()
-                        .is_some_and(|m| !same_model(m, &reading.model))
+            && !listed.iter().any(|(usage, model)| {
+                usage.at > prior.at
+                    && usage.at <= reading.at
+                    && model.is_some_and(|m| !same_model(m, &reading.model))
             });
         if tokens != Tokens::default() {
             rises.push(Rise {
