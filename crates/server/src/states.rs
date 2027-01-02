@@ -102,12 +102,7 @@ impl SessionStateTable {
     pub(crate) fn now(app: &App, tenant: TenantId, caller: Caller) -> Self {
         // Capture the feed position first. A racing change can repeat, but cannot be missed.
         let last_event_id = app.live.latest_id().to_string();
-        let table = if tenant == app.states.0 {
-            Arc::clone(&app.states.1.borrow())
-        } else {
-            Arc::default()
-        };
-        Self::new(&table, last_event_id, caller, &app.deletions.listed())
+        Self::new(&app.state_table(tenant), last_event_id, caller)
     }
 
     /// The sessions a person started that wait for them, `None` before the first pass, and how
@@ -135,16 +130,10 @@ impl SessionStateTable {
         ((self.number > 0).then_some(self.sessions), unseen)
     }
 
-    fn new(
-        table: &StateTable,
-        last_event_id: String,
-        caller: Caller,
-        list: &scry_pipeline::Listed,
-    ) -> Self {
+    fn new(table: &StateTable, last_event_id: String, caller: Caller) -> Self {
         let sessions = table
             .sessions
             .iter()
-            .filter(|(id, session)| visible(list, **id, session.root, &session.state))
             .map(|(id, session)| {
                 let mut state = DisplayState::from(&session.state);
                 if caller.require_content_permission().is_err() {
@@ -166,6 +155,37 @@ impl SessionStateTable {
             last_event_id,
             sessions,
         }
+    }
+}
+
+pub(crate) struct LocalStates {
+    pub(crate) tenant: TenantId,
+    pub(crate) tables: watch::Receiver<Arc<StateTable>>,
+    pub(crate) agent: Arc<SessionStates>,
+}
+
+impl App {
+    /// The current states of `tenant`'s sessions, without the deleted ones.
+    pub(crate) fn state_table(&self, tenant: TenantId) -> Arc<StateTable> {
+        if tenant != self.states.tenant {
+            return Arc::default();
+        }
+        let mut table = Arc::clone(&self.states.tables.borrow());
+        let listed = self.deletions.listed();
+        let is_visible = |id: SessionId, session: &scry_agent::LiveSession| {
+            visible(&listed, id, session.root, &session.state)
+        };
+        if !table
+            .sessions
+            .iter()
+            .all(|(id, session)| is_visible(*id, session))
+        {
+            let table = Arc::make_mut(&mut table);
+            table
+                .sessions
+                .retain(|id, session| is_visible(*id, session));
+        }
+        table
     }
 }
 
@@ -194,7 +214,7 @@ pub(crate) fn start(
     events: &broadcast::Sender<LiveEvent>,
     tracker: &tokio_util::task::TaskTracker,
     cancel: &CancellationToken,
-) -> (TenantId, watch::Receiver<Arc<StateTable>>) {
+) -> LocalStates {
     // Restoring waits must not delay the listeners or prevent the collector starting.
     let store = Arc::clone(stores);
     let evidence = Arc::clone(states);
@@ -204,10 +224,37 @@ pub(crate) fn start(
             let query = scry_feature_attention::open_waits(tenant, crate::link::now()).ok()?;
             store.clickhouse.fetch(&query).await.ok()
         };
-        let waits = tokio::select! {
-            () = stop.cancelled() => return,
-            result = tokio::time::timeout(std::time::Duration::from_secs(1), restore) => result.ok().flatten(),
+        let restore_looks = async {
+            #[derive(serde::Deserialize)]
+            struct Look {
+                session_id: scry_schema::SessionId,
+                since: String,
+            }
+            // The agent restores one day of files. A question that closed itself must
+            // not reappear on restart just because its file arrives after the seed.
+            let query = scry_query::CompiledQuery::<Look>::new(
+                "SELECT split_part(fingerprint, ':', 2) AS session_id, split_part(fingerprint, ':went_on:', 2) AS since \
+                 FROM inbox_acknowledgements WHERE fingerprint ~ '^attention[.]wait:[0-9a-f]{32}:went_on:' \
+                 AND acknowledged_at >= now() - interval '1 day' ORDER BY fingerprint",
+                vec![],
+            );
+            store.postgres.fetch(tenant, &query).await
         };
+        let timeout = std::time::Duration::from_secs(1);
+        let (waits, looks) = tokio::select! {
+            () = stop.cancelled() => return,
+            result = async { tokio::join!(tokio::time::timeout(timeout, restore), tokio::time::timeout(timeout, restore_looks)) } => result,
+        };
+        if let Ok(Ok(looks)) = looks {
+            for look in looks {
+                if let Ok(since) = look.since.parse() {
+                    evidence.looked(look.session_id, since);
+                }
+            }
+        } else {
+            tracing::warn!("could not restore acknowledgement times for timed-out questions");
+        }
+        let waits = waits.ok().flatten();
         if waits.is_none() {
             tracing::warn!("could not restore open permission requests, using live evidence");
         }
@@ -226,7 +273,11 @@ pub(crate) fn start(
         events.clone(),
         cancel.clone(),
     ));
-    (tenant, tables)
+    LocalStates {
+        tenant,
+        tables,
+        agent: Arc::clone(states),
+    }
 }
 
 async fn changes(

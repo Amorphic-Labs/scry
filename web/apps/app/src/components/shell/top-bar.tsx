@@ -11,9 +11,9 @@ import ArrowLeftIcon from "lucide-react/icons/arrow-left";
 import BellIcon from "lucide-react/icons/bell";
 import MenuIcon from "lucide-react/icons/menu";
 import SearchIcon from "lucide-react/icons/search";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { FiringAlertsPanel } from "#/components/firing-alerts-panel";
-import { isActionableAlert } from "#/lib/inbox";
+import { isActionableItem } from "#/lib/inbox";
 import { defaultWindowInboxOptions, INBOX_POLL_MS } from "#/lib/inbox-queries";
 import { useIsBelow } from "#/lib/breakpoints";
 import { HotkeyKeys } from "./hotkey-keys";
@@ -148,6 +148,7 @@ export function TopBar({
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const isNarrow = useIsBelow("lg");
   const alertId = useId();
+  const notifications = useRef<HTMLDivElement>(null);
   const pagesAlertId = useId();
   // Home preloads the inbox. Elsewhere keep it out of the phone's initial reads and
   // start at the first poll, even if the reader changes pages before then.
@@ -279,8 +280,17 @@ export function TopBar({
           </TooltipTrigger>
           <TooltipContent>Notifications</TooltipContent>
         </Tooltip>
-        <PopoverContent variant="flush" align="end" positionMethod="fixed" className="w-120">
-          <FiringAlertsPanel title="Needs action" rowLimit={6} />
+        {/* Focusing the first control would open the coverage tip over the list. */}
+        <PopoverContent
+          ref={notifications}
+          initialFocus={notifications}
+          tabIndex={0}
+          variant="flush"
+          align="end"
+          positionMethod="fixed"
+          className="w-120"
+        >
+          <FiringAlertsPanel title="Needs action" rowLimit={6} notifications={notifications} />
         </PopoverContent>
       </Popover>
     </header>
@@ -294,12 +304,12 @@ function AlertDot({ isEnabled }: { isEnabled: boolean }) {
     enabled: isEnabled,
     refetchInterval: INBOX_POLL_MS,
   });
-  const count = inbox.data?.data.items.filter(isActionableAlert).length ?? 0;
+  const count = inbox.data?.data.items.filter(isActionableItem).length ?? 0;
   if (count === 0) return null;
   return (
     <span className="size-1.5 rounded-full bg-critical ring-1 ring-background">
       <span className="sr-only">
-        {count} {count === 1 ? "alert" : "alerts"} firing
+        {count} {count === 1 ? "item needs action" : "items need action"}
       </span>
     </span>
   );

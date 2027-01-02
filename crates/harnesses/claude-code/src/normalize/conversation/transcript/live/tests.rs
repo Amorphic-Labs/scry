@@ -60,12 +60,23 @@ fn questions_plans_timeouts_and_interrupts_follow_the_turn() {
         SessionState::NeedsApproval { .. }
     ));
     feed(&mut file, result_line(&json!({})));
-    feed(&mut file, call("AskUserQuestion"));
+    let mut question = call("AskUserQuestion");
+    question["message"]["content"][0]["input"] =
+        json!({"questions":[{"question":"Which branch?"}]});
+    feed(&mut file, question);
+    assert_eq!(
+        file.question(&state_after_write(&file)),
+        Some("Which branch?")
+    );
     assert!(matches!(
         state_after_write(&file),
         SessionState::AskedQuestion { .. }
     ));
     feed(&mut file, result_line(&json!({"afkTimeoutMs":3000})));
+    assert_eq!(
+        file.question(&state_after_write(&file)),
+        Some("Which branch?")
+    );
     assert!(matches!(
         state_after_write(&file),
         SessionState::WentOn { .. }

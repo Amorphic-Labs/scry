@@ -154,6 +154,7 @@
       "sql": "WITH last_tool_calls AS (\n    SELECT session_id, max(ts) AS last_called_at FROM tool_calls GROUP BY session_id)\nSELECT lower(hex(call.session_id)) AS session_id, lower(hex(call.tool_call_id)) AS tool_call_id,\n    call.harness AS harness, call.tool AS tool, call.ts AS started_at,\n    intDiv(dateDiff('second', call.ts, fromUnixTimestamp64Nano(toInt64(getSetting('SQL_scry_to')), 'UTC')), 60) AS running_minutes\nFROM tool_calls AS call\nINNER JOIN last_tool_calls ON last_tool_calls.session_id = call.session_id\nWHERE call.end_time IS NULL\n  AND call.category NOT IN ('agent_message', 'question', 'schedule', 'plan')\n  AND call.ts = last_tool_calls.last_called_at\n  AND running_minutes >= {running_minutes_min:UInt32}"
     },
     "range_seconds": 86400,
+    "requires_state": "working",
     "setting_key": null,
     "trigger_after_runs": 1,
     "trigger_from_runs": 1

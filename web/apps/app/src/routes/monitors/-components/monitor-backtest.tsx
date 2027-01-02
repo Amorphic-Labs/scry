@@ -95,6 +95,7 @@ function spanOptions(everySeconds: number, estimate: SpanEstimate | null): SpanO
 }
 
 interface MonitorBacktestProps {
+  requiresWorking: boolean;
   /** The draft's period. */
   everySeconds: number;
   /** The draft as it stands, as text, so an edit since a backtest marks its result out of date. */
@@ -111,7 +112,12 @@ interface MonitorBacktestProps {
  * an edit: what the runs found, the alerts they would have opened, on the overview's run track.
  * Nothing is saved.
  */
-export function MonitorBacktest({ everySeconds, draftKey, prepareRequest }: MonitorBacktestProps) {
+export function MonitorBacktest({
+  requiresWorking,
+  everySeconds,
+  draftKey,
+  prepareRequest,
+}: MonitorBacktestProps) {
   const backtest = useBacktestMonitor();
   const dataLabel = useSyncExternalStore(noLabelChanges, backtestDataLabel);
   // The draft and span the shown result or refusal answered.
@@ -202,6 +208,12 @@ export function MonitorBacktest({ everySeconds, draftKey, prepareRequest }: Moni
   return (
     <Panel
       title="Backtest"
+      {...(requiresWorking
+        ? {
+            partialCoverage:
+              "Backtests ignore live session state. Agent stuck can match a session that was waiting for you.",
+          }
+        : {})}
       context={`${dataLabel}, ${span.runCount.toLocaleString("en-US")} runs every ${secondsText(everySeconds)}`}
       body="flush"
       emptySize="compact"

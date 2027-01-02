@@ -1,7 +1,10 @@
 import type { InboxItemOutput } from "@scry/api/model";
-import { useQuery } from "@tanstack/react-query";
+import { getInboxQueryKey, useLooked } from "@scry/api/endpoints/attention/attention";
+import { getListAlertsQueryKey } from "@scry/api/endpoints/monitors/monitors";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import type { RefObject } from "react";
 import { TruncatedText } from "#/components/ui/truncated-text";
 import { Panel } from "#/components/ui/panel";
 import {
@@ -32,12 +35,12 @@ import { InboxItemSheet } from "#/components/inbox-item-sheet";
 import { SEVERITY_LABELS } from "#/lib/monitor-rows";
 import { HeadedSkeleton } from "#/components/headed-skeleton";
 
-/** An inbox item that is a firing alert. */
+/** A wait or firing alert with its row tint. */
 interface FiringItem extends InboxItemOutput {
   readonly severity: "warning" | "critical";
 }
 
-/** The firing alerts no one has acknowledged or muted, critical first, then the oldest. */
+/** Unmuted waits and firing alerts needing attention, critical first, then the oldest. */
 function firingItems(items: readonly InboxItemOutput[]): FiringItem[] {
   return items
     .flatMap((item) => {
@@ -72,10 +75,14 @@ function groupLabel(
   sharedLabels: ReadonlySet<string>,
   accountNames: AccountDisplayNames,
 ): string {
-  const detail = itemDetail(item, { accountNames });
+  const detail =
+    item.detail.kind === "wait"
+      ? (item.detail.tool ?? item.detail.question ?? "")
+      : itemDetail(item, { accountNames });
   if (item.session === null) return detail;
   const label = sessionLabel(item);
   const session = sharedLabels.has(label) ? item.session.id : label;
+  if (item.detail.kind === "wait") return detail === "" ? session : `${detail} · ${session}`;
   return [detail, `session ${session}`].filter((part) => part !== "").join(", ");
 }
 
@@ -87,6 +94,8 @@ function firingSub(count: number): string {
 
 interface FiringAlertsPanelProps {
   title: string;
+  /** A seen wait loses its row, so return focus to the bell's panel instead. */
+  notifications?: RefObject<HTMLDivElement | null>;
   /**
    * How many alerts it lists before "All in Monitors" hands over, as the header bell does;
    * null lists every one, as Monitors' Firing does.
@@ -95,18 +104,43 @@ interface FiringAlertsPanelProps {
 }
 
 /**
- * The firing alerts no one has acknowledged or muted, one row per alert's group, each opening its
- * item's sheet to acknowledge or mute.
+ * The actionable inbox, one row per wait or alert group. Opening a wait marks it as seen.
  */
-export function FiringAlertsPanel({ title, rowLimit }: FiringAlertsPanelProps) {
+export function FiringAlertsPanel({ title, rowLimit, notifications }: FiringAlertsPanelProps) {
   const inbox = useQuery({ ...defaultWindowInboxOptions(), refetchInterval: INBOX_POLL_MS });
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [opened, setOpened] = useState<InboxItemOutput | null>(null);
+  const client = useQueryClient();
+  const looked = useLooked({
+    mutation: {
+      onSuccess: () =>
+        Promise.all([
+          client.invalidateQueries({ queryKey: getInboxQueryKey() }),
+          client.invalidateQueries({ queryKey: getListAlertsQueryKey() }),
+        ]),
+    },
+  });
+  const openItem = (item: InboxItemOutput) => {
+    setOpened(item);
+    if (item.detail.kind === "wait" && item.session !== null) {
+      looked.mutate({
+        sessionId: item.session.id,
+        params: { since: item.opened_at, episode: item.id },
+      });
+    }
+  };
+  const coverage = looked.isError
+    ? "Couldn’t mark this wait as seen. Open it again to retry."
+    : inbox.data?.data.wait_coverage;
   const items = inbox.data?.data.items ?? null;
   const firing = items === null ? null : firingItems(items);
   const visibleFiring = firing === null ? [] : firing.slice(0, rowLimit ?? undefined);
   const sharedLabels = sharedSessionLabels(firing ?? []);
   const nowMs = inbox.dataUpdatedAt;
-  const selected = items?.find((item) => item.id === selectedId) ?? null;
+  // Looking removes a wait from the list. Keep its sheet open so the person can read it.
+  const selected =
+    items?.find((item) => item.id === opened?.id) ??
+    (opened?.detail.kind === "wait" ? opened : null);
+  const waitCount = firing?.filter((item) => item.detail.kind === "wait").length ?? 0;
   const hints = useQuotaAccountNames({
     isEnabled:
       visibleFiring.some(hasAccountAlert) || (selected !== null && hasAccountAlert(selected)),
@@ -116,10 +150,14 @@ export function FiringAlertsPanel({ title, rowLimit }: FiringAlertsPanelProps) {
     <>
       <Panel
         title={title}
+        {...(coverage != null ? { partialCoverage: coverage } : {})}
         {...(firing === null
           ? {}
           : {
-              sub: firingSub(firing.length),
+              sub:
+                waitCount === 0
+                  ? firingSub(firing.length)
+                  : `${waitCount} waiting · ${firingSub(firing.length - waitCount)}`,
             })}
         {...(firing !== null &&
         rowLimit !== null &&
@@ -161,7 +199,7 @@ export function FiringAlertsPanel({ title, rowLimit }: FiringAlertsPanelProps) {
                     key={item.id}
                     className="relative"
                     level={item.severity}
-                    isSelected={item.id === selectedId}
+                    isSelected={item.id === opened?.id}
                   >
                     <TableCell>
                       <span className="flex min-w-0 flex-col gap-0.5 py-1.5 @2xl/table:flex-row @2xl/table:items-baseline @2xl/table:gap-1.5 @2xl/table:py-0">
@@ -171,7 +209,7 @@ export function FiringAlertsPanel({ title, rowLimit }: FiringAlertsPanelProps) {
                             <button
                               type="button"
                               aria-label={group === "" ? item.title : `${item.title}, ${group}`}
-                              onClick={() => setSelectedId(item.id)}
+                              onClick={() => openItem(item)}
                             />
                           }
                           variant="row-link"
@@ -189,7 +227,9 @@ export function FiringAlertsPanel({ title, rowLimit }: FiringAlertsPanelProps) {
                     <TableCell>
                       <Status
                         level={item.severity}
-                        label={SEVERITY_LABELS[item.severity]}
+                        label={
+                          item.detail.kind === "wait" ? "Waiting" : SEVERITY_LABELS[item.severity]
+                        }
                         size="xs"
                       />
                     </TableCell>
@@ -213,11 +253,14 @@ export function FiringAlertsPanel({ title, rowLimit }: FiringAlertsPanelProps) {
         <InboxItemSheet
           key={selected.id}
           item={selected}
+          {...(selected.detail.kind === "wait" && notifications
+            ? { finalFocus: notifications }
+            : {})}
           accountNames={accountNames}
           nowMs={nowMs}
           // Over the page's content beside the panel, which isn't the list it details.
           modal="trap-focus"
-          onClose={() => setSelectedId(null)}
+          onClose={() => setOpened(null)}
         />
       )}
     </>

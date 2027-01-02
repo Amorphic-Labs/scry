@@ -60,6 +60,13 @@ pub struct StartedWork {
     pub output: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileRequest {
+    at: Time,
+    kind: FileAsk,
+    question: Option<Box<str>>,
+}
+
 /// One session file folded in file order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnFold {
@@ -70,9 +77,9 @@ pub struct TurnFold {
     last_line: Option<Time>,
     message: Option<NativeId>,
     progress: Option<Time>,
-    asks: BTreeMap<NativeId, (Time, FileAsk)>,
+    asks: BTreeMap<NativeId, FileRequest>,
     done: BTreeSet<NativeId>,
-    went_on: Option<Time>,
+    went_on: Option<(Time, Option<Box<str>>)>,
     pending: BTreeMap<NativeId, (OwnWorkKind, Option<Box<str>>)>,
     work: BTreeMap<NativeId, (StartedWork, Time)>,
     tasks: BTreeMap<NativeId, NativeId>,
@@ -110,7 +117,7 @@ impl TurnFold {
         self.pending.clear();
         // The new prompt supersedes every permission request from the preceding turn.
         self.done.clear();
-        self.asks.retain(|_, (_, ask)| *ask == FileAsk::Later);
+        self.asks.retain(|_, ask| ask.kind == FileAsk::Later);
         if by == Some(TurnStarter::Person) {
             self.went_on = None;
         }
@@ -130,27 +137,54 @@ impl TurnFold {
         self.message = None;
     }
     /// Records a question or plan until its call returns.
-    pub fn ask(&mut self, at: Time, call: NativeId, ask: FileAsk) {
+    pub fn ask(&mut self, at: Time, call: NativeId, ask: FileAsk, question: Option<&str>) {
         self.line(at);
-        self.asks.entry(call).or_insert((at, ask));
+        self.asks.entry(call).or_insert_with(|| FileRequest {
+            at,
+            kind: ask,
+            question: question.filter(|s| s.len() <= 4096).map(Into::into),
+        });
+    }
+    // A process can report the same question a little later than its file.
+    fn open_ask(&self) -> Option<(&NativeId, &FileRequest)> {
+        self.asks
+            .iter()
+            .filter(|(_, ask)| (ask.kind == FileAsk::Later) == self.end.is_some())
+            .min_by_key(|(_, ask)| ask.at)
+    }
+    /// The call behind the open question or plan. Parallel calls can share a timestamp.
+    pub fn waiting_call(&self) -> Option<&NativeId> {
+        self.open_ask().map(|(call, _)| call)
+    }
+    /// The question behind this state, before masking. A timeout keeps the original question.
+    pub fn question(&self, state: &SessionState) -> Option<&str> {
+        match state {
+            SessionState::AskedQuestion { .. } => self.open_ask()?.1.question.as_deref(),
+            SessionState::WentOn { .. } => self.went_on.as_ref()?.1.as_deref(),
+            _ => None,
+        }
     }
     /// Closes an asynchronous question on the next user message.
     pub fn user_message(&mut self, at: Time) {
         self.line(at);
         self.progress = Some(at);
-        self.asks.retain(|_, (_, ask)| *ask != FileAsk::Later);
+        self.asks.retain(|_, ask| ask.kind != FileAsk::Later);
     }
     /// Matches a result to its own tool call, including a permission hook's call.
     pub fn answer(&mut self, at: Time, call: &NativeId, answer: Answer) {
         self.line(at);
         self.done.insert(call.clone());
-        if let Some((_, ask)) = self.asks.get(call)
-            && *ask != FileAsk::Later
+        if self
+            .asks
+            .get(call)
+            .is_some_and(|ask| ask.kind == FileAsk::Later)
         {
-            self.asks.remove(call);
-            if answer == Answer::TimedOut {
-                self.went_on = Some(at);
-            }
+            return;
+        }
+        if let Some(ask) = self.asks.remove(call)
+            && answer == Answer::TimedOut
+        {
+            self.went_on = Some((at, ask.question));
         }
     }
     /// Keeps a tool's description until its result says whether it ran in the background.
@@ -193,7 +227,7 @@ impl TurnFold {
     pub fn end(&mut self, at: Time, end: TurnEnding) {
         self.line(at);
         self.end = Some((at, end));
-        self.asks.retain(|_, (_, ask)| *ask == FileAsk::Later);
+        self.asks.retain(|_, ask| ask.kind == FileAsk::Later);
     }
 }
 
@@ -201,7 +235,13 @@ impl TurnFold {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HookFact {
     /// A wait keyed by its stored event id, time, optional call and tool-input digest.
-    Ask(EventId, Time, Option<NativeId>, Option<Sha256Hash>),
+    Ask(
+        EventId,
+        Time,
+        Option<NativeId>,
+        Option<Sha256Hash>,
+        Option<Box<str>>,
+    ),
     /// A tool invocation and the digest shared with its permission request.
     Opened(NativeId, Time, Sha256Hash),
     /// The call has returned.
@@ -223,9 +263,16 @@ impl HookFact {
         call: Option<NativeId>,
         digest: Option<Sha256Hash>,
         wakes: u32,
+        tool: Option<&str>,
     ) -> Self {
         match event {
-            "PermissionRequest" => Self::Ask(wait, at, call, digest),
+            "PermissionRequest" => Self::Ask(
+                wait,
+                at,
+                call,
+                digest,
+                tool.filter(|name| name.len() <= 256).map(Into::into),
+            ),
             "PreToolUse" => call
                 .zip(digest)
                 .map_or(Self::Observed, |(id, digest)| Self::Opened(id, at, digest)),
@@ -241,11 +288,19 @@ impl HookFact {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Permission {
+    at: Time,
+    call: Option<NativeId>,
+    digest: Option<Sha256Hash>,
+    tool: Option<Box<str>>,
+}
+
 /// Hook evidence joined by maximum and union, independent of delivery order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HookFold {
     seen: bool,
-    asks: BTreeMap<EventId, (Time, Option<NativeId>, Option<Sha256Hash>)>,
+    asks: BTreeMap<EventId, Permission>,
     opened: BTreeMap<Sha256Hash, BTreeSet<(Time, NativeId)>>,
     done: BTreeMap<NativeId, Time>,
     prompt: Option<Time>,
@@ -260,11 +315,17 @@ impl HookFold {
         match hook {
             HookFact::Ask(_, at, ..) | HookFact::Opened(_, at, _) | HookFact::Done(_, at)
                 if Some(at) < progress => {}
-            HookFact::Ask(id, at, call, digest) => {
-                let ask = self.asks.entry(id).or_insert((at, None, None));
-                ask.0 = ask.0.min(at);
-                ask.1 = ask.1.take().max(call);
-                ask.2 = ask.2.max(digest);
+            HookFact::Ask(id, at, call, digest, tool) => {
+                let ask = self.asks.entry(id).or_insert(Permission {
+                    at,
+                    call: None,
+                    digest: None,
+                    tool: None,
+                });
+                ask.at = ask.at.min(at);
+                ask.call = ask.call.take().max(call);
+                ask.digest = ask.digest.max(digest);
+                ask.tool = ask.tool.take().max(tool);
             }
             HookFact::Opened(call, at, digest) => {
                 self.opened.entry(digest).or_default().insert((at, call));
@@ -287,7 +348,7 @@ impl HookFold {
 
     // Discard by event time, even for results whose opening hook never arrived.
     fn discard_before(&mut self, at: Time) {
-        self.asks.retain(|_, (asked, ..)| *asked >= at);
+        self.asks.retain(|_, ask| ask.at >= at);
         self.done.retain(|_, ended| *ended >= at);
         self.opened.retain(|_, calls| {
             calls.retain(|(opened, _)| *opened >= at);
@@ -295,7 +356,27 @@ impl HookFold {
         });
     }
 
+    /// The open permission request and its tool, before masking.
+    pub fn approval(
+        &self,
+        file: Option<&TurnFold>,
+        live: Option<&LiveReading>,
+        now: Time,
+    ) -> Option<(EventId, Option<&str>)> {
+        let (id, ask) = self.open_permission(file.unwrap_or(&TurnFold::default()), live, now)?;
+        Some((id, ask.tool.as_deref()))
+    }
+
     fn wait(&self, file: &TurnFold, live: Option<&LiveReading>, now: Time) -> Option<Time> {
+        self.open_permission(file, live, now).map(|(_, ask)| ask.at)
+    }
+
+    fn open_permission(
+        &self,
+        file: &TurnFold,
+        live: Option<&LiveReading>,
+        now: Time,
+    ) -> Option<(EventId, &Permission)> {
         // A delayed hook can be stamped after the terminal line. Only a new
         // prompt or a process actually waiting can reopen a finished turn.
         if let Some((end, _)) = file.end
@@ -311,28 +392,35 @@ impl HookFold {
             .max(file.end.map(|e| e.0));
         let grace = TimeDelta::milliseconds(500);
         self.asks
-            .values()
-            .filter_map(|(at, call, digest)| {
-                if Some(*at) < progress
-                    || (now - *at <= grace && !live.is_some_and(|r| r.status.is_wait()))
-                    || live.is_some_and(|r| {
-                        r.can_see_waits && r.at - *at > grace && !r.status.is_wait()
-                    })
-                {
-                    return None;
-                }
-                let call = call.as_ref().or_else(|| {
-                    self.opened
-                        .get(&(*digest)?)?
-                        .iter()
-                        .rev()
-                        .find(|(opened, _)| opened <= at)
-                        .map(|(_, call)| call)
-                });
-                (!call.is_some_and(|id| self.done.contains_key(id) || file.done.contains(id)))
-                    .then_some(*at)
-            })
-            .min()
+            .iter()
+            .filter_map(
+                |(
+                    &id,
+                    ask @ Permission {
+                        at, call, digest, ..
+                    },
+                )| {
+                    if Some(*at) < progress
+                        || (now - *at <= grace && !live.is_some_and(|r| r.status.is_wait()))
+                        || live.is_some_and(|r| {
+                            r.can_see_waits && r.at - *at > grace && !r.status.is_wait()
+                        })
+                    {
+                        return None;
+                    }
+                    let call = call.as_ref().or_else(|| {
+                        self.opened
+                            .get(&(*digest)?)?
+                            .iter()
+                            .rev()
+                            .find(|(opened, _)| opened <= at)
+                            .map(|(_, call)| call)
+                    });
+                    (!call.is_some_and(|id| self.done.contains_key(id) || file.done.contains(id)))
+                        .then_some((id, ask))
+                },
+            )
+            .min_by_key(|(_, ask)| ask.at)
     }
 }
 
@@ -431,20 +519,17 @@ pub fn session_state(facts: &StateFacts<'_>, now: Time) -> SessionState {
         if let Some(since) = hook {
             return approval(since);
         }
-        if let Some(&(since, ask)) = file
-            .asks
-            .values()
-            .filter(|(_, a)| *a != FileAsk::Later)
-            .min_by_key(|(t, _)| *t)
+        if let Some((_, ask)) = file.open_ask()
+            && ask.kind != FileAsk::Later
         {
-            return if ask == FileAsk::Plan {
-                approval(since)
+            return if ask.kind == FileAsk::Plan {
+                approval(ask.at)
             } else {
-                question(since)
+                question(ask.at)
             };
         }
     }
-    if let Some(since) = file.went_on
+    if let Some((since, _)) = file.went_on
         && facts.looked_at.is_none_or(|at| at < since)
     {
         return SessionState::WentOn { since };
@@ -482,8 +567,8 @@ pub fn session_state(facts: &StateFacts<'_>, now: Time) -> SessionState {
             if alive && let Some(state) = own_work(file, facts.hooks, since, now) {
                 return state;
             }
-            if let Some(&(at, FileAsk::Later)) = file.asks.values().min_by_key(|(t, _)| *t) {
-                return question(at);
+            if let Some((_, ask)) = file.open_ask() {
+                return question(ask.at);
             }
             SessionState::Finished { since }
         }

@@ -83,7 +83,17 @@ export const AlertList = zod.object({
   "since": zod.iso.datetime({"offset":true}).describe('The monitor\'s last change.')
 }).describe('A person turned it off, so it never runs.')]).describe('Where it stands.'),
   "subject": zod.string().describe('What the alert is about, as the inbox mutes it: the monitor, `monitor:<id>`.')
-}).describe('A monitor\'s state, or one of its groups\'. The live feed\'s `alert` event carries one for each\nfiring and resolution.')).describe('Firing first, then pending, resolved, ok, waiting, snoozed and disabled, each by monitor\nname and group.')
+}).describe('A monitor\'s state, or one of its groups\'. The live feed\'s `alert` event carries one for each\nfiring and resolution.')).describe('Firing first, then pending, resolved, ok, waiting, snoozed and disabled, each by monitor\nname and group.'),
+  "wait_coverage": zod.string().nullish().describe('Which waits this agent can observe.'),
+  "waits": zod.array(zod.object({
+  "detail": zod.string().nullable().describe('Tool or question. Absent without permission or when the source gives only a state.'),
+  "harness": zod.string(),
+  "id": zod.string().describe('Identifies this occurrence even when two calls start together.'),
+  "label": zod.string(),
+  "session_id": zod.string(),
+  "since": zod.iso.datetime({"offset":true}),
+  "wait_kind": zod.enum(['permission', 'user_input', 'hit_limit', 'went_on']).describe('Why a session asks for attention.')
+}).describe('A wait observed locally, independent of whether its session has reached storage.')).optional().describe('Open waits reported by the local agent, separate from monitor episodes.')
 }).describe('Every monitor\'s state: one per open alert of a monitor that runs, and one for each other\nmonitor.')
 
 export type AlertList = zod.input<typeof AlertList>;

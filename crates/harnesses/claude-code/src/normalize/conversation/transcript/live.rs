@@ -140,8 +140,15 @@ fn tool(fold: &mut TurnFold, at: DateTime<Utc>, block: &Value) {
         return;
     };
     let kind = match block["name"].as_str() {
-        Some("AskUserQuestion") => return fold.ask(at, call, FileAsk::Question),
-        Some("ExitPlanMode") => return fold.ask(at, call, FileAsk::Plan),
+        Some("AskUserQuestion") => {
+            return fold.ask(
+                at,
+                call,
+                FileAsk::Question,
+                block["input"]["questions"][0]["question"].as_str(),
+            );
+        }
+        Some("ExitPlanMode") => return fold.ask(at, call, FileAsk::Plan, None),
         Some("Bash") => OwnWorkKind::Command,
         Some("Agent" | "Task") => OwnWorkKind::Subagent,
         Some("Monitor") => OwnWorkKind::Monitor,

@@ -1080,6 +1080,10 @@ impl MonitorPass<'_> {
     /// leaves every alert as it is, and a write that fails is retried on the next run. The run
     /// is recorded in `core_monitor_run`, after a certified match monitor's run keeps its rows.
     async fn run(&self, source: &Source<'_>, due_at: DateTime<Utc>, open: Vec<StoredAlert>) {
+        // Before the first snapshot, absence would resolve every open alert for a full period.
+        if self.monitor.requires_state.is_some() && self.app.state_table(self.tenant).number == 0 {
+            return;
+        }
         let range = self.range();
         // A first load or a deletion can leave a counted monitor without a table. Keep
         // its run due for the next pass instead of skipping a whole alerting period.
@@ -1107,7 +1111,10 @@ impl MonitorPass<'_> {
                 return;
             }
         }
-        let Readings { answer, earlier } = match result {
+        let Readings {
+            mut answer,
+            earlier,
+        } = match result {
             Ok(readings) => readings,
             Err(err) => {
                 debug!(monitor_id = %self.monitor.id, error = &err as &dyn Error, "monitor's query failed");
@@ -1119,6 +1126,24 @@ impl MonitorPass<'_> {
                 return;
             }
         };
+        // Filter before grouping so the run log, alert transitions and kept matches agree.
+        // Backtests cannot reconstruct a process's live state at an earlier time.
+        if let Some(required) = self.monitor.requires_state
+            && let Some(column) = answer.columns.iter().position(|name| name == "session_id")
+        {
+            let table = self.app.state_table(self.tenant);
+            answer.rows.retain(|row| {
+                row.get(column)
+                    .and_then(Value::as_str)
+                    .and_then(|id| id.parse::<scry_schema::SessionId>().ok())
+                    .and_then(|id| table.sessions.get(&id))
+                    .is_some_and(|session| match required {
+                        super::RequiredState::Working => {
+                            matches!(session.state, scry_schema::SessionState::Working { .. })
+                        }
+                    })
+            });
+        }
         let KeyedRows { groups, row_groups } = match keyed_rows(self.monitor, &answer) {
             Ok(keyed) => keyed,
             // Judging rows the groups can't key would resolve alerts on groups no row was read

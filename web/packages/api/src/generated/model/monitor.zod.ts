@@ -79,6 +79,7 @@ export const Monitor = zod.object({
   "sql": zod.string().describe('The statement, without a FORMAT clause.')
 }).describe('One ClickHouse SELECT over the views and tables `query_sql` reads, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('What it reads.'),
   "range_seconds": zod.int().min(1).max(monitorRangeSecondsMax).describe('The range the query reads, ending `delay_seconds` before each run.'),
+  "requires_state": zod.union([zod.enum(['working']).describe('Only live runs require the session to be in this state. Backtests ignore it.'),zod.null()]).optional(),
   "setting_key": zod.string().nullable().describe('The harness setting a `setup` monitor is about, as its setting check names it\n(`OTEL_LOG_TOOL_DETAILS`, `otel.log_user_prompt`), whose description the harness gives;\nnull for every other category.'),
   "trigger_after_runs": zod.int().min(1).max(monitorTriggerAfterRunsMax).describe('How many of its last `trigger_from_runs` runs a group must cross on to fire; equal to\n`trigger_from_runs` to fire only once a group has crossed throughout.'),
   "trigger_from_runs": zod.int().min(1).max(monitorTriggerFromRunsMax).describe('How many of its latest runs the trigger counts, this one included.')

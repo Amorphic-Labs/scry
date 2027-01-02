@@ -152,7 +152,7 @@ export const MonitorBacktest = zod.object({
 }).describe('One run of a monitor.')).describe('Each run of the monitor\'s own schedule over the span, oldest first, as the runs list shows\na run. A run\'s `ran_at` is its due time, since it never ran then.'),
   "span_seconds": zod.int().min(monitorBacktestSpanSecondsMin).describe('The span it replayed, ending at its last run, in seconds: its runs times the monitor\'s\nperiod.'),
   "time_budget_ms": zod.int().min(monitorBacktestTimeBudgetMsMin).max(monitorBacktestTimeBudgetMsMax).describe('The time budget, in milliseconds: a span whose runs, at `probe_elapsed_ms` each, would\ntake longer is refused, as is one whose last run hasn\'t started this long after the\nrequest began.')
-}).describe('What a backtest of a draft monitor replayed.')
+}).describe('What a backtest of a draft monitor replayed. Live session state requirements\nare ignored because historical process state is unavailable.')
 
 export type MonitorBacktest = zod.input<typeof MonitorBacktest>;
 export type MonitorBacktestOutput = zod.output<typeof MonitorBacktest>;

@@ -107,6 +107,7 @@ pub(crate) fn hook_fact(
         ids.tool_call,
         payload.tool_digest(),
         wakes,
+        payload.tool_name.as_ref().map(ToolName::as_str),
     );
     Some((session, fact))
 }

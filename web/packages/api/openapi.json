@@ -3934,6 +3934,78 @@
         }
       }
     },
+    "/api/v0/sessions/{session_id}/looked": {
+      "post": {
+        "tags": ["attention"],
+        "summary": "Takes the current live wait off the inbox without answering the agent.",
+        "operationId": "looked",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "The session's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "episode",
+            "in": "query",
+            "description": "The item's id, to distinguish calls with the same opening time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "The opening time displayed by the client, when known.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The wait is no longer listed"
+          },
+          "400": {
+            "description": "Invalid session or opening time, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The write failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Live waits are still loading",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/sessions/{session_id}/messages": {
       "get": {
         "tags": ["sessions"],
@@ -5525,6 +5597,17 @@
               "$ref": "#/components/schemas/Alert"
             },
             "description": "Firing first, then pending, resolved, ok, waiting, snoozed and disabled, each by monitor\nname and group."
+          },
+          "wait_coverage": {
+            "type": ["string", "null"],
+            "description": "Which waits this agent can observe."
+          },
+          "waits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveWait"
+            },
+            "description": "Open waits reported by the local agent, separate from monitor episodes."
           }
         }
       },
@@ -7187,6 +7270,10 @@
               "$ref": "#/components/schemas/InboxItem"
             },
             "description": "Open items first, then by opening time, newest first."
+          },
+          "wait_coverage": {
+            "type": ["string", "null"],
+            "description": "Which waits this server can see. An empty list does not imply every agent is free."
           }
         }
       },
@@ -7422,6 +7509,10 @@
             "type": ["string", "null"],
             "description": "That call's MCP server; null for a call to no MCP server."
           },
+          "question": {
+            "type": ["string", "null"],
+            "description": "First question, when available and readable."
+          },
           "tool": {
             "type": ["string", "null"],
             "description": "The tool call it waits for, by the name tool semantics gives it; null when unpaired."
@@ -7442,10 +7533,15 @@
             "description": "The turn it waits in; null when its harness keys it on the session alone (Codex)."
           },
           "wait_kind": {
-            "$ref": "#/components/schemas/WaitKind",
+            "$ref": "#/components/schemas/InboxWaitKind",
             "description": "What the person is waited on for."
           }
         }
+      },
+      "InboxWaitKind": {
+        "type": "string",
+        "description": "Why a session asks for attention.",
+        "enum": ["permission", "user_input", "hit_limit", "went_on"]
       },
       "InstalledVersion": {
         "type": "object",
@@ -7620,6 +7716,37 @@
           },
           "state": {
             "$ref": "#/components/schemas/DisplayState"
+          }
+        }
+      },
+      "LiveWait": {
+        "type": "object",
+        "description": "A wait observed locally, independent of whether its session has reached storage.",
+        "required": ["id", "session_id", "harness", "since", "wait_kind", "label", "detail"],
+        "properties": {
+          "detail": {
+            "type": ["string", "null"],
+            "description": "Tool or question. Absent without permission or when the source gives only a state."
+          },
+          "harness": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "description": "Identifies this occurrence even when two calls start together."
+          },
+          "label": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "wait_kind": {
+            "$ref": "#/components/schemas/InboxWaitKind"
           }
         }
       },
@@ -8142,6 +8269,17 @@
             "maximum": 2147483647,
             "minimum": 1
           },
+          "requires_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RequiredState",
+                "description": "Only live runs require the session to be in this state. Backtests ignore it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "setting_key": {
             "type": ["string", "null"],
             "description": "The harness setting a `setup` monitor is about, as its setting check names it\n(`OTEL_LOG_TOOL_DETAILS`, `otel.log_user_prompt`), whose description the harness gives;\nnull for every other category."
@@ -8210,7 +8348,7 @@
       },
       "MonitorBacktest": {
         "type": "object",
-        "description": "What a backtest of a draft monitor replayed.",
+        "description": "What a backtest of a draft monitor replayed. Live session state requirements\nare ignored because historical process state is unavailable.",
         "required": [
           "runs",
           "alerts",
@@ -10394,6 +10532,11 @@
             "description": "The tools, as JSON text; null when the request sent none."
           }
         }
+      },
+      "RequiredState": {
+        "type": "string",
+        "description": "The live state a built-in monitor requires of a session.",
+        "enum": ["working"]
       },
       "RevealedSecrets": {
         "type": "object",

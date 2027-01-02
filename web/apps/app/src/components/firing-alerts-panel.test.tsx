@@ -1,6 +1,7 @@
 import {
   getAcknowledgeMockHandler,
   getInboxMockHandler,
+  getLookedMockHandler,
 } from "@scry/api/endpoints/attention/attention.msw";
 import { getRouteHintQueryKey, getRouteHintUrl } from "@scry/api/endpoints/quota/quota";
 import { getRouteHintMockHandler } from "@scry/api/endpoints/quota/quota.msw";
@@ -17,7 +18,7 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, expect, test } from "vite-plus/test";
 import type { AlertTargetOutput, InboxItemOutput, RouteHintOutput } from "@scry/api/model";
-import { SESSION, alertItem } from "#/lib/inbox-fixtures";
+import { SESSION, alertItem, waitItem } from "#/lib/inbox-fixtures";
 import { HOUR_MS } from "#/lib/time-range";
 import { FiringAlertsPanel } from "./firing-alerts-panel";
 
@@ -180,6 +181,47 @@ test("an alert's session that scry holds no row for reads as text, with no sessi
   expect(within(missing).queryByLabelText("Open session")).toBeNull();
   expect(within(missing).queryByRole("link", { name: unknown })).toBeNull();
   expect(within(missing).getAllByText(unknown).length).toBeGreaterThan(0);
+});
+
+test("a question and its session read separately and opening it identifies the call", async () => {
+  const wait = waitItem();
+  if (wait.detail.kind !== "wait") throw new Error("expected a wait");
+  const question = {
+    ...wait,
+    title: "Asked a question",
+    detail: { ...wait.detail, wait_kind: "user_input", question: "Keep the changes?", tool: null },
+  } satisfies InboxItemOutput;
+  let episode: string | null = null;
+  server.use(
+    getLookedMockHandler(({ request }) => {
+      episode = new URL(request.url).searchParams.get("episode");
+      server.use(getInboxMockHandler({ items: [{ ...question, id: "second" }] }));
+    }),
+  );
+  renderPanel(Notifications, [question]);
+  const label = "Keep the changes? · Fix the build";
+  expect(await screen.findByText(label)).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: `Asked a question, ${label}` }));
+  await waitFor(() => expect(episode).toBe(wait.id));
+  expect(within(await screen.findByRole("dialog")).getByText("Keep the changes?")).toBeDefined();
+});
+
+test("opening a wait marks just that episode as seen and leaves its details readable", async () => {
+  const wait = waitItem();
+  let seen: string | null = null;
+  server.use(
+    getLookedMockHandler(({ request }) => {
+      const url = new URL(request.url);
+      seen = url.pathname;
+      expect(url.searchParams.get("since")).toBe(wait.opened_at);
+      server.use(getInboxMockHandler({ items: [] }));
+    }),
+  );
+  renderPanel(Notifications, [wait]);
+  fireEvent.click(await screen.findByRole("button", { name: /Bash waits for permission/u }));
+  await waitFor(() => expect(seen).toBe(`/api/v0/sessions/${SESSION.id}/looked`));
+  await waitFor(() => expect(screen.queryByRole("table")).toBeNull());
+  expect(within(await screen.findByRole("dialog")).getByText("Bash")).toBeDefined();
 });
 
 test("Monitors' Firing lists every alert, while Home's stops at 6 and links to Monitors", async () => {

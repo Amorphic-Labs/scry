@@ -21,6 +21,7 @@ import type {
   SessionCost,
   SessionListItem,
   LiveSession,
+  LiveWait,
   SettleLoopHealth,
   StatusLine,
   Tightness,
@@ -244,24 +245,32 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   [
     "GET",
     /^\/api\/v0\/sessions\/states$/,
-    ({ world }) => {
+    ({ world, edits }) => {
       const sessions = new Map<string, LiveSession>();
+      const waits = liveWaits(world).filter(
+        (wait) =>
+          wait.wait_kind !== "went_on" ||
+          !edits.acknowledged.has(`attention.wait:${wait.session_id}`),
+      );
       for (const { summary } of world.sessions.values()) {
-        if (!summary.is_running) continue;
+        const wait = waits.find((candidate) => candidate.session_id === summary.id);
+        if (!summary.is_running && !wait) continue;
         sessions.set(summary.id, {
           harness: summary.harness,
           native_id: summary.id,
           root: summary.root_session_id,
-          state: {
-            kind: "working",
-            since: summary.start,
-            can_see_approvals: true,
-            label: "Working",
-            short: "Working",
-            icon: "live_dot",
-            tone: "running",
-            needs_person: false,
-          },
+          state: wait
+            ? waitState(wait)
+            : {
+                kind: "working",
+                since: summary.start,
+                can_see_approvals: true,
+                label: "Working",
+                short: "Working",
+                icon: "live_dot",
+                tone: "running",
+                needs_person: false,
+              },
         });
       }
       return {
@@ -311,7 +320,34 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   ["GET", /^\/api\/v0\/usage\/work$/, workCosts],
   ["GET", /^\/api\/v0\/tools\/error-groups$/, errorGroupList],
   ["GET", /^\/api\/v0\/changes$/, changeMarkerList],
-  ["GET", /^\/api\/v0\/alerts$/, ({ world }) => ({ body: { alerts: world.alerts } })],
+  [
+    "GET",
+    /^\/api\/v0\/alerts$/,
+    ({ world, edits }) => ({
+      body: {
+        alerts: world.alerts,
+        waits: unacknowledgedWaits(world, edits),
+        wait_coverage: WAIT_COVERAGE,
+      },
+    }),
+  ],
+  [
+    "POST",
+    new RegExp(`^/api/v0/sessions/${ID}/looked$`),
+    ({ world, edits, params, url }) => {
+      const wait = liveWaits(world).find((candidate) => candidate.session_id === params[0]);
+      const since = url.searchParams.get("since");
+      const episode = url.searchParams.get("episode");
+      if (
+        wait &&
+        (since === null || since === wait.since) &&
+        (episode === null || episode === wait.id)
+      ) {
+        edits.acknowledged.set(`attention.wait:${wait.session_id}`, world.nowMs);
+      }
+      return { status: 204, body: null };
+    },
+  ],
   ["GET", /^\/api\/v0\/attention\/inbox$/, inbox],
   ["GET", /^\/api\/v0\/attention\/mutes$/, ({ edits }) => ({ body: { mutes: edits.mutes } })],
   ["POST", /^\/api\/v0\/attention\/mutes$/, addMute],
@@ -1776,6 +1812,88 @@ function subjectKey(subject: InboxSubject): string {
   return `${subject.kind}:${subject.id}`;
 }
 
+const WAIT_COVERAGE =
+  "Only waits visible on this machine are listed. Without hooks, some approvals are invisible. For other machines, recent shared file activity counts as live for 60 seconds.";
+
+function liveWaits(world: World): LiveWait[] {
+  if (world.dataset !== "typical") return [];
+  const examples = [
+    ["permission", "Needs approval", "Bash"],
+    ["user_input", "Asked a question", "Which branch?"],
+    ["hit_limit", "Hit a limit", null],
+    ["went_on", "Went on without your answer", "Keep the changes?"],
+  ] as const;
+  return [...world.sessions.values()]
+    .toReversed()
+    .filter(({ summary }) => summary.id === summary.root_session_id)
+    .toSorted((a, b) => Number(b.summary.is_running) - Number(a.summary.is_running))
+    .slice(0, examples.length)
+    .flatMap(({ summary }, index) => {
+      const sample = examples[index];
+      if (!sample) return [];
+      const [wait_kind, label, detail] = sample;
+      return [
+        {
+          id: rngFor(`attention.wait:${summary.id}`).uuid().replaceAll("-", ""),
+          session_id: summary.id,
+          harness: summary.harness,
+          since: iso(world.nowMs - (index + 1) * 60_000),
+          wait_kind,
+          label,
+          detail,
+        },
+      ];
+    });
+}
+
+function waitState(wait: LiveWait): LiveSession["state"] {
+  const common = {
+    since: wait.since,
+    label: wait.label,
+    tone: "your_turn",
+    needs_person: true,
+  } as const;
+  switch (wait.wait_kind) {
+    case "permission":
+      return {
+        ...common,
+        kind: "needs_approval",
+        short: "Approval",
+        icon: "hand",
+        in_subagent: null,
+      };
+    case "user_input":
+      return {
+        ...common,
+        kind: "asked_question",
+        short: "Question",
+        icon: "question",
+        in_subagent: null,
+      };
+    case "hit_limit":
+      return {
+        ...common,
+        kind: "hit_limit",
+        short: "Limit",
+        icon: "gauge",
+        resets_at: null,
+        continues_at: null,
+      };
+    case "went_on":
+      return { ...common, kind: "went_on", short: "Went on", icon: "forward" };
+    default: {
+      const unknown: never = wait.wait_kind;
+      throw new Error(`unknown wait ${String(unknown)}`);
+    }
+  }
+}
+
+function unacknowledgedWaits(world: World, edits: Edits): LiveWait[] {
+  return liveWaits(world).filter(
+    (wait) => !edits.acknowledged.has(`attention.wait:${wait.session_id}`),
+  );
+}
+
 function inbox({ world, edits, url }: RouteInput): { body: unknown } {
   const { fromMs, toMs } = rangeOf(url, world);
   const muteFor = (subjects: readonly InboxSubject[]) =>
@@ -1823,23 +1941,20 @@ function inbox({ world, edits, url }: RouteInput): { body: unknown } {
       },
     ];
   });
-  // A running session waits on its person for a permission now and then.
-  const waitItems = [...world.sessions.values()]
-    .filter(
-      (record) => record.summary.is_running && rngFor(`${record.summary.id}/wait`).chance(0.3),
-    )
-    .map((record): InboxItem => {
-      const fingerprint = `attention:wait:${record.summary.id}`;
-      const subjects: InboxSubject[] = [{ kind: "session", id: record.summary.id }];
-      const acknowledgedMs = edits.acknowledged.get(fingerprint);
-      return {
-        id: rngFor(fingerprint).uuid(),
+  const waitItems = unacknowledgedWaits(world, edits).flatMap((wait): InboxItem[] => {
+    const record = world.sessions.get(wait.session_id);
+    if (!record) return [];
+    const fingerprint = `attention.wait:${wait.session_id}`;
+    const subjects: InboxSubject[] = [{ kind: "session", id: wait.session_id }];
+    return [
+      {
+        id: wait.id,
         fingerprint,
-        title: `Waiting for permission to run ${record.summary.harness === "codex" ? "shell" : "Bash"}`,
-        is_urgent: false,
-        opened_at: iso(world.nowMs - 4 * 60_000),
+        title: wait.label,
+        is_urgent: true,
+        opened_at: wait.since,
         resolved_at: null,
-        acknowledged_at: acknowledgedMs === undefined ? null : iso(acknowledgedMs),
+        acknowledged_at: null,
         mute: muteFor(subjects),
         subjects,
         session: {
@@ -1853,19 +1968,21 @@ function inbox({ world, edits, url }: RouteInput): { body: unknown } {
         detail: {
           kind: "wait",
           harness: record.summary.harness,
-          wait_kind: "permission",
-          tool: record.summary.harness === "codex" ? "shell" : "Bash",
-          tool_kind: "builtin",
+          wait_kind: wait.wait_kind,
+          tool: wait.wait_kind === "permission" ? wait.detail : null,
+          question: wait.wait_kind === "permission" ? null : wait.detail,
+          tool_kind: null,
           mcp_server: null,
           turn_id: null,
         },
-      };
-    });
-  const items = [...alertItems, ...waitItems].filter((item) => {
+      },
+    ];
+  });
+  const inRange = alertItems.filter((item) => {
     const openedMs = Date.parse(item.opened_at);
     return openedMs < toMs && openedMs >= fromMs - 30 * 24 * HOUR_MS;
   });
-  return { body: { items } };
+  return { body: { items: [...waitItems, ...inRange], wait_coverage: WAIT_COVERAGE } };
 }
 
 function parseSubject(raw: unknown): InboxSubject | undefined {
@@ -1968,6 +2085,7 @@ function replaceMonitor({ edits, params, body }: RouteInput): HandlerResult {
     existing.origin.kind === "builtin" ? { ...existing.origin, is_edited: true } : existing.origin;
   const monitor = monitorFromBody(body, existing.id, origin);
   if (monitor === undefined) return INVALID;
+  if (existing.requires_state) monitor.requires_state = existing.requires_state;
   replaceItems(
     edits.monitors,
     edits.monitors.map((candidate) => (candidate.id === existing.id ? monitor : candidate)),

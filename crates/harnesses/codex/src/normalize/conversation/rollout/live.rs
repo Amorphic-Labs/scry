@@ -46,6 +46,7 @@ enum Event {
 enum Response {
     FunctionCall {
         name: String,
+        arguments: Option<serde_json::Value>,
         call_id: NativeId,
     },
     FunctionCallOutput {
@@ -105,12 +106,33 @@ pub(crate) fn follow(line: &[u8], fold: &mut TurnFold) {
             Event::Other => {}
         },
         Record::ResponseItem(response) => match response {
-            Response::FunctionCall { name, call_id } => {
+            Response::FunctionCall {
+                name,
+                call_id,
+                arguments,
+            } => {
                 fold.reply(at, &call_id);
-                match name.as_str() {
-                    "request_user_input" => fold.ask(at, call_id, FileAsk::Question),
-                    "request_user_input_async" => fold.ask(at, call_id, FileAsk::Later),
-                    _ => {}
+                if matches!(
+                    name.as_str(),
+                    "request_user_input" | "request_user_input_async"
+                ) {
+                    let ask = if name == "request_user_input" {
+                        FileAsk::Question
+                    } else {
+                        FileAsk::Later
+                    };
+                    let input = arguments.and_then(|args| match args {
+                        serde_json::Value::String(text) => serde_json::from_str(&text).ok(),
+                        other => Some(other),
+                    });
+                    fold.ask(
+                        at,
+                        call_id,
+                        ask,
+                        input
+                            .as_ref()
+                            .and_then(|args| args["questions"][0]["question"].as_str()),
+                    );
                 }
             }
             Response::FunctionCallOutput { call_id } => fold.answer(at, &call_id, Answer::Given),

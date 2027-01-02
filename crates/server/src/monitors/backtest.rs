@@ -22,7 +22,8 @@ use crate::caller::Caller;
 use crate::problem::FieldError;
 use crate::{App, Problem};
 
-/// What a backtest of a draft monitor replayed.
+/// What a backtest of a draft monitor replayed. Live session state requirements
+/// are ignored because historical process state is unavailable.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct MonitorBacktest {
     /// Each run of the monitor's own schedule over the span, oldest first, as the runs list shows

@@ -93,11 +93,22 @@ export const getUnmuteMockHandler = (overrideResponse?: void | ((info: Parameter
       })
   }, options)
 }
+
+export const getLookedMockHandler = (overrideResponse?: void | ((info: Parameters<HttpResponseResolver<{ sessionId: string }>>[0]) => Promise<void> | void), options?: RequestHandlerOptions) => {
+  return http.post<{ sessionId: string }>('*/api/v0/sessions/:sessionId/looked', async (info: Parameters<HttpResponseResolver<{ sessionId: string }>>[0]) => {
+  if (typeof overrideResponse === 'function') {await overrideResponse(info); }
+
+    return new HttpResponse(null,
+      { status: 204
+      })
+  }, options)
+}
 export const getAttentionMock = () => [
   getAcknowledgeMockHandler(),
   getWithdrawAcknowledgementMockHandler(),
   getInboxMockHandler(),
   getListMutesMockHandler(),
   getMuteMockHandler(),
-  getUnmuteMockHandler()
+  getUnmuteMockHandler(),
+  getLookedMockHandler()
 ]

@@ -349,10 +349,117 @@ async fn the_loop_monitor_matches_a_turn_repeating_one_call_once_across_a_restar
     assert_eq!(alerts_of(&restarted, LOOP).await, [resolved]);
 }
 
+async fn other_working_sessions(setup: &Setup) -> Vec<String> {
+    // A session that called on past a call with no end, and a call that ended, aren't stuck.
+    let moved_on = hex_id();
+    let turn = hex_id();
+    setup
+        .tool_call(&ToolCall::bash(&moved_on, &turn, start()), None)
+        .await;
+    setup
+        .tool_call(
+            &ToolCall::bash(&moved_on, &turn, minutes(1)),
+            Some(minutes(2)),
+        )
+        .await;
+    let ended = hex_id();
+    setup
+        .tool_call(
+            &ToolCall::bash(&ended, &hex_id(), start()),
+            Some(minutes(1)),
+        )
+        .await;
+    // Nor is a session whose last call, with no end, waits by design.
+    let mut sessions = vec![moved_on, ended];
+    for tool in WAITING {
+        let (session, turn) = (hex_id(), hex_id());
+        setup
+            .tool_call(&ToolCall::waiting(tool, &session, &turn, start()), None)
+            .await;
+        sessions.push(session);
+    }
+    sessions
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn upgrading_an_edited_stuck_monitor_leaves_its_copy_independent() {
+    let mut setup = Setup::seeded().await;
+    let (_, _, list) = send(&setup.app, Method::GET, "/api/v0/monitors", None).await;
+    let mut definition = list["monitors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|monitor| monitor["id"] == STUCK)
+        .unwrap()
+        .clone();
+    let fields = definition.as_object_mut().unwrap();
+    for field in ["id", "origin", "requires_state"] {
+        fields.remove(field);
+    }
+    definition["every_seconds"] = json!(600);
+    let uri = format!("/api/v0/monitors/{STUCK}");
+    let (status, _, edited) = send(&setup.app, Method::PUT, &uri, Some(definition.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["origin"]["is_edited"], true);
+    definition["name"] = json!("Long calls");
+    let copy = create(&setup.app, definition).await;
+
+    // Recreate the schema just before this migration, with both saved definitions in place.
+    let postgres = &setup.app.stores.postgres;
+    execute_as_owner(postgres, "ALTER TABLE monitors DROP COLUMN requires_state").await;
+    execute_as_owner(
+        postgres,
+        "DELETE FROM _sqlx_migrations WHERE version = 20270101130857",
+    )
+    .await;
+    for _ in 0..2 {
+        postgres.migrate().await.unwrap();
+        let (_, _, list) = send(&setup.app, Method::GET, "/api/v0/monitors", None).await;
+        let monitors = list["monitors"].as_array().unwrap();
+        let monitor = |id: &str| monitors.iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!(monitor(STUCK), &edited);
+        assert_eq!(monitor(STUCK)["requires_state"], "working");
+        assert!(monitor(&copy)["requires_state"].is_null());
+    }
+    let session = hex_id();
+    setup
+        .tool_call(&ToolCall::bash(&session, &hex_id(), start()), None)
+        .await;
+    let (live, mut events) = broadcast::channel(64);
+    setup.run(&live, minutes(31)).await;
+    assert_eq!(changes_of(&mut events, STUCK), []);
+    assert_eq!(alerts_of(&setup.app, &copy).await.len(), 1);
+    // Startup didn't consume the built-in's slot. A fresh file can show work without hooks.
+    crate::stored_tests::set_states(
+        &mut setup.app,
+        &[(
+            &session,
+            scry_schema::SessionState::Working {
+                since: start(),
+                can_see_approvals: false,
+            },
+        )],
+    );
+    setup.run(&live, minutes(32)).await;
+    assert_eq!(changes_of(&mut events, STUCK).len(), 1);
+    crate::stored_tests::set_states(
+        &mut setup.app,
+        &[(
+            &session,
+            scry_schema::SessionState::Stopped { since: minutes(33) },
+        )],
+    );
+    setup.run(&live, minutes(43)).await;
+    assert_eq!(changes_of(&mut events, STUCK)[0].0, "resolved");
+}
+
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn the_stuck_monitor_matches_a_call_with_no_end_that_its_session_waits_on() {
-    let setup = Setup::seeded().await;
+    use crate::stored_tests::set_states;
+    use scry_schema::SessionState;
+    let mut setup = Setup::seeded().await;
     // The stuck session's last tool call has no end; it started half a minute in.
     let stuck = hex_id();
     let hung = setup
@@ -375,33 +482,40 @@ async fn the_stuck_monitor_matches_a_call_with_no_end_that_its_session_waits_on(
     let exact_call = setup
         .tool_call(&ToolCall::bash(&exact, &hex_id(), minutes(5)), None)
         .await;
-    // A session that called on past a call with no end, and a call that ended, aren't stuck.
-    let moved_on = hex_id();
-    let turn = hex_id();
-    setup
-        .tool_call(&ToolCall::bash(&moved_on, &turn, start()), None)
-        .await;
-    setup
-        .tool_call(
-            &ToolCall::bash(&moved_on, &turn, minutes(1)),
-            Some(minutes(2)),
-        )
-        .await;
-    let ended = hex_id();
-    setup
-        .tool_call(
-            &ToolCall::bash(&ended, &hex_id(), start()),
-            Some(minutes(1)),
-        )
-        .await;
-    // Nor is a session whose last call, with no end, waits by design.
-    for tool in WAITING {
-        let (session, turn) = (hex_id(), hex_id());
+    let working = other_working_sessions(&setup).await;
+    let (live, mut events) = broadcast::channel(64);
+
+    // An equally old call waiting for a person or missing from this host never fires.
+    let waiting = hex_id();
+    for id in [&waiting, &hex_id()] {
         setup
-            .tool_call(&ToolCall::waiting(tool, &session, &turn, start()), None)
+            .tool_call(
+                &ToolCall::bash(id, &hex_id(), start() - TimeDelta::hours(7)),
+                None,
+            )
             .await;
     }
-    let (live, mut events) = broadcast::channel(64);
+    let mut states: Vec<_> = working
+        .iter()
+        .chain([&stuck, &overnight, &exact])
+        .map(|id| {
+            (
+                id.as_str(),
+                SessionState::Working {
+                    since: start(),
+                    can_see_approvals: true,
+                },
+            )
+        })
+        .collect();
+    states.push((
+        waiting.as_str(),
+        SessionState::NeedsApproval {
+            since: start(),
+            in_subagent: None,
+        },
+    ));
+    set_states(&mut setup.app, &states);
 
     // At 31 minutes the run's range ends at 30, where the call has run 29 and a half: not 30
     // yet, though 30 minute boundaries have passed. Only the overnight call matches.
@@ -428,7 +542,8 @@ async fn the_stuck_monitor_matches_a_call_with_no_end_that_its_session_waits_on(
         ])),
     ]);
     assert_eq!(sorted(changes_of(&mut events, STUCK)), both);
-    let restarted = setup.restarted().await;
+    let mut restarted = setup.restarted().await;
+    set_states(&mut restarted, &states);
     run_pass(&restarted, &live, minutes(41))
         .await
         .expect("runs");
@@ -448,6 +563,13 @@ async fn the_stuck_monitor_matches_a_call_with_no_end_that_its_session_waits_on(
         changes_of(&mut events, STUCK),
         [(json!("resolved"), matched)]
     );
+    set_states(&mut restarted, &[]);
+    run_pass(&restarted, &live, minutes(51))
+        .await
+        .expect("runs");
+    let resolved = changes_of(&mut events, STUCK);
+    assert_eq!(resolved.len(), 2);
+    assert!(resolved.iter().all(|(kind, _)| kind == "resolved"));
 }
 
 #[tokio::test]
