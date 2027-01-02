@@ -43,7 +43,7 @@ fn tag(text: &str, field: TaggedField<'_>, secret: &str) -> (String, String) {
 }
 
 /// The API over `r`'s stores for its tenant, with `harnesses` running.
-fn app(r: &Replaying, harnesses: &[&Arc<dyn Harness>]) -> Arc<App> {
+pub(super) fn app(r: &Replaying, harnesses: &[&Arc<dyn Harness>]) -> Arc<App> {
     let app = app_on(Arc::clone(&r.stores), TenantId::from_uuid(r.tenant));
     let mut app = Arc::into_inner(app).expect("the only reference");
     app.harnesses = harnesses
