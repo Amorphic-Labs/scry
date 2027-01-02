@@ -418,6 +418,9 @@ impl Counter {
                     1
                 };
                 tokio::select! {
+                    // A count can take longer than the wait. Then the next one is due as well, and
+                    // the stop has to win.
+                    biased;
                     () = cancel.cancelled() => break 'running,
                     () = self.removed.cancelled() => break 'running,
                     changed = feeds.changed() => if changed.is_err() { break 'running },
