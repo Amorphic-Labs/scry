@@ -275,6 +275,8 @@ test-upgrade tag:
     curl -fsSL --max-time 120 "https://github.com/Amorphic-Labs/scry/releases/download/$tag/$archive" -o ".context/$archive"
     printf '%s  %s\n' "$digest" ".context/$archive" | sha256sum -c -
     tar -xzf ".context/$archive" -C .context scry
+    git fetch -q --depth 1 --no-tags origin "refs/tags/$tag"
+    git diff --name-only --diff-filter=A FETCH_HEAD HEAD -- 'crates/**/migrations/*.sql' 'crates/store/migrations/**/*.sql' >.context/migrations
     (cd web/apps/app && pnpm run build && pnpm exec playwright install --with-deps --only-shell chromium)
     cargo build --locked -p scry-cli --bin scry --example upgrade-history
     just services-up

@@ -17,11 +17,14 @@ fn main() -> anyhow::Result<()> {
             ("resume", vec![Trouble::Resume]),
             ("subagent", vec![Trouble::Subagent]),
             ("fork", vec![Trouble::Fork]),
+            ("decimal", vec![Trouble::DecimalCounts]),
         ];
         if harness == Harness::ClaudeCode {
             cases.push(("headless", vec![Trouble::HeadlessFork]));
+            cases.push(("advisor", vec![Trouble::Advisor]));
         } else {
             cases.push(("cumulative", vec![Trouble::OlderRelease]));
+            cases.push(("missing usage", vec![Trouble::MissingUsageRecords]));
         }
         for (seed, (case, troubles)) in (100..).zip(cases) {
             let history = History::invent(harness, &troubles, seed);

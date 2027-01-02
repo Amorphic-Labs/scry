@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from "node:util";
 const { chromium } = createRequire(resolve("web/apps/app/package.json"))("@playwright/test");
 const tag = process.argv[2];
 const alpha = tag === "v0.1.0-alpha.2";
+const migrations = read(".context/migrations").trim();
 const candidate = resolve("target/debug/scry");
 const release = resolve(".context/scry");
 const start = "2026-08-20T00:00:00Z";
@@ -47,6 +48,7 @@ async function run(browser, scenario) {
   const secrets = (install ? state : state + "/dev") + "/secrets.env";
   const env = {
     ...process.env,
+    RUST_LOG: "error",
     SCRY_CONFIG: dir + "/config.toml",
     CLAUDE_CONFIG_DIR: dir + "/claude-code",
     CODEX_HOME: dir + "/codex",
@@ -69,7 +71,7 @@ async function run(browser, scenario) {
   const expected = Object.fromEntries(sessions.map(s => [s.id, s.counts]));
   const context = await browser.newContext();
   const deleted = new Set();
-  let binary, child, url, key, started, settings, previous;
+  let binary, child, url, key, started, settings, previous, replaysBeforeStop, backup;
   const cli = (...args) => execFileSync(binary, args, {
     env, encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "inherit"],
   }).trim();
@@ -94,10 +96,18 @@ async function run(browser, scenario) {
     throw Error("Timed out waiting for " + what);
   }
 
-  function launch(build) {
+  function configure(build) {
     binary = build;
     key = undefined;
-    writeFileSync(env.SCRY_CONFIG, config + (alpha && build === release ? "" : retention));
+    // Alpha.2 has neither expiry nor the choice to keep a deleted session's usage.
+    if (alpha && build === release) writeFileSync(env.SCRY_CONFIG, config);
+    else if (!existsSync(env.SCRY_CONFIG) || read(env.SCRY_CONFIG) === config) {
+      writeFileSync(env.SCRY_CONFIG, config + retention);
+    }
+  }
+
+  function launch(build) {
+    configure(build);
     url = cli("status", "--server-url");
     started = performance.now();
     child = spawn(binary, ["up"], { env, stdio: ["ignore", "ignore", "inherit"] });
@@ -155,6 +165,7 @@ async function run(browser, scenario) {
   async function customize() {
     const { monitors } = await api("monitors");
     const { id, origin, ...template } = monitors.find(m => m.name === "Daily spend");
+    assert.equal(origin.kind, "builtin");
     assert.equal(template.is_enabled, false);
     const builtin = await api("monitors/" + id, { is_enabled: true }, "PATCH");
     const custom = await api("monitors", { ...template, name: "Sample spending" });
@@ -172,14 +183,13 @@ async function run(browser, scenario) {
 
   async function verify(want) {
     let actual;
-    try {
-      await until("settled totals", async () => {
-        actual = await totals();
-        return isDeepStrictEqual(actual, want) && (await api("pipeline/links")).units_queued === 0;
-      });
-    } finally {
-      assert.deepEqual(actual, want);
-    }
+    await until("settled totals", async () => {
+      actual = await totals();
+      return isDeepStrictEqual(actual, want) && (await api("pipeline/links")).units_queued === 0;
+    }).catch(error => {
+      if (actual) assert.deepEqual(actual, want);
+      throw error;
+    });
     for (const id of deleted) await api("sessions/" + id, undefined, "GET", 404);
     const detail = "sessions/" + named;
     assert.equal((await api(detail)).session.title, "Rename the helper");
@@ -235,15 +245,18 @@ async function run(browser, scenario) {
     await verify(previous);
     replaysBeforeStop = await replays();
     await stop();
+    if (install && !migrations) backup = cli("backup").split("/").at(-1);
   }
 
   async function upgrade(crash) {
     const old = new Set(replaysBeforeStop.map(run => run.id));
-    const bumps = async () => (await replays()).filter(run => !old.has(run.id) && run.trigger === "version_bump");
+    const bumps = async () => (await replays()).filter(run =>
+      !old.has(run.id) && ["version_bump", "all"].includes(run.trigger));
+    let interrupted, progress;
     if (!install && alpha) execFileSync("just", ["services-up"], { stdio: "inherit" });
     if (crash === "migration") {
       const password = read(secrets).match(/^SCRY_CLICKHOUSE_PASSWORD=(.+)$/m)[1];
-      const progress = async () => {
+      progress = async () => {
         const response = await fetch("http://127.0.0.1:18123/?database=scry_wt_migration", {
           method: "POST", headers: { "X-ClickHouse-User": "scry", "X-ClickHouse-Key": password },
           body: "SELECT sum(statements_done) FROM migrations FINAL", signal: AbortSignal.timeout(5000),
@@ -255,12 +268,21 @@ async function run(browser, scenario) {
       launch(candidate);
       await until("migration progress", async () => await progress() > before, 5);
       await stop("SIGKILL");
-      console.log("killed after migration statement", await progress());
+      interrupted = await progress();
+      console.log("migration statements before and at interruption", before, interrupted);
     }
     launch(candidate);
     await ready();
+    if (progress) {
+      const finished = await progress();
+      console.log("migration statements after restart", finished);
+      assert(finished > interrupted, "interruption must leave migrations unfinished");
+    }
+    // A release with no changed normalizer can have no automatic replay.
+    if (!alpha && !(await bumps()).length) cli("replay", "--all");
     if (crash === "replay") {
-      await until("partial replay", async () => (await bumps()).some(r => r.steps_done > 0 && !r.ended_at), 25);
+      await until("partial replay", async () => (await bumps()).some(r =>
+        r.steps_done > 0 && r.steps_done < r.steps_total && !r.ended_at), 25);
       await stop("SIGKILL");
       console.log("killed during replay");
       launch(candidate);
@@ -274,10 +296,14 @@ async function run(browser, scenario) {
     await verify(expected);
   }
 
-  let replaysBeforeStop;
   try {
     console.log("starting", tag, scenario);
     await seed();
+    if (install) {
+      // Restore discards cursors. Keep the files out of reach so a fresh import
+      // cannot hide missing data or bring back a purge the old release forgot.
+      for (const home of [env.CLAUDE_CONFIG_DIR, env.CODEX_HOME]) renameSync(home, home + "-offline");
+    }
     await upgrade(scenario);
     if (!install && alpha) {
       await purge(kept, false);
@@ -287,14 +313,18 @@ async function run(browser, scenario) {
       await ready();
       await verify(expected);
     }
+    if (install) {
+      // The restored settings must lose edits made after the snapshot.
+      const edited = await api("monitors/" + settings.builtin.id, { is_enabled: false }, "PATCH");
+      assert.equal(edited.is_enabled, false);
+    }
     await stop();
     if (install) {
       const snapshots = readdirSync(state + "/backups").filter(name => name.endsWith("-pre-migration"));
-      assert.equal(snapshots.length, 1);
-      binary = release;
+      assert.equal(snapshots.length, migrations ? 1 : 0);
       if (alpha) removeKey(secrets);
-      writeFileSync(env.SCRY_CONFIG, config + (alpha ? "" : retention));
-      cli("restore", snapshots[0]);
+      configure(release);
+      cli("restore", snapshots[0] ?? backup);
       launch(release);
       await ready();
       await verify(previous);
@@ -312,7 +342,9 @@ async function run(browser, scenario) {
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const browser = await chromium.launch();
 try {
-  for (const scenario of ["migration", "replay", "rollback"]) await run(browser, scenario);
+  if (migrations.includes("/clickhouse/") || migrations.includes("/features/")) await run(browser, "migration");
+  await run(browser, "replay");
+  await run(browser, "rollback");
 } finally {
   await browser.close();
 }
