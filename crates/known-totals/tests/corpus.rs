@@ -131,3 +131,28 @@ fn planner_steps_and_completed_turns_add_up_to_their_notes() {
         }
     }
 }
+
+#[test]
+fn the_fixed_files_have_clean_line_endings() {
+    fn check(folder: &Path) {
+        for entry in fs::read_dir(folder).expect("a corpus folder") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                check(&path);
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("a fixed file");
+            assert!(
+                text.ends_with('\n') && !text.ends_with("\n\n"),
+                "{}",
+                path.display()
+            );
+            assert!(
+                !text.contains('\r') && text.lines().all(|line| line.trim_end() == line),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    check(Path::new("tests/corpus"));
+}
