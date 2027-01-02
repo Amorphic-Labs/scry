@@ -303,7 +303,14 @@ pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileCont
 }
 
 pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
-    let Ok(line) = serde_json::from_slice::<LineContext>(line) else {
+    // Two lines that run together can name a field twice. Their other fields still make rows, which
+    // would go to the reply before them without a context of their own. A `Value` keeps the last.
+    let mut last_named = String::new();
+    let line = serde_json::from_slice::<LineContext>(line).or_else(|_| {
+        last_named = serde_json::from_slice::<Value>(line)?.to_string();
+        serde_json::from_str(&last_named)
+    });
+    let Ok(line) = line else {
         ctx.remember_time(None, &crate::calls::PRECEDING_TIME);
         return;
     };
@@ -651,6 +658,19 @@ mod tests {
             .chain([Some("2.1.312"); 3])
             .map(|version| version.map(str::to_owned));
         assert_eq!(seen, expected.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_line_that_names_a_field_twice_is_not_the_reply_before_it() {
+        let mut ctx = FileContext::default();
+        for line in [
+            r#"{"type":"assistant","requestId":"req_1","message":{"id":"msg_1"},"version":"2.1.346"}"#,
+            r#"{"type":"assistant","requestId":"req_2","message":{"id":"msg_2"},"version":"2   fc53","version":"2.1.346"}"#,
+        ] {
+            file_context(transcript_surface(), line.as_bytes(), &mut ctx);
+        }
+        assert_eq!(ctx.get(&REPLY_KEY), Some("req_2"));
+        assert_eq!(ctx.get(&MESSAGE_ID), Some("msg_2"));
     }
 
     fn log(stream: &str, body: &str, attributes: &[(&str, &str)]) -> RawRecord {
