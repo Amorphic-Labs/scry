@@ -552,6 +552,32 @@ fn stored_lists_survive_changes_damage_and_concurrent_reports() {
 }
 
 #[test]
+fn skipped_records_use_the_same_reasons_and_newest_first_order_as_uncounted() {
+    let home = tempdir().unwrap();
+    let mut lines = "broken\n".to_owned();
+    for day in [1, 2] {
+        let mut row: Value = serde_json::from_str(&reply(
+            "a",
+            &format!("2026-03-0{day}T12:00:00Z"),
+            "claude-opus-5-5",
+        ))
+        .unwrap();
+        row["message"]["usage"]["input_tokens"] = json!(10_000_000_000_u64);
+        writeln!(lines, "{row}").unwrap();
+    }
+    let path = write(home.path(), Path::new(PATH), lines.as_bytes());
+    let list = stdout(report(home.path()).arg("--uncounted"));
+    assert_eq!(list, stdout(report(home.path()).arg("--uncounted")));
+    let path = path.display();
+    assert_eq!(
+        list,
+        format!(
+            "{path}:3: token counts its model can't have\n{path}:2: token counts its model can't have\n{path}:1: damaged\n"
+        )
+    );
+}
+
+#[test]
 fn narrow_and_wide_tables_disclose_gaps_without_conversation_text() {
     let home = tempdir().unwrap();
     let home = home.path();

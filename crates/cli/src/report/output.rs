@@ -7,7 +7,6 @@ use std::io;
 use chrono::NaiveDate;
 use clap::ValueEnum as _;
 use scry_count::rounding;
-use scry_pipeline::UnreadPathReason;
 
 use super::{By, History, Report, Row, Usage};
 use crate::Printable;
@@ -26,24 +25,31 @@ pub(super) fn columns() -> usize {
 }
 
 pub(super) fn listing(history: &History) -> String {
+    if history.skipped.is_empty() && history.unread.is_empty() {
+        return "Everything scry has read is counted.\n".to_owned();
+    }
     let mut text = String::new();
     for (path, reason) in &history.unread {
-        let why = match reason {
-            UnreadPathReason::Unreadable => "cannot read",
-            UnreadPathReason::LinkOutside => "link outside the agent's folder",
-            UnreadPathReason::NameNotUtf8 => "name is not UTF-8",
-        };
+        let why = crate::uncounted::path_reason((*reason).into());
         writeln!(text, "{}: {why}", Printable(&path.to_string_lossy())).expect("writes to String");
     }
-    for (path, records) in &history.skipped {
-        for (line, reason) in records {
-            writeln!(
-                text,
-                "{}:{line}: {reason}",
-                Printable(&path.to_string_lossy())
-            )
-            .expect("writes to String");
-        }
+    // The server knows when it received an undated record. Offline only
+    // the file and line are known, so list those last in file order.
+    let mut records: Vec<_> = history
+        .skipped
+        .iter()
+        .flat_map(|(path, skipped)| skipped.iter().map(move |record| (path, record)))
+        .collect();
+    records.sort_by_key(|(_, record)| Reverse(record.at));
+    for (path, record) in records {
+        writeln!(
+            text,
+            "{}:{}: {}",
+            Printable(&path.to_string_lossy()),
+            record.line,
+            crate::uncounted::record_reason(record.reason.into())
+        )
+        .expect("writes to String");
     }
     text
 }

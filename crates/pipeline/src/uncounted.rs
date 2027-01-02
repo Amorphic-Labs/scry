@@ -8,7 +8,7 @@ use scry_schema::{
 };
 
 use crate::fields::content_digest;
-use crate::{RawLog, RawRecord, RawSignal, RecordOutcome, RowContext, envelope};
+use crate::{RawRecord, RawSignal, RecordOutcome, RowContext, envelope};
 
 impl RowContext<'_> {
     /// The `core_uncounted_record` row of the record, a `record_kind` record in `session_id`, which
@@ -38,7 +38,7 @@ impl RowContext<'_> {
                 log.attributes
                     .get(envelope::LINE)
                     .and_then(|line| line.parse().ok()),
-                written_at(log),
+                uncounted_time(&log.body),
             ),
             RawSignal::Span(_) | RawSignal::Metric(_) => (None, None, None),
         };
@@ -74,15 +74,15 @@ impl RecordOutcome {
 }
 
 /// When the line was written. A cut line can still give the time if it is the first field.
-fn written_at(log: &RawLog) -> Option<DateTime<Utc>> {
+pub fn uncounted_time(body: &str) -> Option<DateTime<Utc>> {
     #[derive(serde::Deserialize)]
     struct Written {
         timestamp: DateTime<Utc>,
     }
-    let at = if let Ok(line) = serde_json::from_str::<Written>(&log.body) {
+    let at = if let Ok(line) = serde_json::from_str::<Written>(body) {
         line.timestamp
     } else {
-        let first = log.body.trim_start().strip_prefix('{')?.trim_start();
+        let first = body.trim_start().strip_prefix('{')?.trim_start();
         let time = first
             .strip_prefix(r#""timestamp""#)?
             .trim_start()
@@ -97,6 +97,7 @@ fn written_at(log: &RawLog) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests {
+    use crate::RawLog;
     use chrono::TimeZone;
     use scry_schema::TenantId;
     use uuid::Uuid;

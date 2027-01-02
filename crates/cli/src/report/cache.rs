@@ -46,10 +46,17 @@ struct Reading(
     Held,
 );
 
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Skipped {
+    pub line: u64,
+    pub reason: UncountedReason,
+    pub at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Evidence {
     lines: BTreeMap<SessionId, Vec<Reading>>,
-    skipped: Vec<(u64, UncountedReason)>,
+    skipped: Vec<Skipped>,
     places: BTreeMap<SessionId, Place>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     requested: BTreeMap<EventId, String>,
@@ -160,7 +167,11 @@ impl Evidence {
         line: &HistoryLine<'_>,
     ) {
         let Some(body) = line.body else {
-            self.skipped.push((line.number, UncountedReason::TooLarge));
+            self.skipped.push(Skipped {
+                line: line.number,
+                reason: UncountedReason::TooLarge,
+                at: None,
+            });
             return;
         };
         let raw = surface.record(&file.path, body, line.offset, line.context);
@@ -172,7 +183,11 @@ impl Evidence {
             self.spawned(harness, &raw);
         }
         match (stream.read)(&raw) {
-            Err(reason) => self.skipped.push((line.number, reason)),
+            Err(reason) => self.skipped.push(Skipped {
+                line: line.number,
+                reason,
+                at: scry_pipeline::uncounted_time(body),
+            }),
             Ok(lines) => {
                 for call in lines {
                     let place = self.places.entry(call.session).or_default();
@@ -415,7 +430,7 @@ pub(super) struct History {
     requested: BTreeMap<EventId, String>,
     pub places: BTreeMap<SessionId, (HarnessKind, Place)>,
     pub unread: BTreeMap<PathBuf, UnreadPathReason>,
-    pub skipped: BTreeMap<PathBuf, Vec<(u64, UncountedReason)>>,
+    pub skipped: BTreeMap<PathBuf, Vec<Skipped>>,
     pub without_tokens: BTreeSet<HarnessKind>,
 }
 
