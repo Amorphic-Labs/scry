@@ -58,6 +58,7 @@ use receive::{OtlpForwarder, Passthrough};
 use report::{Counts, REPORT_INTERVAL, Reporter};
 use sanitize::Sanitizer;
 use spool::Spool;
+pub use spool::SpoolAction;
 pub use spool::check_spool_format;
 pub use spool::mark_too_large;
 pub use spool::spool_dir;

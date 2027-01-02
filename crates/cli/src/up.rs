@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use backon::Retryable;
 use listenfd::ListenFd;
-use scry_agent::{AgentConfig, FreeBytesReader, Receiving, Runtime};
+use scry_agent::{AgentConfig, FreeBytesReader, Receiving, Runtime, SpoolAction};
 use scry_connector_scry::Scry;
 use scry_connector_t3code::T3Code;
 use scry_harness_antigravity::Antigravity;
@@ -73,11 +73,11 @@ const UP_LOCK: &str = "up.lock";
 const RESTORE_MARK: &str = "restoring";
 
 // Taking the locks creates files and clearing the stop mark deletes one. Check first.
-async fn check_formats(site: &Site) -> anyhow::Result<()> {
+async fn check_formats(site: &Site, action: SpoolAction) -> anyhow::Result<()> {
     let spool = site.spool_dir();
     let deleted = site.deleted_sessions_path();
     tokio::task::spawn_blocking(move || {
-        scry_agent::check_spool_format(&spool)?;
+        scry_agent::check_spool_format(&spool, action)?;
         DeletedSessions::check_format(&deleted)?;
         Ok(())
     })
@@ -93,7 +93,7 @@ async fn check_formats(site: &Site) -> anyhow::Result<()> {
 /// worktree starts only its own collector against the dev stores, which `just services-up`
 /// starts.
 pub(crate) async fn up(site: &Site, mut kept: Vec<KeptListener>) -> anyhow::Result<()> {
-    check_formats(site).await?;
+    check_formats(site, SpoolAction::Read).await?;
     let _running = take_up_lock_clearing_downs_mark(site).await?;
     let ran = async {
         // Closed first, so a port the config now gives another role is free for its check and
@@ -1286,7 +1286,7 @@ fn next_step(down: DownState, parts: &[Part], containers: &[(Part, ContainerStat
 /// stores' containers.
 pub(crate) async fn down(site: &Site, delete_data: bool) -> anyhow::Result<()> {
     if delete_data {
-        check_formats(site).await?;
+        check_formats(site, SpoolAction::Delete).await?;
     }
     files::write(site)?;
     let lock = DownLock::take(site).await?;

@@ -85,9 +85,18 @@ pub fn spool_dir(scry_state_dir: &Path, hook_port: u16) -> PathBuf {
     scry_state_dir.join("spool").join(hook_port.to_string())
 }
 
-/// Checks every record before startup can change the state folder. Interrupted writes
+/// Only the reader can leave an inaccessible record for another attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpoolAction {
+    /// Start delivery.
+    Read,
+    /// Remove the entire spool.
+    Delete,
+}
+
+/// Checks every record before the command can change the state folder. Interrupted writes
 /// count too, since recovery may send or delete them.
-pub fn check_spool_format(dir: &Path) -> Result<(), StateError> {
+pub fn check_spool_format(dir: &Path, action: SpoolAction) -> Result<(), StateError> {
     let unreadable = |source| StateError::Read {
         path: dir.to_owned(),
         source,
@@ -104,13 +113,22 @@ pub fn check_spool_format(dir: &Path) -> Result<(), StateError> {
         ) {
             continue;
         }
-        if !entry.file_type().map_err(unreadable)?.is_file() {
+        let kind = match entry.file_type() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            kind => kind.map_err(unreadable)?,
+        };
+        if !kind.is_file() {
             return Err(StateError::Read {
                 path: entry.path(),
                 source: io::Error::other("expected a regular spool file"),
             });
         }
-        check_record_format(&entry.path())?;
+        match check_record_format(&entry.path()) {
+            Err(StateError::Read { path, source }) if action == SpoolAction::Read => {
+                debug!(path = %path.display(), %source, "spool read deferred");
+            }
+            checked => checked?,
+        }
     }
     Ok(())
 }
@@ -1439,9 +1457,43 @@ mod tests {
             },
         };
         write_record(dir.path(), &header, b"body").expect("writes");
-        check_spool_format(dir.path()).expect("known format");
+        check_spool_format(dir.path(), SpoolAction::Read).expect("known format");
         reader.read_new().await.expect("known format");
         assert_eq!(&*queue.try_recv().expect("one record").record.body, b"body");
+        assert_eq!(counts.dropped(), BTreeMap::new());
+    }
+
+    #[tokio::test]
+    async fn startup_defers_an_unreadable_record_but_deletion_cannot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blocked.record");
+        fs::write(&path, b"body").unwrap();
+        set_mode(&path, 0);
+        check_spool_format(dir.path(), SpoolAction::Read).unwrap();
+        assert!(check_spool_format(dir.path(), SpoolAction::Delete).is_err());
+        spool(dir.path(), kind(), "h-1", b"later");
+        let (mut reader, mut queue, counts) = reader_of(dir.path());
+        reader.read_new().await.unwrap();
+        assert_eq!(&*queue.try_recv().unwrap().record.body, b"later");
+        assert!(path.exists());
+        assert!(counts.dropped().is_empty());
+    }
+
+    #[tokio::test]
+    async fn recovery_checks_the_format_before_discarding_a_bad_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut reader, _queue, counts) = reader_of(dir.path());
+        let path = checksummed_path(
+            dir.path(),
+            &file_name(RECORD_EXTENSION),
+            reap_writer().await,
+            [b"old", b"body"],
+        );
+        let bytes = b"{\"format\":2}\nbody";
+        fs::write(&path, bytes).unwrap();
+        age(&path);
+        assert!(reader.read_new().await.is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(counts.dropped(), BTreeMap::new());
     }
 
