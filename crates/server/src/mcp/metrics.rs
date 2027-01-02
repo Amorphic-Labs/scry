@@ -585,6 +585,16 @@ mod tests {
         // The feature reader reads only the site's tenant; the model keeps other runs' rows out.
         let model = format!("test.m{:08x}", random() >> 96);
         let app = app(site_tenant()).await;
+        let client = connect(Arc::clone(&app)).await;
+        let mut args = json!({
+            "metric_id": "scry.tokens",
+            "from": "2026-01-01T00:00:00Z",
+            "to": "2026-01-01T02:00:00Z",
+            "bucket": "1h",
+            "filter": ["kind:output", format!("model:{model}")],
+        });
+        let cold = call(&client, QUERY_METRIC, args.clone()).await;
+        assert_eq!(problem(&cold)["status"], 503);
         insert_calls(*site_tenant().as_uuid(), &model, 7).await;
         insert_calls(Uuid::from_u128(random()), &model, 1000).await;
         store_call_lines_on(
@@ -597,20 +607,7 @@ mod tests {
         )
         .await;
         crate::stored_tests::count_calls(&app, &raw_client(), site_tenant()).await;
-        let client = connect(Arc::clone(&app)).await;
-
-        let answer = call(
-            &client,
-            QUERY_METRIC,
-            json!({
-                "metric_id": "scry.tokens",
-                "from": "2026-01-01T00:00:00Z",
-                "to": "2026-01-01T02:00:00Z",
-                "bucket": "1h",
-                "filter": ["kind:output", format!("model:{model}")],
-            }),
-        )
-        .await;
+        let answer = call(&client, QUERY_METRIC, args.clone()).await;
         assert_eq!(answer.is_error, Some(false));
         let content = answer.structured_content.expect("an answer");
         let (status, routed) = get_tokens(
@@ -654,6 +651,14 @@ mod tests {
         );
         assert!(cost["elapsed_ms"].is_u64(), "{cost}");
         assert_eq!(content["cut"], serde_json::Value::Null);
+        args["count_table"] = routed["table"].clone();
+        app.counters
+            .get(site_tenant())
+            .expect("counter")
+            .invalidate()
+            .await;
+        let gone = call(&client, QUERY_METRIC, args).await;
+        assert_eq!(problem(&gone)["status"], 410);
         client.cancel().await.expect("the client stops");
     }
 

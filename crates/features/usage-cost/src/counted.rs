@@ -590,6 +590,46 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_session_keeps_bucket_edges_and_filters_before_ordering() {
+        let table = table(vec![
+            call(1, 0, [Some(50); 6]),
+            call(2, 1, [Some(3), None, None, None, Some(7), None]),
+            call(3, 60, [Some(1), None, None, None, Some(2), None]),
+            call(4, 121, [Some(50); 6]),
+        ]);
+        let range = TimeRange::new(time(1), time(121)).expect("range");
+        let mut query = metric_query(range, Some("1m"), &[("harness", "claude-code")]);
+        query.group_by = Some(Box::new([]));
+        let usage = Usage::read(&table, &query, vec![time(0), time(60), time(120)], class);
+        let rows = usage.answer(&crate::tokens(), &query, None).rows;
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.start, r.samples, r.values[0]))
+                .collect::<Vec<_>>(),
+            [
+                (time(0), 1, Some(10.0)),
+                (time(60), 1, Some(3.0)),
+                (time(120), 0, Some(0.0)),
+            ]
+        );
+        query.group_by = Some(Box::new([column("kind")]));
+        for (direction, first) in [
+            (SortDirection::Ascending, 4.0),
+            (SortDirection::Descending, 9.0),
+        ] {
+            query.shape = QueryShape::Table(scry_query::TableOrder {
+                value: column("tokens"),
+                direction,
+            });
+            let page = usage.answer(&crate::tokens(), &query, Some(1));
+            assert_eq!(page.rows[0].values[0], Some(first));
+            assert!(page.next.is_some());
+        }
+        query.filters[0].value = "codex".into();
+        assert_eq!(usage.answer(&crate::tokens(), &query, None).rows.len(), 0);
+    }
+
+    #[test]
     fn models_share_one_call_and_coverage_names_only_the_unpriced_models() {
         let mut request = call(1, 0, [None; 6]);
         let Held::Model(ref mut model) = request.holds else {

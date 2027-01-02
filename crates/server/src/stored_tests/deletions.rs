@@ -680,6 +680,17 @@ async fn a_purge_revokes_every_number_even_when_it_keeps_the_usage() {
     for drop_usage in [false, true] {
         let before = inputs.tick(&app, r.tenant_id()).await;
         let pinned = peer_inputs.tick(&peer, r.tenant_id()).await;
+        // A client can still ask either server for its latest count. Only the server
+        // that issued a number can serve that snapshot.
+        let tokens =
+            "/api/v0/metrics/scry.tokens?from=2026-01-01T00:00:00Z&to=2026-01-03T00:00:00Z";
+        for (server, number) in [(&app, before.number), (&peer, pinned.number)] {
+            let (status, _, body) = send(server, "GET", tokens, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["table"], number.to_string());
+        }
+        let foreign = format!("{tokens}&table={}", before.number);
+        assert_eq!(send(&peer, "GET", &foreign, None).await.0, StatusCode::GONE);
         assert_eq!(
             before.table.calls(EventsHarness::session("a"))[0]
                 .sum
