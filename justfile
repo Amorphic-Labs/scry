@@ -205,7 +205,7 @@ web-check:
     ../deploy/third-party-licenses.sh web >/dev/null
     vp run @scry/api#generate >/dev/null && test -z "$(git status --porcelain -- packages/api/src/generated)" || { echo "the generated client is stale: run just openapi"; exit 1; }
     pnpm exec tsrs -p packages/api/tsconfig.json
-    LC_ALL=en_US.UTF-8 vp test run --passWithNoTests
+    LC_ALL=en_US.UTF-8 vp test run --passWithNoTests ${CI:+--reporter=default --reporter=junit --outputFile.junit=tests.xml}
 
 # Load every route in Chromium on the synthetic data sets at phone, laptop and desktop widths, as
 # CI's browser job does, against the static build. The first run downloads Chromium's headless shell
@@ -214,7 +214,7 @@ web-check:
 web-browser shard='1/1':
     pnpm exec playwright install ${CI:+--with-deps} --only-shell chromium
     pnpm run build
-    if command -v portless >/dev/null; then portless run --name scry-browser pnpm exec playwright test --shard={{quote(shard)}}; else pnpm exec playwright test --shard={{quote(shard)}}; fi
+    if command -v portless >/dev/null; then portless run --name scry-browser pnpm exec playwright test --shard={{quote(shard)}}; else PLAYWRIGHT_JUNIT_OUTPUT_FILE="$PWD/tests.xml" LD_PRELOAD="${BROWSER_CLOCK:-}" pnpm exec playwright test --shard={{quote(shard)}} --reporter=list,github,junit ${SHUFFLE_SEED:+--shuffle="$SHUFFLE_SEED"}; fi
 
 # Apply formatter and lint autofixes. Leftover warnings must not block fixes; rust-check denies them.
 fix: fix-web
@@ -252,14 +252,14 @@ test-int crate: services-up sweep-leftover-databases
 test-int-all *crates: services-up sweep-leftover-databases
     set -a; . "{{dev_dir}}/secrets.env"; set +a; export SCRY_WORKTREE="$(basename "$PWD")"; \
     packages=(--workspace); crates="{{crates}}"; [ -z "$crates" ] || { packages=(); for crate in $crates; do packages+=(-p "$crate"); done; }; \
-    cargo nextest run --locked "${packages[@]}" --run-ignored only --no-tests=pass --no-fail-fast -E 'not binary(e2e)'; \
+    cargo nextest run ${SHUFFLE_CONFIG:+--config-file "$SHUFFLE_CONFIG"} --locked "${packages[@]}" --run-ignored only --no-tests=pass --no-fail-fast -E 'not binary(e2e)'; \
     [ -n "$crates" ] || just test-data-health
 
 # The end-to-end test and the `scry up` smoke test: each runs `scry up` as a worktree of its own
 # (`<slug>-e2e`, `<slug>-smoke`) against the dev stores, and deletes its data at the end.
 # Run the end-to-end tests.
 test-e2e: services-up sweep-leftover-databases
-    set -a; . "{{dev_dir}}/secrets.env"; set +a; SCRY_WORKTREE="$(basename "$PWD")" cargo nextest run --locked -p scry-cli --test e2e --run-ignored only
+    set -a; . "{{dev_dir}}/secrets.env"; set +a; SCRY_WORKTREE="$(basename "$PWD")" cargo nextest run ${SHUFFLE_CONFIG:+--config-file "$SHUFFLE_CONFIG"} --locked -p scry-cli --test e2e --run-ignored only
 
 # A fresh GitHub runner per release: restore uses the install's own volumes.
 test-upgrade tag:

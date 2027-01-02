@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -13,8 +15,103 @@ import steady
 import test_issues
 import test_policy
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/release"))
+import first_attempts
+
+
+class History(unittest.TestCase):
+    @patch("first_attempts.fetch")
+    def test_only_a_displaced_pending_run_leaves_the_window(self, fetch):
+        def run(number, conclusion="cancelled"):
+            return dict(id=number, status="completed", conclusion=conclusion, run_attempt=1,
+                        created_at=number, updated_at=number + 1, head_sha=str(number))
+
+        fetch.side_effect = [
+            {"total_count": 5, "workflow_runs": [run(6, "success"), run(5), run(4), run(2), run(1, "skipped")]},
+            {"total_count": 0}, {"total_count": 1},
+        ]
+        self.assertEqual(first_attempts.window(), (
+            [(6, "success"), (4, "cancelled"), (2, "cancelled"), (1, "skipped")], [5]))
+
+    @patch("first_attempts.fetch")
+    def test_incomplete_history_cannot_be_filled_with_older_successes(self, fetch):
+        success = dict(status="completed", conclusion="success", run_attempt=1)
+        older = [dict(success, id=i) for i in range(50)]
+        pending = [dict(success, id=i, status="queued", conclusion=None) for i in range(100, 200)]
+        fetch.side_effect = [dict(total_count=250, workflow_runs=pending),
+                             dict(total_count=250, workflow_runs=older)]
+        with self.assertRaisesRegex(ValueError, "page 2"):
+            first_attempts.window()
+        rerun = dict(success, id=50, run_attempt=2)
+        for attempt in [rerun, dict(success, id=49), dict(success, id=50, conclusion=None),
+                        dict(success, id=50, status="queued", conclusion=None)]:
+            fetch.side_effect = [dict(total_count=51, workflow_runs=[rerun, *older]), attempt]
+            with self.assertRaisesRegex(ValueError, "attempt"):
+                first_attempts.window()
+
+    @patch("first_attempts.fetch")
+    def test_a_manual_cancellation_and_a_cancelled_job_both_cost_a_pass(self, fetch):
+        def run(i, conclusion):
+            return dict(id=i, status="completed", conclusion=conclusion, run_attempt=1,
+                        created_at=i, updated_at=i + 1, head_sha=str(i))
+
+        runs = [run(52, "cancelled"), run(51, "cancelled"), *[run(i, "success") for i in range(50)]]
+        fetch.side_effect = [dict(total_count=len(runs), workflow_runs=runs), dict(total_count=1)]
+        self.assertTrue(first_attempts.main())
+
+    @patch("first_attempts.window")
+    def test_a_short_window_cannot_pass(self, window):
+        window.return_value = ([(i, "success") for i in range(49)], [])
+        self.assertTrue(first_attempts.main())
+
 
 class Policy(unittest.TestCase):
+    def test_only_real_waits_need_an_entry(self):
+        source = """#[tokio::test(start_paused = true)]
+async fn advance() {
+    // test-wait: advance virtual time.
+    tokio::time::sleep(period).await;
+    // test-wait: wait for the signal.
+    signal.notified().await;
+}
+"""
+        path = Path("tests/a.rs")
+        self.assertFalse(list(test_policy.check_timing(path, source)))
+        [(line, message)] = test_policy.check_timing(path, source.replace("tokio::time", "std::thread"))
+        self.assertEqual(line, 4)
+        self.assertIn("tools/timed-tests.txt", message)
+
+    def test_retry_options_ignore_comments_and_handle_quoted_titles(self):
+        path = Path("example.test.ts")
+        source = """// test.describe.configure({ retries: 2 })
+const fixture = 'test.describe.configure({ retries: 2 })';
+it("doesn't retry", { retry: 2 }, visit);
+"""
+        self.assertEqual([n for n, _ in test_policy.violations(path, source)], [3])
+
+    def test_new_timers_cannot_use_a_comment_or_copy_an_existing_wait(self):
+        for path, source in [("tests/a.rs", "// test-wait: poll until ready\nsleep(period);"),
+                             ("page.browser.ts", "// test-wait: hold a response\nawait delay(10);")]:
+            self.assertEqual(len(list(test_policy.check_timing(Path(path), source))), 1)
+        path = Path("crates/cli/tests/support/process.rs")
+        source = path.read_text()
+        self.assertFalse(list(test_policy.check_timing(path, source)))
+        self.assertTrue(list(test_policy.check_timing(path, source + source)))
+
+    def test_no_runner_retries_tests(self):
+        for source in ['test.describe.configure({ retries: 2 })', 'it("example", { retry: 1 }, visit)']:
+            self.assertTrue(list(test_policy.violations(Path("a.test.ts"), source)))
+        profiles = tomllib.loads(Path(".config/nextest.toml").read_text())["profile"]
+        for profile in profiles.values():
+            for options in [profile, *profile.get("overrides", [])]:
+                self.assertEqual(options.get("retries", 0), 0)
+        for path, option in [("web/apps/app/playwright.config.ts", "retries"), ("web/vite.config.ts", "retry")]:
+            source = Path(path).read_text()
+            self.assertIn(f"{option}: 0,", source)
+            self.assertNotRegex(source, rf"\b{option}:\s*(?!\s*0,)\S")
+        for path in [".github/workflows/ci.yml", ".github/workflows/steady.yml", "justfile", "tools/steady.py"]:
+            self.assertNotRegex(Path(path).read_text(), r"NEXTEST_RETRIES|--retries|(?:playwright|vp) test .*--retry")
+
     def test_rust_scope_and_clock(self):
         source = """
 fn serve() { sleep(period); }
@@ -95,6 +192,36 @@ const text = 'test.skip("example")';
 
 
 class Scheduling(unittest.TestCase):
+    def test_the_weekly_matrix_leaves_room_for_pull_requests(self):
+        workflow = Path(".github/workflows/steady.yml").read_text()
+        repeat = workflow.split("  repeat:\n")[1].split("  mistakes:\n")[0]
+        self.assertIn("max-parallel: 4", repeat)
+        self.assertIn("batch: [1, 2, 3, 4, 5]", repeat)
+        self.assertEqual(repeat.count("- zone: "), 4)
+
+    @patch.dict(os.environ, START="2028-12-31 23:59:00")
+    @patch("steady.test_names", return_value=["case"])
+    @patch("steady.subprocess.run")
+    def test_every_clock_gets_five_complete_rounds(self, run, _):
+        run.return_value = subprocess.CompletedProcess([], 0)
+        for batch in range(1, 6):
+            self.assertFalse(steady.weekly(batch))
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(sum(command[0] == "cargo" for command in commands), 5)
+        self.assertEqual(sum("--sequence.shuffle" in command for command in commands), 5)
+        for recipe in ["test-int-all", "test-e2e", "web-browser"]:
+            calls = [call for call in run.call_args_list if call.args[0] == ["just", recipe]]
+            self.assertEqual(len(calls), 5)
+            for call in calls:
+                env = call.kwargs["env"]
+                if recipe == "web-browser":
+                    self.assertTrue(env["SHUFFLE_SEED"])
+                    self.assertEqual(env["BROWSER_CLOCK"], steady.LIBRARY)
+                else:
+                    self.assertTrue(env["SHUFFLE_CONFIG"])
+                    self.assertEqual(env["TEST_CLOCK"], steady.LIBRARY)
+                    self.assertEqual(env["NEXTEST_TEST_THREADS"], "4" if recipe == "test-e2e" else "8")
+
     def test_each_test_gets_one_priority(self):
         names = ["tests::a", "tests::b", "tests::c"]
         config = steady.shuffled_config(names, 42)
@@ -164,6 +291,27 @@ class Mistakes(unittest.TestCase):
 
 
 class Issues(unittest.TestCase):
+    @patch("builtins.print")
+    def test_junit_keeps_the_full_name_when_the_log_truncates_it(self, output):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "tests.xml"
+            report.write_text("""<testsuite><testcase name="passed"/><testcase name="skipped"><skipped/>
+                </testcase><testcase name="full name" classname="suite"><failure/></testcase>
+                <testcase name="timed out"><error/></testcase></testsuite>""")
+            test_issues.record_failures(report)
+        log = "FAIL [ 1s] truncated\n" + "\n".join(
+            "2028-01-01T00:00:00Z " + call.args[0] for call in output.call_args_list)
+        self.assertEqual(list(test_issues.failures(log)), ["suite full name", "timed out"])
+
+    @patch.dict(os.environ, GITHUB_REPOSITORY="org/repo", GITHUB_SERVER_URL="https://example.org",
+                GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
+    @patch("test_issues.failed_jobs", return_value=[(1, {"id": 5, "name": "web"}, 2)])
+    @patch("test_issues.gh", return_value="setup failed")
+    def test_an_unidentified_failure_stops_the_reporter_without_a_job_issue(self, gh, _):
+        with self.assertRaisesRegex(RuntimeError, "jobs .*5"):
+            test_issues.report(False)
+        self.assertEqual([call.args[0] for call in gh.call_args_list], ["api"])
+
     def test_runner_summaries(self):
         log = """
 2028-12-31T23:59:00Z    FAIL [  0.002s] (  1/120) scry-store tests::one
