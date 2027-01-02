@@ -59,7 +59,7 @@ import { answer, initialEdits } from "./api.ts";
 import { DATASETS } from "./datasets.ts";
 import type { MockDataset } from "./datasets.ts";
 import { METRIC_LIST } from "./metrics.ts";
-import { timelineSteps } from "./session-content.ts";
+import { timelineSteps, turnCosts } from "./session-content.ts";
 import { buildWorld, sumCosts, sumOf } from "./world.ts";
 import type { World } from "./world.ts";
 
@@ -380,6 +380,23 @@ describe.each(MOCK_DATASETS)("the %s data set", (dataset) => {
         detail.session.cost_estimated_nano_usd,
       );
     }
+  });
+
+  it("includes unlisted costs once in the same total as the turns", () => {
+    const compacted = [...world.sessions.values()].filter(
+      ({ summary }) => summary.harness === "claude-code" && summary.compaction_count > 0,
+    );
+    let hasUnlisted = false;
+    for (const record of compacted.slice(-50)) {
+      const { items } = turnCosts(world, record);
+      hasUnlisted ||= items.some(
+        ({ allocation }) => allocation.kind === "unattributed" && allocation.reason === "unlisted",
+      );
+      expect(sumCosts(items.map((item) => item.cost_estimated_nano_usd))).toEqual(
+        record.tree.cost_estimated_nano_usd,
+      );
+    }
+    if (dataset === "typical") expect(hasUnlisted).toBe(true);
   });
 
   it("adds a session's model calls up to its own page's figures", () => {

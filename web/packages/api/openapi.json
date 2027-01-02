@@ -14064,7 +14064,14 @@
       "TurnCostReason": {
         "type": "string",
         "description": "Why known usage cannot be assigned to a proved originating turn.",
-        "enum": ["missing_launch_evidence", "missing_turn", "ambiguous_path", "cycle"]
+        "enum": [
+          "missing_launch_evidence",
+          "missing_turn",
+          "unlisted",
+          "unexplained",
+          "ambiguous_path",
+          "cycle"
+        ]
       },
       "TurnStarter": {
         "type": "string",

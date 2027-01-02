@@ -50,6 +50,11 @@ enum TurnCostReason {
     MissingLaunchEvidence,
     /// A call, launch or delegation has no captured turn.
     MissingTurn,
+    /// Claude Code's running total counts the tokens and its transcripts list no call with them, such
+    /// as a compaction's.
+    Unlisted,
+    /// A Codex rollout's running total counts the tokens, of no known model or turn.
+    Unexplained,
     /// Distinct recorded associations compete.
     AmbiguousPath,
     /// The association path touches a cycle.
@@ -61,6 +66,8 @@ impl From<UnattributedReason> for TurnCostReason {
         match reason {
             UnattributedReason::MissingLaunchEvidence => Self::MissingLaunchEvidence,
             UnattributedReason::MissingTurn => Self::MissingTurn,
+            UnattributedReason::Unlisted => Self::Unlisted,
+            UnattributedReason::Unexplained => Self::Unexplained,
             UnattributedReason::AmbiguousPath => Self::AmbiguousPath,
             UnattributedReason::Cycle => Self::Cycle,
         }

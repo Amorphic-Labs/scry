@@ -249,6 +249,34 @@ test("under Total, each model's figure in the chart's key carries the total's pr
   });
 });
 
+test("the last bar keeps its own label when the chart skips turn numbers", async () => {
+  const axes: unknown[] = [];
+  vi.mocked(mountChart).mockReturnValue({
+    setOption: (option) => {
+      axes.push(option.xAxis);
+    },
+    dispose: noop,
+    showTipAt: noop,
+    hideTip: noop,
+  });
+  await renderCost(
+    {
+      items: [
+        group({ origin: "own", allocation: { kind: "turn", turn_id: "t1" } }),
+        group({ origin: "own", allocation: { kind: "unattributed", reason: "unlisted" } }),
+      ],
+      coverage: [],
+    },
+    SPENT,
+  );
+  await waitFor(() => {
+    expect(axes.at(-1)).toMatchObject({
+      data: ["Recorded t1", "Not listed"],
+      axisLabel: { showMaxLabel: true },
+    });
+  });
+});
+
 test("under Plan value, the bars measure plan value per turn", async () => {
   const titles: unknown[] = [];
   vi.mocked(mountChart).mockReturnValue({

@@ -198,6 +198,20 @@ export interface UnattributedCost {
   readonly unpricedLineCount: number;
 }
 
+/**
+ * The bar of each cost a running total counts past the session's calls, under its reason, which no
+ * turn's id is. It isn't missing from the bars, as the other costs without a turn are unresolved.
+ */
+const RUNNING_TOTAL_BARS: ReadonlyMap<string, string> = new Map<TurnCostReasonOutput, string>([
+  ["unlisted", "Not listed"],
+  ["unexplained", "Unknown turn"],
+]);
+
+/** Whether `reason` names a cost with a bar of its own, which a running total counts. */
+export function hasOwnBar(reason: TurnCostReasonOutput): boolean {
+  return RUNNING_TOTAL_BARS.has(reason);
+}
+
 function unattributedCosts(groups: readonly TurnCostGroupOutput[]): UnattributedCost[] {
   const subtotals = new Map<UnattributedCost["reason"], UnattributedCost>();
   for (const group of groups) {
@@ -216,9 +230,16 @@ function unattributedCosts(groups: readonly TurnCostGroupOutput[]): Unattributed
   return costs;
 }
 
+/** The bar a cost stands in: its turn's, its own of a running total, or null for the unattributed. */
+function barKey(allocation: TurnCostGroupOutput["allocation"]): string | null {
+  if (allocation.kind === "turn") return allocation.turn_id;
+  return hasOwnBar(allocation.reason) ? allocation.reason : null;
+}
+
 /**
  * Known priced iteration-line subtotals toward `basis`: every billing kind for the total, money
- * spent, or plan value. They include allocated descendant lifetime usage and an unattributed bar.
+ * spent, or plan value. They include allocated descendant lifetime usage, a bar for what a running
+ * total counts past the session's calls, and an unattributed bar.
  * Timeline turns supply labels only; unloaded captured turns keep their IDs. Null values have no
  * priced lines, while known zero remains zero. No time establishes a launch.
  */
@@ -229,7 +250,7 @@ export function turnCostChart(
 ): TurnCostData {
   const groupsByTurn = new Map<string | null, TurnCostGroupOutput[]>();
   for (const group of groups) {
-    const turn = group.allocation.kind === "turn" ? group.allocation.turn_id : null;
+    const turn = barKey(group.allocation);
     const inTurn = groupsByTurn.get(turn);
     if (inTurn === undefined) groupsByTurn.set(turn, [group]);
     else inTurn.push(group);
@@ -237,15 +258,15 @@ export function turnCostChart(
   const turns = steps.filter((step) => step.detail.kind === "turn");
   const numbers = new Map(turns.map((turn, index) => [turn.id, index + 1]));
   const unloaded = [...groupsByTurn.keys()].filter(
-    (id): id is string => id !== null && !numbers.has(id),
+    (id): id is string => id !== null && !numbers.has(id) && !RUNNING_TOTAL_BARS.has(id),
   );
   unloaded.sort();
   const ids = [...turns.map((turn) => turn.id), ...unloaded];
-  const hasUnattributed = groupsByTurn.has(null);
-  const { runs, runSize } = foldedRuns(ids, MAX_BARS - Number(hasUnattributed));
+  const ownBars = [...RUNNING_TOTAL_BARS.keys(), null].filter((key) => groupsByTurn.has(key));
+  const { runs, runSize } = foldedRuns(ids, MAX_BARS - ownBars.length);
   const barTurns: ReadonlyArray<ReadonlyArray<string | null>> = [
     ...runs,
-    ...(hasUnattributed ? [[null]] : []),
+    ...ownBars.map((key) => [key]),
   ];
   const bars = barTurns.map((run) => {
     const byModel = new Map<string | null, CostByBillingKindOutput>();
@@ -286,6 +307,8 @@ export function turnCostChart(
     const first = run[0];
     if (first === null) return "Unattributed";
     if (first === undefined) return "No stored turn";
+    const ownBar = RUNNING_TOTAL_BARS.get(first);
+    if (ownBar !== undefined) return ownBar;
     const number = numbers.get(first);
     if (run.length === 1)
       return number === undefined ? `Recorded ${first.slice(0, 12)}` : `Turn ${String(number)}`;

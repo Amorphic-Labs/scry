@@ -6,6 +6,7 @@ import type {
   GetSessionQueryResult,
 } from "@scry/api/endpoints/sessions/sessions";
 import type { ReplayStallOutput, SessionDetailOutput, TokenCountsOutput } from "@scry/api/model";
+import { useUncounted } from "@scry/api/endpoints/pipeline-health/pipeline-health";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -17,7 +18,7 @@ import { CategoryBarsChart } from "#/components/charts/category-bars-chart";
 import { Spark } from "#/components/charts/spark";
 import { CardDivider, CardNote, CardRow, CardTitle } from "#/components/ui/hover-card";
 import { MoneySplit } from "#/components/ui/money-split";
-import { Popover, PopoverContent, PopoverTrigger } from "#/components/ui/popover";
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "#/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip";
 import { TruncatedText } from "#/components/ui/truncated-text";
 import { useChartTheme } from "#/components/charts/use-chart-theme";
@@ -53,6 +54,7 @@ import {
 import type { BillingAmounts } from "#/lib/billing";
 import { harnessName, isHarness } from "#/lib/harness";
 import { failedPanel } from "#/lib/refresh-failure";
+import { sessionUncountedParams, uncountedLine } from "#/lib/uncounted";
 import { ModelList } from "#/routes/sessions/-components/model-list";
 import { PullRequestLinks } from "#/routes/sessions/-components/pull-request-links";
 import {
@@ -69,6 +71,7 @@ import {
   treeDurationText,
 } from "#/routes/sessions/-components/session-time";
 import { SessionName } from "#/components/session-name";
+import { UncountedSheet } from "#/components/uncounted-sheet";
 import { isUnpriced, spendReading } from "#/components/spend-amount";
 import { inputTokens, tokenKinds } from "./session-steps";
 import { TokenMix, largestKindNote } from "#/components/viz/token-mix";
@@ -276,7 +279,8 @@ function Cell({ label, children }: { label: ReactNode; children: ReactNode }) {
         "max-[1280px]:nth-6:min-h-20.75 max-sm:nth-6:min-h-0",
       )}
     >
-      <dt className="flex h-5 items-center gap-0.5 text-xs whitespace-nowrap text-muted-foreground">
+      {/* On a phone, a label with both its buttons fills the last column to the screen's edge. */}
+      <dt className="flex h-5 items-center gap-0.5 text-xs whitespace-nowrap text-muted-foreground max-sm:gap-0">
         {label}
       </dt>
       {children}
@@ -646,8 +650,10 @@ interface Figure {
   readonly note?: ReactNode;
   /** An `InfoTip` at the label row's end, with what the figure counts. */
   readonly info?: ReactNode;
-  /** A caveat that holds now, as a `WarningTip` after the info (web/DESIGN.md "States"). */
-  readonly warning?: string;
+  /** The caveats that hold now, as a `WarningTip` after the info (web/DESIGN.md "States"). */
+  readonly warnings?: readonly string[];
+  /** Opens the list of what the figure leaves out, beside its warning. */
+  readonly onShowMissing?: () => void;
   readonly chart?: ReactNode;
   readonly onOpen?: () => void;
 }
@@ -675,6 +681,18 @@ function Figures({
     tree.unpriced_line_count,
     basis,
   ).notes;
+  const params = sessionUncountedParams(session.id);
+  const uncountedQuery = useUncounted(params);
+  const [isUncountedOpen, setIsUncountedOpen] = useState(false);
+  const uncounted = uncountedQuery.data?.data;
+  // Tokens and model calls are the session's own, and its cost its whole tree's.
+  const ownUncountedLine = uncountedLine(uncounted?.own_reply_count ?? 0, 0);
+  const ownMissing =
+    ownUncountedLine === null
+      ? {}
+      : { warnings: [ownUncountedLine], onShowMissing: () => setIsUncountedOpen(true) };
+  const treeUncountedLine = uncountedLine(uncounted?.reply_count ?? 0, 0, uncounted?.record_count);
+  const costWarnings = [...costNotes, ...(treeUncountedLine === null ? [] : [treeUncountedLine])];
   const figures: Figure[] = [
     {
       label: "Duration",
@@ -702,6 +720,7 @@ function Figures({
     {
       label: "Model calls",
       value: formatValue(session.llm_call_count, "count"),
+      ...ownMissing,
       info: (
         <InfoTip label="About model calls">
           <p>{countOf(session.tool_call_count, "tool call")}.</p>
@@ -716,6 +735,7 @@ function Figures({
     {
       label: "Tokens",
       value: formatValue(tokenTotal(session.tokens), "count"),
+      ...ownMissing,
       info: (
         <InfoTip label="About tokens">
           <TokenInfo tokens={session.tokens} input={input} />
@@ -779,8 +799,9 @@ function Figures({
               </dd>
             ),
           }),
-      // Unpriced lines and billing with no evidence, as a caveat on the figure.
-      ...(costNotes.length === 0 ? {} : { warning: costNotes.join(" ") }),
+      // Unpriced lines, billing with no evidence and replies no total counts, as its caveats.
+      ...(costWarnings.length === 0 ? {} : { warnings: costWarnings }),
+      ...(treeUncountedLine === null ? {} : { onShowMissing: () => setIsUncountedOpen(true) }),
       info: (
         <InfoTip label="About cost">
           <CostInfo detail={detail} hasTurnCosts={turnCosts !== null && turnCosts.length >= 2} />
@@ -809,7 +830,7 @@ function Figures({
       ),
     },
   ];
-  return figures.map((figure) => (
+  const cells = figures.map((figure) => (
     <Cell
       key={figure.label}
       label={
@@ -817,9 +838,19 @@ function Figures({
           {figure.label}
           {/* The 24px button overhangs the label's line rather than heighten it. */}
           {figure.info !== undefined && <span className="-my-1">{figure.info}</span>}
-          {figure.warning !== undefined && (
+          {figure.warnings !== undefined && (
             <span className="-my-1">
-              <WarningTip message={figure.warning} />
+              <WarningTip
+                message={figure.warnings}
+                action={
+                  figure.onShowMissing !== undefined && (
+                    <PopoverClose
+                      render={<Button size="xs">Show list</Button>}
+                      onClick={figure.onShowMissing}
+                    />
+                  )
+                }
+              />
             </span>
           )}
         </>
@@ -865,6 +896,18 @@ function Figures({
       {figure.chart}
     </Cell>
   ));
+  return (
+    <>
+      {cells}
+      {isUncountedOpen && uncounted !== undefined && (
+        <UncountedSheet
+          params={params}
+          list={uncounted}
+          onClose={() => setIsUncountedOpen(false)}
+        />
+      )}
+    </>
+  );
 }
 
 /**
@@ -960,7 +1003,8 @@ function TokenInfo({ tokens, input }: { tokens: TokenCountsOutput; input: number
         {input === 0
           ? "No input tokens."
           : `${formatShare(tokens.cache_read / input)} of input read from cache.`}{" "}
-        The bar shows the four kinds in that order.
+        The bar shows the four kinds in that order. Tokens from unlisted calls count here without
+        increasing Model calls.
       </CardNote>
     </>
   );
@@ -1024,7 +1068,8 @@ function DurationInfo({ detail, nowMs }: { detail: SessionDetailOutput; nowMs: n
 
 /** What the cost tip says the two figures are. */
 const COST_DEFINITION =
-  "Estimate is scry's price for each call's tokens at API list prices. Reported is what the " +
+  "Estimate is scry's price for all tokens at API list prices, including those from unlisted calls. " +
+  "Reported is what the " +
   "harness sent (Claude Code per call, Codex per turn). Where both cover a call they agree to the " +
   "cent; a call with no report has an estimate only, and the estimate leaves out server-tool fees " +
   "such as web search.";
@@ -1053,7 +1098,8 @@ function CostInfo({
       <CardNote>{COST_DEFINITION}</CardNote>
       {hasTurnCosts && (
         <CardNote>
-          Bars: spend per turn, child sessions excluded. The headline includes the whole tree.
+          The bars show this session’s spend by turn. The headline also includes child sessions and
+          costs without a turn.
         </CardNote>
       )}
       {billingLine !== null && <CardNote>{billingLine}</CardNote>}

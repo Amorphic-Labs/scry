@@ -25,6 +25,7 @@ import {
   tokenMix,
   unpricedLine,
   undatedLine,
+  unpricedRestLine,
 } from "./usage-data";
 
 const HOUR_MS = 3_600_000;
@@ -737,6 +738,29 @@ describe("coverage", () => {
     );
     expect(unpricedLine(covered)).toBe(
       "4 Unknown model, gpt-reserve calls have no price, so Spent leaves them out.",
+    );
+  });
+
+  test("names the tokens of a model no listed call is on, which counts as no call", () => {
+    const tokensOf = (model: string | null, count: number) => ({
+      dims: { model, harness: "claude-code" },
+      points: [[0, count]] as Array<[number, number]>,
+    });
+    const tokens = (series: Array<ReturnType<typeof tokensOf>>) =>
+      answer("usage.unpriced_tokens", "count", { dimensions: ["model", "harness"], series });
+    const covered = coverage(
+      answer("usage.coverage", "count", {
+        dimensions,
+        series: [{ dims: { status: "unpriced", model: "gpt-reserve" }, points: [[0, 4]] }],
+      }),
+    );
+    const listed = tokensOf("gpt-reserve", 9_000);
+    expect(unpricedRestLine(tokens([listed]), covered)).toBeNull();
+    expect(
+      unpricedRestLine(tokens([listed, tokensOf("gpt-side", 1_200), tokensOf(null, 34)]), covered),
+    ).toBe("1,234 tokens of Unknown model, gpt-side have no price, so Spent leaves them out.");
+    expect(unpricedRestLine(tokens([tokensOf("gpt-side", 1)]), covered)).toBe(
+      "1 token of gpt-side has no price, so Spent leaves it out.",
     );
   });
 

@@ -721,6 +721,27 @@ export function unpricedLine(covered: Coverage): string | null {
 }
 
 /**
+ * What spend leaves out past the calls `covered` counts, from `usage.unpriced_tokens`' answer: the
+ * tokens of a model that only a running total names, such as "7 tokens of gpt-reserve have no price,
+ * so Spent leaves them out."; null without any.
+ */
+export function unpricedRestLine(tokens: MetricResponseOutput, covered: Coverage): string | null {
+  const rest = [...seriesBy(tokens, "model")].filter(
+    ([model]) => !covered.unpricedModels.includes(modelName(model)),
+  );
+  const count = seriesTotal(
+    tokens,
+    rest.flatMap(([, series]) => series),
+  );
+  if (count === 0) return null;
+  const models = rest.map(([model]) => modelName(model));
+  models.sort();
+  return count === 1
+    ? `1 token of ${models.join(", ")} has no price, so Spent leaves it out.`
+    : `${count.toLocaleString("en-US")} tokens of ${models.join(", ")} have no price, so Spent leaves them out.`;
+}
+
+/**
  * Aborted requests, counted beside spend rather than as $0: "2 aborted calls of unknown cost
  * aren't in spend."; null when none aborted.
  */
