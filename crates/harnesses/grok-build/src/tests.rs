@@ -124,6 +124,31 @@ fn only_request_events_count_usage_and_they_join_by_index() {
     assert_eq!(call.tokens.output, Some(20));
     assert_eq!(call.output_reasoning, Some(7));
     assert_eq!(call.step.start_time.timestamp_millis(), 1_767_225_601_500);
+    let copies: Vec<_> = records
+        .iter()
+        .flat_map(|raw| {
+            GrokBuild
+                .call_streams()
+                .iter()
+                .filter(|s| s.stream == raw.stream.as_str())
+                .flat_map(|s| (s.read)(raw).expect("a fixture record"))
+        })
+        .filter_map(|line| match line.holds {
+            scry_count::Held::Model(call) => {
+                Some((call.id.event(), line.at, call.tokens, call.reasoning))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        copies,
+        [(
+            call.header.event_id,
+            call.step.start_time,
+            Some(scry_count::Tokens([20, 100, 0, 0, 20, 5])),
+            7
+        )]
+    );
     assert!(rows.iter().any(|r| matches!(r, CoreRow::TurnEnd(end) if end.turn_id == call.step.turn_id && end.header.attributes["grok-build.input_tokens"] == "265")));
     assert!(rows.iter().any(|r| matches!(r, CoreRow::LlmCallOtel(facet) if facet.header.event_id == call.header.event_id && facet.cost_reported_nano_usd == Some(34_000))));
     assert!(rows.iter().any(|r| matches!(r, CoreRow::TurnEnd(end) if end.header.attributes.get("grok-build.input_tokens").is_some_and(|count| count == "500"))));

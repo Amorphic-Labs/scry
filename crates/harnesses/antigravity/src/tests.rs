@@ -358,6 +358,25 @@ fn calls_keep_exclusive_buckets_tool_order_and_turn_boundaries() {
     let [first, second, third] = calls.as_slice() else {
         panic!("three calls")
     };
+    let copies: Vec<_> = records("a", FIXTURE)
+        .iter()
+        .flat_map(|raw| (calls::STREAMS[0].read)(raw).expect("a fixture step"))
+        .filter_map(|line| match line.holds {
+            scry_count::Held::Model(call) => Some((call.id.event(), line.at, call.tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies.len(), calls.len());
+    for (copy, call) in copies.into_iter().zip(&calls) {
+        assert_eq!(
+            copy,
+            (
+                call.header.event_id,
+                call.step.start_time,
+                scry_pipeline::call_tokens(call.tokens, None).expect("tokens")
+            )
+        );
+    }
     assert_eq!(first.step.turn_id, second.step.turn_id);
     assert_ne!(second.step.turn_id, third.step.turn_id);
     assert_eq!(
