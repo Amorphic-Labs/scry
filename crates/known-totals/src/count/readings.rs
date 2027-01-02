@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::{CountedCall, Tokens};
+use super::{CountedCall, Tokens, claude_model};
 
 /// Tokens the harness reports without a matching request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unlisted {
     /// The harness's session id.
     pub session: String,
+    /// The file that holds the closing reading.
+    pub path: PathBuf,
     /// The increase left after counting recorded requests.
     pub tokens: Tokens,
     /// Whether two readings place these tokens.
@@ -44,7 +46,7 @@ pub(super) struct Reading {
 }
 
 impl Tokens {
-    fn remaining(self, known: Self) -> Self {
+    pub(super) fn remaining(self, known: Self) -> Self {
         // Older cost-state lines combine both lifetimes. Subtract all known writes
         // before splitting the remainder, or an hour-long write can count twice.
         let writes = |t: Self| t.cache_write_5m.saturating_add(t.cache_write_1h);
@@ -63,7 +65,12 @@ impl Tokens {
     }
 
     pub(super) fn claude_total(usage: &Value) -> Option<Self> {
-        let count = |name: &str| usage.get(name).map_or(Some(0), Value::as_u64);
+        let count = |name: &str| {
+            usage
+                .get(name)
+                .map_or(Some(0), Value::as_u64)
+                .filter(|n| *n <= 1 << 53)
+        };
         let hour = count("cacheCreationEphemeral1hInputTokens")?;
         Some(Self {
             input_uncached: count("inputTokens")?,
@@ -163,7 +170,10 @@ impl Readings {
                 .get(&session)
                 .into_iter()
                 .flatten()
-                .filter(|call| counter.is_none() || call.model == counter)
+                .filter(|call| {
+                    counter.is_none()
+                        || call.model.as_deref().map(claude_model) == counter.as_deref()
+                })
                 .peekable();
             let mut previous = None;
             let mut credit = Tokens::default();
@@ -185,6 +195,7 @@ impl Readings {
                 if tokens != Tokens::default() {
                     unlisted.push(Unlisted {
                         session: session.clone(),
+                        path: place.0.clone(),
                         tokens,
                         source,
                     });

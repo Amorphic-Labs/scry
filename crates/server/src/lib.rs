@@ -86,6 +86,7 @@ pub use crate::api::pipeline_health::{
     UncountedRecord, UnreadPath, UnreadPathReason,
 };
 pub use crate::api::usage_cost::{HostPerson, record_host_person};
+pub use crate::api::usage_total::{VerificationCall, VerificationPage};
 pub use crate::deletions::FollowDeletionsError;
 pub use crate::expiry::ExpiryError;
 pub use crate::features::migration_sets;

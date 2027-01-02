@@ -1,0 +1,6 @@
+---
+source: crates/cli/tests/verify.rs
+expression: text(&mut verify(home))
+---
+Claude Code in ~/.claude and Codex in ~/.codex, all time
+Found no calls to check in these folders.

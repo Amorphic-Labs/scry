@@ -22,6 +22,7 @@ mod status;
 mod stdin;
 mod uncounted;
 mod up;
+mod verify;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::{self, Write as _};
@@ -91,6 +92,30 @@ enum Command {
     #[command(next_line_help = true, arg(clap::Arg::new("config").long("config")
         .value_parser(clap::value_parser!(PathBuf)).hide(true)))]
     Report(report::ReportArgs),
+    /// Check scry's count against a separate count of the same session files.
+    ///
+    /// A second reader, which shares no counting code with scry, goes through the Claude Code and
+    /// Codex files and compares every call and its tokens. scry's side is the running server's
+    /// count, or the one `scry report` makes when no server runs. Claude Code's own total stands
+    /// beside both for the sessions whose files hold a whole one.
+    ///
+    /// Unassigned tokens appear in an agent's running total without a matching call in the files.
+    /// For example, the agent may generate a session title without recording that call.
+    ///
+    /// Both counts read the files scry finds, so one it doesn't look for is missing from both.
+    /// The check covers no prices and not which session a copied reply counts for.
+    ///
+    /// Exits with 3 if any call differs or 0 if none do. Differences in unassigned tokens alone
+    /// do not change the exit code. Exit 1 means the check failed to run and 2 means invalid options.
+    Verify {
+        /// Check the count of `scry report` even while the server runs.
+        #[arg(long)]
+        files: bool,
+        /// Print JSON with every difference, each kind of token, the paths left out and Claude
+        /// Code's own total of each session.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the stores, the collector, the agent and the server on this machine.
     Up,
     /// Stop everything `up` started; data stays unless `--delete-data` is given.
@@ -303,6 +328,23 @@ fn scry_state_dir(state_home: &Path) -> PathBuf {
     state_home.join("scry")
 }
 
+fn load_config(
+    config: Option<PathBuf>,
+    config_home: &Path,
+) -> anyhow::Result<(Config, Option<PathBuf>)> {
+    // Absolute, so the systemd unit can carry it.
+    let config_file = config
+        .map(|path| {
+            std::path::absolute(&path).with_context(|| format!("cannot resolve {}", path.display()))
+        })
+        .transpose()?;
+    let loaded = match &config_file {
+        Some(path) => Config::load(path)?,
+        None => Config::load_or_default(&config_home.join("scry/config.toml"))?,
+    };
+    Ok((loaded, config_file))
+}
+
 /// Runs `cli`'s command; `up` serves on the listeners systemd `kept`.
 async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> {
     let Cli {
@@ -318,17 +360,12 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
     if let Command::Report(args) = command {
         return args.run(worktree, scry_state_dir(&state_home)).await;
     }
+    if let Command::Verify { files: true, json } = command {
+        let site = Site::new(worktree, Config::default(), scry_state_dir(&state_home));
+        return verify::run(&site, true, json).await;
+    }
     let config_home = xdg_dir("XDG_CONFIG_HOME", ".config")?;
-    // Absolute, so the systemd unit can carry it.
-    let config_file = config
-        .map(|path| {
-            std::path::absolute(&path).with_context(|| format!("cannot resolve {}", path.display()))
-        })
-        .transpose()?;
-    let loaded = match &config_file {
-        Some(path) => Config::load(path)?,
-        None => Config::load_or_default(&config_home.join("scry/config.toml"))?,
-    };
+    let (loaded, config_file) = load_config(config, &config_home)?;
     let site = Site::new(worktree, loaded, scry_state_dir(&state_home));
     let port = site.config().server.port;
     let sign_in_key = || {
@@ -337,6 +374,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             .context("cannot read the sign-in key, which `scry up` writes when it starts")
     };
     match command {
+        Command::Verify { files, json } => return verify::run(&site, files, json).await,
         Command::Up => up::up(&site, kept).await?,
         Command::Down { delete_data, yes } => {
             let stdin = io::stdin();

@@ -11,9 +11,9 @@ use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use scry_count::{CellView, Sum};
 use scry_query::{QueryShape, TimeRange, TimeZone, TimeZones};
-use scry_schema::TenantId;
+use scry_schema::{EventId, SessionId, TenantId, UsageSource};
 use scry_store::CursorKey;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use super::{ListRange, Params, RangeParams};
@@ -369,6 +369,134 @@ pub(crate) async fn usage_total(
     Ok(response)
 }
 
+/// One line of a numbered table. Only a request's first iteration adds a call.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct VerificationCall {
+    /// The owning session.
+    pub session: SessionId,
+    /// The request's event id, a hash of its native name.
+    pub event: EventId,
+    /// Requests added by this line.
+    pub calls: u64,
+    /// Input, cache read, five-minute write, hour write, output and unspecified write.
+    pub tokens: [u64; 6],
+    /// Reasoning within output.
+    pub reasoning: u64,
+    /// Whether a running total holds these tokens and no call does.
+    pub unlisted: bool,
+}
+
+impl From<scry_count::CountedCall<'_>> for VerificationCall {
+    fn from(line: scry_count::CountedCall<'_>) -> Self {
+        Self {
+            session: line.cell.session,
+            event: line.id.event(),
+            calls: line.sum.calls,
+            tokens: line.sum.tokens,
+            reasoning: line.sum.reasoning,
+            unlisted: line.cell.source != UsageSource::Recorded,
+        }
+    }
+}
+
+/// A part of one numbered table, for `scry verify`. Only this binary's own command reads it, so the
+/// OpenAPI document leaves it out.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct VerificationPage {
+    /// Request this table on the next page.
+    pub table: u64,
+    /// Last included session, or null at the end.
+    pub next: Option<SessionId>,
+    /// Claude Code and Codex usage, in session order.
+    pub lines: Vec<VerificationCall>,
+    /// Whether stored or local history is still being read into the count. Only the first page
+    /// looks.
+    pub importing: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VerifyParams {
+    table: Option<u64>,
+    after: Option<SessionId>,
+}
+
+/// Answers a part of the count, without any transcript text, name or path.
+#[tracing::instrument(name = "query", skip_all, fields(route = "verify"))]
+pub(crate) async fn verify(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Params(params): Params<VerifyParams>,
+) -> Result<Response, Problem> {
+    let tenant = app.reader_tenant(caller).await?;
+    let counter = app
+        .counters
+        .get(tenant)
+        .ok_or_else(|| Problem::busy("Usage is loading.".into(), Duration::from_secs(1)))?;
+    let counted = counter.at(params.table)?;
+    let table = counted.number;
+    let importing = params.table.is_none()
+        && (read_history_import(&app, tenant).await?.is_importing
+            || !app
+                .stores
+                .postgres
+                .read_unfinished_replays()
+                .await
+                .map_err(Problem::internal)?
+                .is_empty());
+    // Refusing a page would fail the whole check, so wait for the other readers.
+    let permit = Arc::clone(&app.usage_reads)
+        .acquire_owned()
+        .await
+        .expect("the semaphore is never closed");
+    let response = run_off_workers(move || {
+        let _permit = permit;
+        let (lines, next) = verification_lines(&counted, params.after, 4096);
+        let page = VerificationPage {
+            table,
+            next,
+            lines,
+            importing,
+        };
+        ([(header::CACHE_CONTROL, "no-store")], Json(page)).into_response()
+    })
+    .await;
+    // A purge here or on another server invalidates even an already encoded page.
+    let state = app
+        .stores
+        .postgres
+        .usage_state(tenant)
+        .await
+        .map_err(Problem::internal)?;
+    counter.check_read(table, params.table.is_some(), state.as_ref())?;
+    Ok(response)
+}
+
+/// The lines of the sessions past `after`, whole sessions until `line_count_min` is reached, and
+/// the last session then.
+fn verification_lines(
+    counted: &Counted,
+    after: Option<SessionId>,
+    line_count_min: usize,
+) -> (Vec<VerificationCall>, Option<SessionId>) {
+    let mut lines = Vec::new();
+    for session in counted.table.sessions().filter(|id| Some(*id) > after) {
+        if !matches!(
+            counted.harnesses.get(&session).map(AsRef::as_ref),
+            Some("claude-code" | "codex")
+        ) {
+            continue;
+        }
+        let calls = counted.table.calls(session).into_iter();
+        lines.extend(calls.map(VerificationCall::from));
+        // Finish a session before paging so a request's iterations stay together.
+        if lines.len() >= line_count_min {
+            return (lines, Some(session));
+        }
+    }
+    (lines, None)
+}
+
 #[cfg(test)]
 mod tests {
     mod readings;
@@ -503,6 +631,31 @@ mod tests {
                 projects
             }),
         }
+    }
+
+    #[test]
+    fn verification_pages_hold_each_listed_call_once_and_only_its_hashes_and_counts() {
+        let mut counted = history("2026-03-08T07:00:00Z".parse().expect("time"));
+        let (whole, next) = verification_lines(&counted, None, 201);
+        assert_eq!((whole.len(), next), (200, None));
+        let (first, next) = verification_lines(&counted, None, 1);
+        assert_eq!(next, Some(SessionId::from_bytes([1; 16])));
+        let (second, next) = verification_lines(&counted, next, 1);
+        assert_eq!(verification_lines(&counted, next, 1).0.len(), 0);
+        let events = |lines: &[VerificationCall]| lines.iter().map(|l| l.event).collect::<Vec<_>>();
+        assert_eq!([events(&first), events(&second)].concat(), events(&whole));
+        assert_eq!(
+            serde_json::to_value(&first[0]).expect("a line"),
+            serde_json::json!({
+                "session": "01".repeat(16), "event": "00".repeat(16), "calls": 1,
+                "tokens": [1_000_001, 2, 3, 4, 5, 0], "reasoning": 3, "unlisted": false,
+            })
+        );
+        counted.harnesses = Arc::new(BTreeMap::from([(
+            SessionId::from_bytes([1; 16]),
+            "grok-build".into(),
+        )]));
+        assert!(verification_lines(&counted, None, 1).0.is_empty());
     }
 
     proptest! {

@@ -1,0 +1,17 @@
+---
+source: crates/cli/tests/verify.rs
+expression: "serve(home, (200, &page(&lines)), || {}, 0, &[])"
+---
+Claude Code in ~/.claude and Codex in ~/.codex, all time
+                scry server  Separate count  Claude Code
+Calls                     3               3            -
+Tokens                1,006           1,006            -
+  unassigned            970             970            -
+  in 1 session        1,006           1,006        1,000
+Unassigned tokens appear only in running totals.
+Older Claude Code versions may omit interrupted replies.
+Left out 1 file written in the last 10 minutes.
+Could not read 1 path. Run scry report --uncounted.
+The check excludes deleted and expired sessions.
+scry also has 1 call (12 tokens) that no file holds now.
+scry agrees with a separate count of the same files.

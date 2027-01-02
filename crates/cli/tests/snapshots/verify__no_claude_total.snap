@@ -1,0 +1,10 @@
+---
+source: crates/cli/tests/verify.rs
+expression: text(&mut verify(home))
+---
+Claude Code in ~/.claude and Codex in ~/.codex, all time
+        scry report  Separate count
+Calls             1               1
+Tokens            1               1
+No Claude Code session has a total of its own to compare.
+scry agrees with a separate count of the same files.

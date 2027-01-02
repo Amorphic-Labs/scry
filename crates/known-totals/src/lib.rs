@@ -23,8 +23,8 @@ use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
 
 pub use count::{
-    Comparison, CountedCall, CountedFiles, ParseStoredCallError, Parting, Source, StoredCall,
-    Unlisted,
+    ClaudeTotal, Comparison, CountedCall, CountedFiles, ParseStoredCallError, Parting, Source,
+    StoredCall, Unlisted,
 };
 pub use damage::cut_request;
 pub use price::Model;

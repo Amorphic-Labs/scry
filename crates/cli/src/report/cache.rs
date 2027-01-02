@@ -470,22 +470,23 @@ impl Place {
 
 /// The counted files and the gaps a report must disclose.
 #[derive(Debug, Default)]
-pub(super) struct History {
+pub(crate) struct History {
     pub table: CallTable,
     pub has_files: bool,
     pub has_deletions: bool,
     requested: BTreeMap<EventId, String>,
-    pub places: BTreeMap<SessionId, (HarnessKind, Place)>,
+    pub(super) places: BTreeMap<SessionId, (HarnessKind, Place)>,
     pub unread: BTreeMap<PathBuf, UnreadPathReason>,
-    pub skipped: BTreeMap<PathBuf, Vec<Skipped>>,
+    pub(super) skipped: BTreeMap<PathBuf, Vec<Skipped>>,
     pub without_tokens: BTreeSet<HarnessKind>,
 }
 
 impl History {
-    pub(super) async fn read(
+    pub(crate) async fn read(
         roots: &Roots,
         site: &crate::Site,
         exclude: &[HarnessKind],
+        announce: fn(&str, &Path),
     ) -> anyhow::Result<Self> {
         let journal = site.deleted_sessions_path();
         let folder = DeletedSessions::report_dir(&journal);
@@ -521,7 +522,7 @@ impl History {
                 };
                 let root = roots.resolve(&kind.into(), &surface.root);
                 if announced.insert(root.clone()) {
-                    super::output::announce(kind.as_str(), &root);
+                    announce(kind.as_str(), &root);
                 }
                 let Ok(files) = HistoryFiles::read(&root, surface) else {
                     history.unread.insert(root, UnreadPathReason::Unreadable);

@@ -376,14 +376,18 @@ impl ReplayRequest {
 
 /// The admin listener's routes.
 pub(crate) fn router(app: Arc<App>) -> Router {
-    routes(post(replay)).with_state(app)
+    routes(post(replay), axum::routing::get(api::usage_total::verify)).with_state(app)
 }
 
-/// The admin routes, `replay` at its path, each behind the loopback `Host` check, so a page
+/// The admin routes, each behind the loopback `Host` check, so a page
 /// that rebinds its own name to 127.0.0.1 can't reach the admin listener as same-origin.
-fn routes<S: Clone + Send + Sync + 'static>(replay: MethodRouter<S>) -> Router<S> {
+fn routes<S: Clone + Send + Sync + 'static>(
+    replay: MethodRouter<S>,
+    verify: MethodRouter<S>,
+) -> Router<S> {
     Router::new()
         .route("/api/v0/admin/replay", replay)
+        .route("/api/v0/admin/verify", verify)
         .layer(middleware::from_fn(host::loopback_host))
 }
 
@@ -3818,7 +3822,7 @@ mod tests {
     /// The real body check behind the real layer, without the stores a replay needs.
     fn admin_without_stores() -> Router {
         let replay = post(|request| async { parse(request).map(|_| StatusCode::ACCEPTED) });
-        routes::<()>(replay)
+        routes::<()>(replay, axum::routing::get(|| async {}))
     }
 
     async fn status_with_host(host: &str, content_type: &str, body: &'static str) -> StatusCode {
@@ -3841,7 +3845,7 @@ mod tests {
     const ALL: &str = r#"{"scope":"all"}"#;
 
     #[tokio::test]
-    async fn only_a_loopback_host_reaches_the_replay() {
+    async fn only_a_loopback_host_reaches_the_admin_routes() {
         for host in [
             "127.0.0.1:4321",
             "localhost:4321",
@@ -3861,6 +3865,11 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 "{host}"
             );
+            let verify = Request::get("/api/v0/admin/verify").header(header::HOST, host);
+            let verify = verify.body(Body::empty()).expect("a valid request");
+            let answer = admin_without_stores().oneshot(verify).await;
+            let status = answer.expect("the router is infallible").status();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{host}");
         }
     }
 

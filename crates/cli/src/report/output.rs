@@ -54,7 +54,7 @@ pub(super) fn listing(history: &History) -> String {
     text
 }
 
-pub(super) fn agent_name(id: &str) -> &str {
+pub(crate) fn agent_name(id: &str) -> &str {
     match id {
         "claude-code" => "Claude Code",
         "codex" => "Codex",
@@ -64,16 +64,20 @@ pub(super) fn agent_name(id: &str) -> &str {
     }
 }
 
-pub(super) fn announce(kind: &str, root: &std::path::Path) {
+/// `root` with the home folder as `~`, safe to print.
+pub(crate) fn folder(root: &std::path::Path) -> String {
     let display = crate::config::home_dir()
         .ok()
         .and_then(|home| root.strip_prefix(home).ok())
         .map(|relative| std::path::Path::new("~").join(relative));
-    let folder = display.as_deref().unwrap_or(root).to_string_lossy();
+    Printable(&display.as_deref().unwrap_or(root).to_string_lossy()).to_string()
+}
+
+pub(super) fn announce(kind: &str, root: &std::path::Path) {
     crate::eprint(format_args!(
         "{}  {}  (skip with --exclude {kind})",
         agent_name(kind),
-        Printable(&folder)
+        folder(root)
     ));
 }
 
@@ -92,7 +96,7 @@ fn zone() -> String {
         .unwrap_or_else(|| "local time".to_owned())
 }
 
-fn grouped(number: impl ToString + Copy) -> String {
+pub(crate) fn grouped(number: impl ToString + Copy) -> String {
     let mut digits = number.to_string();
     for i in (1..digits.len()).rev().skip(2).step_by(3) {
         digits.insert(i, ',');

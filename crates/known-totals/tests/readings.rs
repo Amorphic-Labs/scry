@@ -6,20 +6,16 @@ use serde_json::{Value, json};
 const TODAY: &str = "2026-07-01T23:59:00Z";
 const TOMORROW: &str = "2026-07-02T00:00:00Z";
 
+fn file(path: &str, lines: &[Value]) -> HistoryFile {
+    let lines = lines.iter().map(Value::to_string);
+    HistoryFile {
+        path: path.into(),
+        bytes: lines.collect::<Vec<_>>().join("\n").into_bytes(),
+    }
+}
+
 fn count(harness: Harness, lines: &[Value]) -> CountedFiles {
-    let bytes = lines
-        .iter()
-        .map(Value::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .into_bytes();
-    CountedFiles::of(
-        harness,
-        [HistoryFile {
-            path: "example.jsonl".into(),
-            bytes,
-        }],
-    )
+    CountedFiles::of(harness, [file("example.jsonl", lines)])
 }
 
 fn context(harness: Harness, model: &str, at: &str) -> Value {
@@ -63,6 +59,84 @@ fn start(harness: Harness) -> Vec<Value> {
         lines.push(json!({"type":"response_item","payload":{"type":"message","role":"assistant"}}));
     }
     lines
+}
+
+#[test]
+fn only_the_final_reading_covering_one_session_can_be_compared() {
+    let h = Harness::ClaudeCode;
+    let mut lines = start(h);
+    lines.extend([request(h, 10), reading(h, 10), reading(h, 30)]);
+    let counted = count(h, &lines);
+    let total = &counted.claude["s"];
+    assert_eq!(
+        (total.line, total.start_ms, total.tokens.input_uncached),
+        (4, 1, 30)
+    );
+    let mut reset = reading(h, 30);
+    reset["startTime"] = json!(2);
+    let mut later = request(h, 20);
+    later["requestId"] = json!("later");
+    for extra in [
+        reset,
+        reading(h, 5),
+        reading(h, u64::MAX),
+        later,
+        json!({"type":"user","sessionId":"s","agentId":"child"}),
+        json!({"type":"assistant","sessionId":"s","requestSessionId":"parent"}),
+    ] {
+        lines.push(extra);
+        assert!(count(h, &lines).claude.is_empty());
+        lines.pop();
+    }
+    let mut later_start = reading(h, 30);
+    later_start["startTime"] = json!(4_000_000_000_000_i64);
+    let replies = [context(h, "m", TODAY), request(h, 10)];
+    assert!(
+        count(h, &[&replies[..], &[later_start]].concat())
+            .claude
+            .is_empty()
+    );
+    // A reply or a reading in a second file of the session.
+    let mut elsewhere = request(h, 10);
+    elsewhere["requestId"] = json!("elsewhere");
+    for second in [
+        [context(h, "m", TODAY), elsewhere],
+        [reading(h, 30), reading(h, 30)],
+    ] {
+        let files = [(&lines[..], "a.jsonl"), (&second, "b.jsonl")];
+        for files in [files, [files[1], files[0]]] {
+            let files = files.map(|(lines, path)| file(path, lines));
+            assert!(CountedFiles::of(h, files).claude.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_deleted_sessions_files_count_nothing() {
+    for h in Harness::ALL {
+        let mut lines = start(h);
+        lines.push(request(h, 10));
+        let path = "rollout-2026-01-02T00-00-00-s.jsonl";
+        for (name, calls) in [("s", 0), ("other", 1)] {
+            let counted = CountedFiles::excluding(h, [file(path, &lines)], &|id| id == name);
+            assert_eq!(counted.calls.len(), calls);
+        }
+    }
+}
+
+#[test]
+fn an_unmarked_fork_carries_a_counter_over_the_originals_replies() {
+    let h = Harness::ClaudeCode;
+    let mut lines = start(h);
+    lines.extend([request(h, 10), reading(h, 10)]);
+    for mut copy in [context(h, "m", TODAY), request(h, 10), reading(h, 20)] {
+        copy["sessionId"] = json!("z");
+        lines.push(copy);
+    }
+    let counted = count(h, &lines);
+    assert_eq!(counted.calls.len(), 1);
+    assert_eq!(counted.claude.len(), 1);
+    assert_eq!(counted.claude["s"].tokens.input_uncached, 10);
 }
 
 #[test]
@@ -200,6 +274,57 @@ fn copied_rollout_totals_add_no_unlisted_usage() {
             assert_eq!(counted.unlisted, [], "{trouble:?} seed {seed}");
         }
     }
+}
+
+#[test]
+fn the_last_line_of_a_reply_in_a_file_counts() {
+    for harness in Harness::ALL {
+        let mut lines = start(harness);
+        lines.extend([30, 50, 20].map(|input| request(harness, input)));
+        let counted = count(harness, &lines);
+        assert_eq!(counted.calls.len(), 1, "{harness:?}");
+        assert_eq!(counted.calls[0].tokens.input_uncached, 20, "{harness:?}");
+    }
+}
+
+#[test]
+fn two_messages_can_share_a_gateway_request_id() {
+    let harness = Harness::ClaudeCode;
+    let mut lines = start(harness);
+    for (id, input) in [("first", 30), ("first", 20), ("second", 10)] {
+        let mut reply = request(harness, input);
+        reply["message"]["id"] = json!(id);
+        lines.push(reply);
+    }
+    let counted = count(harness, &lines);
+    assert_eq!(counted.calls.len(), 2);
+    assert_eq!(counted.calls[0].tokens.input_uncached, 20);
+    assert_eq!(counted.calls[1].tokens.input_uncached, 10);
+}
+
+#[test]
+fn a_total_marked_with_the_long_context_covers_its_models_replies() {
+    let harness = Harness::ClaudeCode;
+    let mut lines = start(harness);
+    lines.push(request(harness, 10));
+    lines.push(json!({"type":"cost-state","sessionId":"s","startTime":1,
+        "modelUsage":{"m[1m]":{"inputTokens":17}}}));
+    let counted = count(harness, &lines);
+    assert_eq!(counted.unlisted.len(), 1);
+    assert_eq!(counted.unlisted[0].tokens.input_uncached, 7);
+}
+
+#[test]
+fn a_reply_offsets_only_one_of_two_context_sizes() {
+    let harness = Harness::ClaudeCode;
+    let mut lines = start(harness);
+    lines.push(request(harness, 10));
+    lines.push(json!({"type":"cost-state","sessionId":"s","startTime":1,
+        "modelUsage":{"m":{"inputTokens":10},"m[1m]":{"inputTokens":7}}}));
+    let counted = count(harness, &lines);
+    assert_eq!(counted.claude["s"].tokens.input_uncached, 17);
+    assert_eq!(counted.unlisted.len(), 1);
+    assert_eq!(counted.unlisted[0].tokens.input_uncached, 7);
 }
 
 #[test]

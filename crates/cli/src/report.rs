@@ -17,7 +17,8 @@ use scry_schema::{HarnessKind, ModelId, SessionId};
 use scry_store::WorktreeSlug;
 use serde::Serialize;
 
-use cache::History;
+pub(crate) use cache::History;
+pub(crate) use output::{agent_name, folder, grouped};
 
 #[derive(Debug, Args)]
 pub(crate) struct ReportArgs {
@@ -185,7 +186,7 @@ impl ReportArgs {
             reason = "calendar periods end today in the selected zone"
         )]
         let dates = self.dates(Local::now().date_naive())?;
-        let history = History::read(&roots, &site, &self.exclude).await?;
+        let history = History::read(&roots, &site, &self.exclude, output::announce).await?;
         let text = if self.uncounted {
             output::listing(&history)
         } else {
@@ -558,15 +559,15 @@ mod tests {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, lines[..end].concat()).unwrap();
             }
-            let history = History::read(&roots, &site, &[]).await.unwrap();
+            let history = History::read(&roots, &site, &[], |_, _| {}).await.unwrap();
             assert_alike(&history.table, &on_the_server(home.path()), name);
         }
         let lists = DeletedSessions::report_dir(&site.deleted_sessions_path());
         assert_eq!(fs::read_dir(lists).unwrap().count(), files.len(), "{name}");
-        let saved = History::read(&roots, &site, &[]).await.unwrap();
+        let saved = History::read(&roots, &site, &[], |_, _| {}).await.unwrap();
         assert_alike(&saved.table, &on_the_server(home.path()), name);
         let cold = crate::Site::new(None, crate::Config::default(), home.path().join("fresh"));
-        let fresh = History::read(&roots, &cold, &[]).await.unwrap();
+        let fresh = History::read(&roots, &cold, &[], |_, _| {}).await.unwrap();
         assert_eq!(fresh.table, saved.table, "{name}");
         saved
     }
@@ -719,8 +720,12 @@ mod tests {
                 }
             }
         }
-        let history = History::read(&roots, &site, &[]).await.unwrap();
-        let warm = History::read(&roots, &site, &[]).await.unwrap();
+        let history = History::read(&roots, &site, &[], output::announce)
+            .await
+            .unwrap();
+        let warm = History::read(&roots, &site, &[], output::announce)
+            .await
+            .unwrap();
         assert_eq!(history.table, warm.table);
         let all = chrono::DateTime::UNIX_EPOCH..chrono::DateTime::<chrono::Utc>::MAX_UTC;
         let sums = history.table.sum_by(all, |cell| Some(cell.session));

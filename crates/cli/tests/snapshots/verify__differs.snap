@@ -1,0 +1,19 @@
+---
+source: crates/cli/tests/verify.rs
+expression: "differs.replace(home.to_str().unwrap(), \"~\")"
+---
+Claude Code in ~/.claude and Codex in ~/.codex, all time
+                scry server  Separate count  Claude Code
+Calls                     3               3            -
+Tokens                   37              36            -
+  in 1 session           37              36            5
+Older Claude Code versions may omit interrupted replies.
+Left out 1 file written in the last 10 minutes.
+Could not read 1 path. Run scry report --uncounted.
+The check excludes deleted and expired sessions.
+~/.claude/projects/demo/s.jsonl:1: scry counts 13 tokens, the separate count 12 tokens (input 11 and 10)
+~/.claude/projects/demo/s.jsonl:2: scry counts 0 calls with 0 tokens, the separate count 1 call with 12 tokens
+~/.claude/projects/demo/s.jsonl:3: scry counts 2 calls with 24 tokens, the separate count 1 call with 12 tokens
+scry and a separate count of the files differ on 3 calls.
+Report it: https://github.com/Amorphic-Labs/scry/issues
+scry fixture <session> saves the session without its text.

@@ -184,7 +184,7 @@ impl Written {
             .collect()
     }
 
-    /// The rows `just verify-totals` compares `harness`'s files with.
+    /// The stored call lines to compare with the independent reader.
     fn stored_calls(&self, harness: Harness) -> Vec<StoredCall> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let variable = |name: &str| std::env::var(name).expect("set by `just test-e2e`");
@@ -329,7 +329,7 @@ fn each_session_keeps_its_calls_tokens_and_cost_however_its_files_arrive() {
     written.compact(&compacted.session, compacted.at_ms);
     written.wait_for_totals("after a compaction");
 
-    // `just verify-totals` finds nothing to tell either.
+    // Check the stored lines separately from the dashboard count.
     for harness in Harness::ALL {
         let histories = [&imported, &reversed, &pieces].into_iter().flatten();
         let files = histories
@@ -529,7 +529,38 @@ fn the_total_agrees_with_the_histories_even_when_only_a_fork_survives() {
     written.wait_until_read();
     assert!(check_total(&written.site, expected) > next);
     check_report(&written.site, expected, 1005);
+    // The command leaves out what an agent wrote in the last ten minutes.
+    for path in written.texts.keys() {
+        let file = OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("a session file");
+        let written_at = file.metadata().and_then(|found| found.modified());
+        file.set_modified(written_at.expect("a time") - Duration::from_hours(1))
+            .expect("sets the time");
+    }
+    check_verify(&written.site, expected, 1005);
     assert!(written.site.stop().success());
+}
+
+/// `scry verify` finds the server's total in the files, with `unlisted` tokens in no call.
+fn check_verify(site: &Site, expected: Totals, unlisted: u64) {
+    let signed_out = http(site.port(7), "GET", "/api/v0/admin/verify", &[], "");
+    assert_eq!(signed_out.expect("the admin listener answers").0, 401);
+    let output = site
+        .scry(&["verify", "--json"])
+        .output()
+        .expect("runs verification");
+    assert!(output.status.success(), "{}", text(&output));
+    let comparison: Value = serde_json::from_slice(&output.stdout).expect("verification JSON");
+    assert_eq!(comparison["source"], "scry server");
+    assert_eq!(comparison["scry"]["calls"], expected.calls);
+    assert_eq!(
+        comparison["scry"]["tokens"],
+        expected.tokens.prompt() + expected.tokens.output
+    );
+    assert_eq!(comparison["scry"]["unlisted"], unlisted);
+    assert_eq!(comparison["scry"], comparison["separate"]);
 }
 
 /// `scry report` reads the same files to the same total and days as the server, and both leave

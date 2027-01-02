@@ -22,6 +22,7 @@ scry-harness-claude-code.workspace = true
 scry-harness-codex.workspace = true
 scry-harness-grok-build.workspace = true
 scry-harness-synthetic.workspace = true
+scry-known-totals.workspace = true
 scry-pipeline.workspace = true
 scry-platform.workspace = true
 scry-sanitizer.workspace = true
@@ -49,7 +50,6 @@ proptest.workspace = true
 rusqlite.workspace = true
 scry-harness-claude-code = { workspace = true, features = ["test-util"] }
 scry-feature-pipeline-health.workspace = true
-scry-known-totals.workspace = true
 scry-pipeline = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
