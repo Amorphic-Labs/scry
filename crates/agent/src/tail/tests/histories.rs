@@ -643,30 +643,35 @@ async fn damaged_batch(harness: HarnessName, seed: u64) -> usize {
     import.read().await;
     let mut read_files = 0;
     let root = import.home.path().join(folder(harness));
-    let mut seen = HashSet::new();
+    let mut by_file = HashMap::<_, Vec<_>>::new();
     for record in &import.records {
-        if let RawSignal::Log(log) = &record.signal {
-            seen.insert(Path::new(&log.attributes[envelope::FILE]));
-        }
-        assert_no_row_from_half_a_line(&normalizers, record, seed);
+        let RawSignal::Log(log) = &record.signal else {
+            panic!("a tailed line is a log record")
+        };
+        let path = Path::new(&log.attributes[envelope::FILE]);
+        by_file.entry(path).or_default().push(record);
     }
     let listed = lists::damaged(&import);
     let counted = import.calls();
     for (damaged, originals) in histories.iter().zip(&originals) {
-        for (file, original) in damaged.history.files.iter().zip(originals) {
-            if file != original && seen.contains(root.join(&file.path).as_path()) {
-                read_files += 1;
-            }
-        }
         damage::check(
             damaged.harness,
             damaged.seed,
             &damaged.history.files,
             || {
+                for (file, original) in damaged.history.files.iter().zip(originals) {
+                    if let Some(records) = by_file.remove(root.join(&file.path).as_path()) {
+                        read_files += usize::from(file != original);
+                        for record in records {
+                            assert_no_row_from_half_a_line(&normalizers, record, damaged.seed);
+                        }
+                    }
+                }
                 assert_intact_calls_count_once(damaged, originals, [&listed, &counted]);
             },
         );
     }
+    assert!(by_file.is_empty(), "records outside the invented histories");
     read_files
 }
 
@@ -837,7 +842,7 @@ fn assert_intact_calls_count_once(
                     [session] => *session == own,
                     sessions => {
                         let in_own = sessions.iter().filter(|session| **session == own).count();
-                        can_repeat && (in_own == 1 || in_own == 2 && has(Trouble::ClockStep))
+                        can_repeat && in_own == 1
                     }
                 };
                 assert!(
