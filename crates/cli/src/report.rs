@@ -437,9 +437,15 @@ impl Report {
 mod tests {
     use super::*;
     use clap::Parser as _;
-    use scry_known_totals::{Harness, History as Invented};
-    use scry_pipeline::Roots;
+    use scry_count::{CallList, CallTable, PriceBook, count};
+    use scry_harness_claude_code::ClaudeCode;
+    use scry_harness_codex::Codex;
+    use scry_known_totals::{Harness as Agent, History as Invented, Trouble};
+    use scry_pipeline::test_util::{recorded_files, recorded_scenarios};
+    use scry_pipeline::{DeletedSessions, Harness, Roots};
+    use serde_json::json;
     use std::fs;
+    use std::sync::Arc;
 
     #[test]
     fn periods_use_calendar_days_including_today() {
@@ -461,12 +467,214 @@ mod tests {
         }
     }
 
+    /// What the server counts from the same files: each record goes through the readers it uses.
+    fn on_the_server(home: &Path) -> CallTable {
+        let (claude, codex) = (ClaudeCode::default(), Codex::default());
+        let mut lines = BTreeMap::<SessionId, Vec<_>>::new();
+        for (harness, root) in [(&claude as &dyn Harness, ".claude"), (&codex, ".codex")] {
+            let root = home.join(root);
+            if !root.exists() {
+                continue;
+            }
+            let records = recorded_files(harness, &root)
+                .into_iter()
+                .flat_map(|mut file| {
+                    // The path is part of the identity of a line that has no id.
+                    file.path = root.join(file.path);
+                    file.records(harness)
+                });
+            for record in records {
+                let record = record.readable();
+                let stream = harness
+                    .call_streams()
+                    .iter()
+                    .find(|s| s.stream == record.stream.as_str())
+                    .unwrap();
+                for line in (stream.read)(&record).unwrap_or_default() {
+                    lines.entry(line.session).or_default().push(line);
+                }
+            }
+        }
+        let lists: Vec<_> = lines
+            .into_iter()
+            .map(|(session, lines)| {
+                let mut list = CallList::new(session);
+                list.join(lines).unwrap();
+                Arc::new(list)
+            })
+            .collect();
+        count(&lists, PriceBook::built_in())
+    }
+
+    /// Everything a count shows. The ids it keeps of the files differ, because the server's also
+    /// name the host.
+    fn assert_alike(report: &CallTable, server: &CallTable, name: &str) {
+        assert!(report.sessions().eq(server.sessions()), "{name}");
+        for id in server.sessions() {
+            assert_eq!(report.calls(id), server.calls(id), "{name}");
+            assert_eq!(report.marks(id), server.marks(id), "{name}");
+            assert_eq!(report.disagreements(id), server.disagreements(id), "{name}");
+            assert_eq!(report.tools(id), server.tools(id), "{name}");
+            assert_eq!(report.parent(id), server.parent(id), "{name}");
+        }
+    }
+
+    /// Report on these files, each path under the home folder, when half of each file's lines
+    /// exist, when all do and again from the saved lists. Each must match the server's count.
+    async fn counted(files: &[(PathBuf, Vec<u8>)], name: &str) -> History {
+        let home = tempfile::tempdir().unwrap();
+        let roots = Roots::new(home.path().to_owned(), |_| None, None);
+        let site = crate::Site::new(None, crate::Config::default(), home.path().join("state"));
+        for is_whole in [false, true] {
+            for (path, bytes) in files {
+                let path = home.path().join(path);
+                let lines: Vec<_> = bytes.split_inclusive(|b| *b == b'\n').collect();
+                let end = if is_whole {
+                    lines.len()
+                } else {
+                    lines.len() / 2
+                };
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, lines[..end].concat()).unwrap();
+            }
+            let history = History::read(&roots, &site, &[]).await.unwrap();
+            assert_alike(&history.table, &on_the_server(home.path()), name);
+        }
+        let lists = DeletedSessions::report_dir(&site.deleted_sessions_path());
+        assert_eq!(fs::read_dir(lists).unwrap().count(), files.len(), "{name}");
+        let saved = History::read(&roots, &site, &[]).await.unwrap();
+        assert_alike(&saved.table, &on_the_server(home.path()), name);
+        saved
+    }
+
+    #[tokio::test]
+    async fn the_report_and_the_server_count_the_same_files_alike() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let copies = crates.join("cli/tests/fixtures/copies");
+        let mut scenarios: Vec<_> = fs::read_dir(copies)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(scenarios.len(), 32);
+        for harness in ["claude-code", "codex"] {
+            let recordings = crates
+                .join("harnesses")
+                .join(harness)
+                .join("tests/recordings");
+            // Every recorded version has the same scenarios. The newest has the most kinds of line.
+            let recorded = recorded_scenarios(&recordings);
+            let newest = recorded.last().unwrap().parent();
+            scenarios.extend(recorded.iter().filter(|s| s.parent() == newest).cloned());
+        }
+        for scenario in scenarios {
+            let (harness, root): (Box<dyn Harness>, _) = if scenario.join("sessions").exists() {
+                (Box::new(Codex::default()), ".codex")
+            } else {
+                (Box::new(ClaudeCode::default()), ".claude")
+            };
+            let files: Vec<_> = recorded_files(&*harness, &scenario)
+                .iter()
+                .map(|file| {
+                    let bytes = fs::read(scenario.join(&file.path)).unwrap();
+                    (Path::new(root).join(&file.path), bytes)
+                })
+                .collect();
+            assert_ne!(files, []);
+            counted(&files, &scenario.to_string_lossy()).await;
+        }
+        for (agent, root) in [(Agent::ClaudeCode, ".claude"), (Agent::Codex, ".codex")] {
+            for trouble in Trouble::of(agent) {
+                let files: Vec<_> = Invented::invent(agent, &[*trouble], 1)
+                    .files
+                    .into_iter()
+                    // The recorded-file reader takes only text.
+                    .map(|file| (file.path, String::from_utf8_lossy(&file.bytes).into_owned()))
+                    .map(|(path, text)| (Path::new(root).join(path), text.into_bytes()))
+                    .collect();
+                counted(&files, &format!("{trouble:?}")).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn corrections_and_running_totals_read_in_parts_match_the_server() {
+        const MODEL: &str = "claude-haiku-5-5";
+        let reply = |request: &str, second: u32, output: u32| {
+            json!({"type":"assistant","sessionId":"a","uuid":request,"requestId":request,
+                "timestamp":format!("2026-01-01T18:14:{second:02}Z"),
+                "message":{"id":request,"model":MODEL,"stop_reason":"end_turn","content":[],
+                "usage":{"input_tokens":10,"output_tokens":output}}})
+        };
+        let total = |input: u32| {
+            json!({"type":"cost-state","sessionId":"a","startTime":1_767_290_400_000_u64,
+                "modelUsage":{(MODEL):{"inputTokens":input}}})
+        };
+        let later = |second: u32| {
+            json!({"type":"system","sessionId":"a",
+                "timestamp":format!("2026-01-01T18:16:{second:02}Z")})
+        };
+        for (name, lines, tokens, calls) in [
+            // The later line of a file corrects the earlier, whatever time either gives.
+            (
+                "a correction",
+                vec![reply("r", 9, 30), reply("r", 9, 20)],
+                30,
+                1,
+            ),
+            (
+                "an earlier time",
+                vec![reply("r", 9, 30), reply("r", 8, 20)],
+                30,
+                1,
+            ),
+            (
+                "three corrections",
+                vec![
+                    reply("r", 1, 20),
+                    reply("r", 1, 40),
+                    reply("r", 1, 30),
+                    reply("r", 1, 25),
+                ],
+                35,
+                1,
+            ),
+            (
+                "a rise",
+                vec![reply("r", 1, 5), total(10), later(1), total(1017)],
+                1022,
+                1,
+            ),
+            (
+                // The first total of a session with no reply yet can hold an earlier run's usage.
+                "a reset",
+                vec![total(100), later(1), total(117), total(9)],
+                26,
+                0,
+            ),
+        ] {
+            let lines: Vec<_> = lines.iter().map(ToString::to_string).collect();
+            let text = lines.join("\n") + "\n";
+            let file = PathBuf::from(".claude/projects/demo/a.jsonl");
+            let history = counted(&[(file, text.into_bytes())], name).await;
+            let dates = Dates {
+                since: None,
+                until: None,
+            };
+            let report = Report::new(&history, By::Model, dates);
+            assert_eq!(
+                (report.total.tokens, report.total.calls),
+                (tokens, calls),
+                "{name}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn mixed_histories_match_the_exact_table_before_and_after_caching() {
         let home = tempfile::tempdir().unwrap();
         let roots = Roots::new(home.path().to_owned(), |_| None, None);
         let site = crate::Site::new(None, crate::Config::default(), home.path().join("state"));
-        for (agent, root) in [(Harness::ClaudeCode, ".claude"), (Harness::Codex, ".codex")] {
+        for (agent, root) in [(Agent::ClaudeCode, ".claude"), (Agent::Codex, ".codex")] {
             for seed in 0..5 {
                 for file in Invented::mixed(agent, seed).files {
                     let path = home.path().join(root).join(file.path);

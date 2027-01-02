@@ -50,6 +50,7 @@ rusqlite.workspace = true
 scry-harness-claude-code = { workspace = true, features = ["test-util"] }
 scry-feature-pipeline-health.workspace = true
 scry-known-totals.workspace = true
+scry-pipeline = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tonic.workspace = true

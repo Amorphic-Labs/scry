@@ -8,7 +8,7 @@ use scry_schema::{
 };
 
 use crate::fields::content_digest;
-use crate::{RawRecord, RawSignal, RecordOutcome, RowContext, envelope};
+use crate::{RawLog, RawRecord, RawSignal, RecordOutcome, RowContext, envelope};
 
 impl RowContext<'_> {
     /// The `core_uncounted_record` row of the record, a `record_kind` record in `session_id`, which
@@ -30,7 +30,7 @@ impl RowContext<'_> {
             reason,
             &content_digest(raw),
         );
-        let (file, line, written_at) = match &raw.signal {
+        let (file, line) = match &raw.signal {
             RawSignal::Log(log) => (
                 log.attributes
                     .get(envelope::FILE)
@@ -38,14 +38,13 @@ impl RowContext<'_> {
                 log.attributes
                     .get(envelope::LINE)
                     .and_then(|line| line.parse().ok()),
-                uncounted_time(&log.body).or_else(|| raw.preceding_time()),
             ),
-            RawSignal::Span(_) | RawSignal::Metric(_) => (None, None, None),
+            RawSignal::Span(_) | RawSignal::Metric(_) => (None, None),
         };
         CoreRow::UncountedRecord(Box::new(UncountedRecordRow {
             header: self.header(
                 event_id,
-                written_at.unwrap_or_else(|| raw.time()),
+                raw.uncounted_time().unwrap_or_else(|| raw.time()),
                 BTreeMap::new(),
             ),
             session_id,
@@ -73,16 +72,26 @@ impl RecordOutcome {
     }
 }
 
+impl RawRecord {
+    /// When an uncounted line was written, else when the line before it was.
+    pub fn uncounted_time(&self) -> Option<DateTime<Utc>> {
+        let RawSignal::Log(log) = &self.signal else {
+            return None;
+        };
+        written_at(log).or_else(|| self.preceding_time())
+    }
+}
+
 /// When the line was written. A cut line can still give the time if it is the first field.
-pub fn uncounted_time(body: &str) -> Option<DateTime<Utc>> {
+fn written_at(log: &RawLog) -> Option<DateTime<Utc>> {
     #[derive(serde::Deserialize)]
     struct Written {
         timestamp: DateTime<Utc>,
     }
-    let at = if let Ok(line) = serde_json::from_str::<Written>(body) {
+    let at = if let Ok(line) = serde_json::from_str::<Written>(&log.body) {
         line.timestamp
     } else {
-        let first = body.trim_start().strip_prefix('{')?.trim_start();
+        let first = log.body.trim_start().strip_prefix('{')?.trim_start();
         let time = first
             .strip_prefix(r#""timestamp""#)?
             .trim_start()
@@ -97,7 +106,6 @@ pub fn uncounted_time(body: &str) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::RawLog;
     use chrono::TimeZone;
     use scry_schema::TenantId;
     use uuid::Uuid;
@@ -187,7 +195,7 @@ mod tests {
                 if body == "{" {
                     assert_eq!(log.body, body);
                 } else {
-                    assert_eq!(uncounted_time(&log.body), Some(day(1)));
+                    assert_eq!(written_at(log), Some(day(1)));
                     assert_eq!(log.timestamp, day(1));
                 }
                 assert_eq!(record.time(), day(2));

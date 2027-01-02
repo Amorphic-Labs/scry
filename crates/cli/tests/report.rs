@@ -592,6 +592,26 @@ fn skipped_records_use_the_same_reasons_and_newest_first_order_as_uncounted() {
 }
 
 #[test]
+fn a_skipped_line_without_a_time_is_listed_at_the_time_of_the_line_before_it() {
+    let home = tempdir().unwrap();
+    let huge = "x".repeat(8 * 1024 * 1024 + 1);
+    let [older, newer] =
+        [("older", "1", "broken"), ("newer", "2", &huge)].map(|(file, day, bad)| {
+            let time = format!("2026-03-0{day}T12:00:00Z");
+            let lines = format!("{bad}\n{}{bad}\n", reply(file, &time, "claude-opus-5-5"));
+            let file = format!(".claude/projects/demo/{file}.jsonl");
+            write(home.path(), Path::new(&file), lines.as_bytes())
+        });
+    let (older, newer) = (older.display(), newer.display());
+    let expected = format!(
+        "{newer}:3: too large to read\n{older}:3: damaged\n{newer}:1: too large to read\n{older}:1: damaged\n"
+    );
+    for _ in 0..2 {
+        assert_eq!(stdout(report(home.path()).arg("--uncounted")), expected);
+    }
+}
+
+#[test]
 fn narrow_and_wide_tables_disclose_gaps_without_conversation_text() {
     let home = tempdir().unwrap();
     let home = home.path();

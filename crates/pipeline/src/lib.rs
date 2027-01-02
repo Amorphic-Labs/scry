@@ -62,5 +62,4 @@ pub use source::{
     Captured, Position, SinkClosedError, Source, SourceCtx, SourceDescriptor, SourceError,
     is_lasting_start_error,
 };
-pub use uncounted::uncounted_time;
 pub use unread::{UnreadPath, UnreadPathReason, UnreadPaths};

@@ -40,11 +40,44 @@ pub(super) struct Place {
 
 // A file usually repeats one session id thousands of times. Store it once and
 // keep the same nanoseconds as the counter, without parsing a date per line.
+// The file's own id repeats as often, so only the offset stays with the line.
 #[derive(Debug, Serialize, Deserialize)]
 struct Reading(
     #[serde(with = "chrono::serde::ts_nanoseconds")] DateTime<Utc>,
+    Option<u64>,
     Held,
 );
+
+/// One session's readings in a file. A call's [`scry_count::ModelCallLine::position`] is taken apart
+/// to be saved and put together again to be counted.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Readings {
+    file: Option<EventId>,
+    lines: Vec<Reading>,
+}
+
+impl Readings {
+    fn push(&mut self, at: DateTime<Utc>, mut holds: Held) {
+        let position = match &mut holds {
+            Held::Model(call) => call.position.take(),
+            _ => None,
+        };
+        self.file = self.file.or(position.map(|(file, _)| file));
+        let offset = position.map(|(_, offset)| offset);
+        self.lines.push(Reading(at, offset, holds));
+    }
+
+    fn calls(self, session: SessionId) -> impl Iterator<Item = CallLine> {
+        self.lines
+            .into_iter()
+            .map(move |Reading(at, offset, mut holds)| {
+                if let Held::Model(call) = &mut holds {
+                    call.position = self.file.zip(offset);
+                }
+                CallLine { session, at, holds }
+            })
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Skipped {
@@ -55,7 +88,7 @@ pub(super) struct Skipped {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Evidence {
-    lines: BTreeMap<SessionId, Vec<Reading>>,
+    lines: BTreeMap<SessionId, Readings>,
     skipped: Vec<Skipped>,
     places: BTreeMap<SessionId, Place>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -70,7 +103,7 @@ struct Saved {
     evidence: Evidence,
 }
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 fn safe_name(name: &str) -> bool {
     static POLICY: OnceLock<scry_sanitizer::Policy> = OnceLock::new();
@@ -106,7 +139,12 @@ impl Saved {
         let context = &self.position.context;
         if !context.harness_version().is_none_or(|v| label(v.as_str()))
             || !context.iter().all(|(_, text)| safe_context(text))
-            || !self.evidence.lines.values().flatten().all(safe_labels)
+            || !self
+                .evidence
+                .lines
+                .values()
+                .flat_map(|readings| &readings.lines)
+                .all(safe_labels)
         {
             return files::remove_file_if_exists(path);
         }
@@ -129,7 +167,8 @@ fn safe_context(text: &str) -> bool {
     if text.is_empty() || label(text) {
         return true;
     }
-    // A Codex running total carries its time and model after five slash-separated counts.
+    // A Codex running total carries its time and model, if known, after five
+    // slash-separated counts.
     let mut fields = text.split(' ');
     let counts = fields.next().unwrap_or_default();
     counts.split('/').count() == 5
@@ -137,12 +176,14 @@ fn safe_context(text: &str) -> bool {
         && fields
             .next()
             .is_some_and(|at| at.parse::<chrono::DateTime<chrono::Utc>>().is_ok())
-        && fields.next().is_some_and(label)
+        && fields
+            .next()
+            .is_some_and(|model| model.is_empty() || label(model))
         && fields.next().is_none()
 }
 
 fn safe_labels(line: &Reading) -> bool {
-    let Held::Model(call) = &line.1 else {
+    let Held::Model(call) = &line.2 else {
         return true;
     };
     call.model.as_ref().is_none_or(|id| label(id.as_str()))
@@ -166,15 +207,21 @@ impl Evidence {
         stream: CallStream,
         line: &HistoryLine<'_>,
     ) {
+        let raw = surface.record(
+            &file.path,
+            line.body.unwrap_or_default(),
+            line.offset,
+            line.context,
+        );
+        let skipped = |reason| Skipped {
+            line: line.number,
+            reason,
+            at: raw.uncounted_time(),
+        };
         let Some(body) = line.body else {
-            self.skipped.push(Skipped {
-                line: line.number,
-                reason: UncountedReason::TooLarge,
-                at: None,
-            });
+            self.skipped.push(skipped(UncountedReason::TooLarge));
             return;
         };
-        let raw = surface.record(&file.path, body, line.offset, line.context);
         if harness.def().kind == HarnessKind::ClaudeCode
             && (body.contains("\"subagent_type\"")
                 || body.contains("\"toolUseResult\"")
@@ -183,11 +230,7 @@ impl Evidence {
             self.spawned(harness, &raw);
         }
         match (stream.read)(&raw) {
-            Err(reason) => self.skipped.push(Skipped {
-                line: line.number,
-                reason,
-                at: scry_pipeline::uncounted_time(body),
-            }),
+            Err(reason) => self.skipped.push(skipped(reason)),
             Ok(lines) => {
                 for call in lines {
                     let place = self.places.entry(call.session).or_default();
@@ -219,7 +262,7 @@ impl Evidence {
                     self.lines
                         .entry(call.session)
                         .or_default()
-                        .push(Reading(call.at, call.holds));
+                        .push(call.at, call.holds);
                 }
             }
         }
@@ -292,8 +335,10 @@ impl Evidence {
             Ok(HistoryRead::Replaced(position)) => (position, added),
             Ok(HistoryRead::Appended(position)) => {
                 let mut all = previous.expect("only an existing list can grow").evidence;
-                for (id, lines) in added.lines {
-                    all.lines.entry(id).or_default().extend(lines);
+                for (id, added) in added.lines {
+                    let readings = all.lines.entry(id).or_default();
+                    readings.file = readings.file.or(added.file);
+                    readings.lines.extend(added.lines);
                 }
                 all.skipped.extend(added.skipped);
                 all.requested.extend(added.requested);
@@ -570,10 +615,10 @@ impl History {
                 .or_insert_with(|| (kind.clone(), Place::default()));
             previous.merge(place);
         }
-        for (session, lines) in evidence.lines {
+        for (session, readings) in evidence.lines {
             let place = &mut self.places.get_mut(&session).expect("a place per holder").1;
             // Copied history can be much older than the session that copied it.
-            for Reading(at, holds) in &lines {
+            for Reading(at, _, holds) in &readings.lines {
                 if matches!(holds, Held::Own | Held::CopiesEnd)
                     || matches!(holds, Held::Model(call) if call.origin == LineOrigin::Own)
                 {
@@ -581,11 +626,7 @@ impl History {
                 }
             }
             let mut list = CallList::new(session);
-            list.join(
-                lines
-                    .into_iter()
-                    .map(|Reading(at, holds)| CallLine { session, at, holds }),
-            )?;
+            list.join(readings.calls(session))?;
             lists.push(Arc::new(list));
         }
         Ok(())
