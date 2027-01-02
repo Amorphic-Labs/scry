@@ -570,6 +570,33 @@ fn narrow_and_wide_tables_disclose_gaps_without_conversation_text() {
 }
 
 #[test]
+fn private_labels_are_neither_printed_nor_saved() {
+    let home = tempdir().unwrap();
+    let token = format!("{}{}{}", "gh", "p_", "TN2fXqnmZkBRsV69y0H51oC8AzuQ3lJg4tED");
+    let long = "z".repeat(10_000);
+    for unsafe_name in [
+        &token,
+        &long,
+        PRIVATE_TEXT,
+        "hidden\u{1b}[2J",
+        "right\u{202e}left",
+    ] {
+        let mut line: Value =
+            serde_json::from_str(&reply("a", "2026-03-01T09:00:00Z", unsafe_name)).unwrap();
+        line["cwd"] = json!(format!("/work/{unsafe_name}"));
+        write(home.path(), Path::new(PATH), line.to_string().as_bytes());
+        let output = json(report(home.path()).args(["--all", "--by", "project"]));
+        assert_eq!(output["rows"][0]["name"], "unknown");
+        assert_eq!(output["unpriced"]["unknown"], 1100);
+        assert!(!output.to_string().contains(unsafe_name));
+        for entry in fs::read_dir(home.path().join(".local/state/scry/report")).unwrap() {
+            let bytes = fs::read(entry.unwrap().path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(unsafe_name));
+        }
+    }
+}
+
+#[test]
 fn oversized_lines_and_unsafe_model_names_never_enter_the_cache() {
     let home = tempdir().unwrap();
     let home = home.path();

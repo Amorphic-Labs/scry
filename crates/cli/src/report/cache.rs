@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -63,10 +63,27 @@ struct Saved {
     evidence: Evidence,
 }
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+
+fn safe_name(name: &str) -> bool {
+    static POLICY: OnceLock<scry_sanitizer::Policy> = OnceLock::new();
+    name.len() <= 255
+        && POLICY
+            .get_or_init(scry_sanitizer::Policy::local)
+            .scan(name.as_bytes())
+            .is_empty()
+}
+
+pub(super) fn label(name: &str) -> bool {
+    billing_id(name) && safe_name(name)
+}
 
 impl Saved {
     fn load(path: &Path, reader: u32) -> Option<Self> {
+        let metadata = fs::symlink_metadata(path).ok()?;
+        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
         // Even a syntactically valid digit change can alter a bill.
         let bytes = fs::read(path).ok()?;
         let (checksum, body) = bytes.split_at_checked(32)?;
@@ -80,9 +97,7 @@ impl Saved {
     fn save(&self, path: &Path) -> anyhow::Result<()> {
         // A malformed id or version can contain prose. Count this file in memory only.
         let context = &self.position.context;
-        if !context
-            .harness_version()
-            .is_none_or(|v| billing_id(v.as_str()))
+        if !context.harness_version().is_none_or(|v| label(v.as_str()))
             || !context.iter().all(|(_, text)| safe_context(text))
             || !self.evidence.lines.values().flatten().all(safe_labels)
         {
@@ -104,7 +119,7 @@ impl Saved {
 }
 
 fn safe_context(text: &str) -> bool {
-    if billing_id(text) || text.is_empty() {
+    if text.is_empty() || label(text) {
         return true;
     }
     // A Codex running total carries its time and model after five slash-separated counts.
@@ -115,7 +130,7 @@ fn safe_context(text: &str) -> bool {
         && fields
             .next()
             .is_some_and(|at| at.parse::<chrono::DateTime<chrono::Utc>>().is_ok())
-        && fields.next().is_some_and(billing_id)
+        && fields.next().is_some_and(label)
         && fields.next().is_none()
 }
 
@@ -123,19 +138,16 @@ fn safe_labels(line: &Reading) -> bool {
     let Held::Model(call) = &line.1 else {
         return true;
     };
-    call.model.as_ref().is_none_or(|id| billing_id(id.as_str()))
+    call.model.as_ref().is_none_or(|id| label(id.as_str()))
         && call
             .service_tier
             .as_ref()
-            .is_none_or(|id| billing_id(id.as_str()))
-        && call
-            .region
-            .as_ref()
-            .is_none_or(|id| billing_id(id.as_str()))
+            .is_none_or(|id| label(id.as_str()))
+        && call.region.as_ref().is_none_or(|id| label(id.as_str()))
         && call
             .parts
             .iter()
-            .all(|(model, _)| model.as_ref().is_none_or(|id| billing_id(id.as_str())))
+            .all(|(model, _)| model.as_ref().is_none_or(|id| label(id.as_str())))
 }
 
 impl Evidence {
@@ -166,7 +178,8 @@ impl Evidence {
                     let place = self.places.entry(call.session).or_default();
                     if place.native.is_none() {
                         let holder = |id: &NativeId| {
-                            billing_id(id.as_str())
+                            label(id.as_str())
+                                && !id.as_str().contains('/')
                                 && SessionId::derive(Owner::Harness(&harness.def().kind), &[id])
                                     == call.session
                         };
@@ -215,7 +228,7 @@ impl Evidence {
             match row {
                 CoreRow::ToolCall(call) => {
                     if let Some(role) = &call.requested_agent_type
-                        && billing_id(role.as_str())
+                        && label(role.as_str())
                     {
                         self.requested
                             .insert(call.header.event_id, role.to_string());
@@ -229,7 +242,7 @@ impl Evidence {
                         place.role = end
                             .spawned_agent_type
                             .as_ref()
-                            .filter(|r| billing_id(r.as_str()))
+                            .filter(|r| label(r.as_str()))
                             .map(ToString::to_string);
                     }
                 }
@@ -355,12 +368,17 @@ impl Place {
                 return None;
             }
             let name = name.strip_suffix(".git").unwrap_or(name);
-            billing_id(name).then(|| name.to_ascii_lowercase())
+            label(name).then(|| name.to_ascii_lowercase())
         });
         let project = repository.or_else(|| {
             let cwd = meta.cwd.or(payload.cwd)?;
             let name = Path::new(&cwd).file_name()?.to_str()?;
-            (!name.chars().any(char::is_control)).then(|| name.to_owned())
+            // A path component can be prose, a credential or terminal input.
+            (name
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || "._-+".contains(ch))
+                && safe_name(name))
+            .then(|| name.to_owned())
         });
         let source = payload
             .source
@@ -375,7 +393,7 @@ impl Place {
                     .map(str::to_owned)
             })
             .or(meta.agent_type)
-            .filter(|s| billing_id(s));
+            .filter(|s| label(s));
         let subagent = meta.agent.is_some() && meta.sidechain != Some(false)
             || payload.parent_thread_id.is_some()
             || source.is_some();

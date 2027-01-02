@@ -13,7 +13,6 @@ use anyhow::{Context as _, ensure};
 use chrono::{Datelike as _, Days, Local, NaiveDate};
 use clap::{Args, ValueEnum};
 use scry_count::{Cost, LAST_PRICE_CHECK, Sum};
-use scry_pipeline::billing_id;
 use scry_schema::{HarnessKind, ModelId};
 use scry_store::WorktreeSlug;
 use serde::Serialize;
@@ -350,7 +349,9 @@ impl Report {
                     .model
                     .as_ref()
                     .map(ModelId::as_str)
-                    .filter(|m| billing_id(m))
+                    .filter(|m| {
+                        (matches!(by, By::Model) || call.sum.unpriced > 0) && cache::label(m)
+                    })
                     .unwrap_or("unknown");
                 if call.sum.unpriced > 0 {
                     *unpriced.entry(model.to_owned()).or_default() +=
