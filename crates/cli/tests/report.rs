@@ -612,6 +612,16 @@ fn a_skipped_line_without_a_time_is_listed_at_the_time_of_the_line_before_it() {
 }
 
 #[test]
+fn an_unreadable_deletion_list_stops_the_report_before_it_creates_its_folder() {
+    let home = tempdir().unwrap();
+    let list = Path::new(".local/state/scry/deleted-sessions.jsonl");
+    write(home.path(), list, b"damaged\n{}\n");
+    let output = report(home.path()).arg("--all").output().unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(!home.path().join(".local/state/scry/report").exists());
+}
+
+#[test]
 fn narrow_and_wide_tables_disclose_gaps_without_conversation_text() {
     let home = tempdir().unwrap();
     let home = home.path();

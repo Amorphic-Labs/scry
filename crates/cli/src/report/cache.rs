@@ -487,11 +487,13 @@ impl History {
     ) -> anyhow::Result<Self> {
         let journal = site.deleted_sessions_path();
         let folder = DeletedSessions::report_dir(&journal);
-        anyhow::ensure!(!folder.is_symlink(), "the report folder must not be a link");
-        files::create_private_dir(&folder)?;
+        files::create_private_dir(&site.run_dir())?;
         let lock = File::open(site.run_dir())?;
         lock.lock().context("cannot lock the report folder")?;
+        // A journal this version can't read stops the report before it creates anything in there.
         let deleted = DeletedSessions::load(journal)?.listed().clone();
+        anyhow::ensure!(!folder.is_symlink(), "the report folder must not be a link");
+        files::create_private_dir(&folder)?;
         let mut history = Self {
             has_deletions: !deleted.is_empty(),
             ..Self::default()
