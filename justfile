@@ -261,6 +261,27 @@ test-int-all *crates: services-up sweep-leftover-databases
 test-e2e: services-up sweep-leftover-databases
     set -a; . "{{dev_dir}}/secrets.env"; set +a; SCRY_WORKTREE="$(basename "$PWD")" cargo nextest run --locked -p scry-cli --test e2e --run-ignored only
 
+# A fresh GitHub runner per release: restore uses the install's own volumes.
+test-upgrade tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    test "${GITHUB_ACTIONS:-}" = true
+    tag={{quote(tag)}}
+    digest="$(awk -v tag="$tag" '$1 == tag { print $2 }' tools/upgrade-releases.tsv)"
+    [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+    mkdir -p .context
+    export XDG_STATE_HOME="$PWD/.context/state"
+    archive=scry-x86_64-unknown-linux-musl.tar.gz
+    curl -fsSL --max-time 120 "https://github.com/Amorphic-Labs/scry/releases/download/$tag/$archive" -o ".context/$archive"
+    printf '%s  %s\n' "$digest" ".context/$archive" | sha256sum -c -
+    tar -xzf ".context/$archive" -C .context scry
+    git fetch -q --depth 1 --no-tags origin "refs/tags/$tag"
+    git diff --name-only --diff-filter=A FETCH_HEAD HEAD -- 'crates/**/migrations/*.sql' 'crates/store/migrations/**/*.sql' >.context/migrations
+    (cd web/apps/app && pnpm run build && pnpm exec playwright install --with-deps --only-shell chromium)
+    cargo build --locked -p scry-cli --bin scry --example upgrade-history
+    just services-up
+    node tools/upgrade.mjs "$tag"
+
 # Start the dev stores: ClickHouse and Postgres for every worktree and test, apart from the
 # install's (compose project `scry-dev`, on their own ports, network and volumes), creating their
 # secrets.env on the first start. Refuses when the volumes exist without it. A secrets.env written

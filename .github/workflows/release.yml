@@ -54,6 +54,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: deploy/release/ready.sh
 
+  upgrade:
+    permissions:
+      contents: read
+    uses: $/.github/workflows/upgrade.yml
+
   # Both lockfiles against the advisories published by now, since CI looked when the commit landed.
   advisories:
     needs: ready
@@ -233,7 +238,7 @@ jobs:
   # The signature says which commit and workflow run a file comes from, and it can be made only on
   # main, in this job, behind the environment.
   sign:
-    needs: [advisories, compare]
+    needs: [advisories, compare, upgrade]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
