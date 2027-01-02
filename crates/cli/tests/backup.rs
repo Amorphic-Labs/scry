@@ -78,6 +78,15 @@ impl Install {
         folder
     }
 
+    /// A snapshot keeps its ClickHouse files in the volume instead of a tar archive.
+    fn put_snapshot(&self, password: &str) -> String {
+        let name = format!("{BACKUP}-pre-migration");
+        let folder = self.put_backup(password);
+        fs::remove_file(folder.join("clickhouse.tar")).expect("removes the archive");
+        fs::rename(&folder, folder.with_file_name(&name)).expect("renames the backup");
+        name
+    }
+
     /// Runs `scry <args>` to its end against the fake `docker`, which lists the store volumes
     /// when `has_volumes`.
     fn run(&self, args: &[&str], has_volumes: bool) -> Output {
@@ -257,11 +266,7 @@ fn a_restore_refills_clickhouses_data_folder_and_keeps_the_spool() {
 #[test]
 fn a_restore_of_a_snapshot_before_migrating_needs_its_files_in_clickhouses_volume() {
     let install = Install::stopped("synthetic");
-    let name = format!("{BACKUP}-pre-migration");
-    let backups = install.state_dir().join("backups");
-    install.put_backup("synthetic");
-    fs::rename(backups.join(BACKUP), backups.join(&name)).expect("renames the backup");
-    fs::remove_file(backups.join(&name).join("clickhouse.tar")).expect("removes the archive");
+    let name = install.put_snapshot("synthetic");
 
     let output = install.run_failing(&["restore", &name], true, " --entrypoint test ");
     assert!(!output.status.success());
@@ -356,6 +361,19 @@ fn a_dry_run_refuses_passwords_that_would_prevent_the_restore() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("other passwords"));
     assert_eq!(state_files(&install), before);
+}
+
+#[test]
+fn a_snapshot_with_other_store_passwords_never_suggests_deleting_its_volume() {
+    let install = Install::stopped("ours");
+    let name = install.put_snapshot("theirs");
+
+    let output = install.run(&["restore", &name], true);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("--delete-data"), "{stderr}");
+    assert!(stderr.contains("secrets.env"), "{stderr}");
+    assert!(!install.logged().contains("compose"), "nothing started");
 }
 
 #[test]

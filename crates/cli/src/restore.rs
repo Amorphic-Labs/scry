@@ -97,7 +97,7 @@ impl RestorePlan {
         }
 
         let taken_at = name.time.and_utc();
-        let replaces_stores = check_stores(site, &folder).await?;
+        let replaces_stores = check_stores(site, &folder, name.kind).await?;
         let list = site.deleted_sessions()?;
         let listed = list.listed();
         Ok(Self {
@@ -338,7 +338,7 @@ fn folder_of(site: &Site, name: BackupName) -> PathBuf {
 }
 
 /// Whether the install's store volumes exist, which a restore then replaces.
-async fn check_stores(site: &Site, folder: &Path) -> anyhow::Result<bool> {
+async fn check_stores(site: &Site, folder: &Path, kind: Kind) -> anyhow::Result<bool> {
     ensure!(
         !site.run_dir().join(DROP_REPLACED).try_exists()?,
         "cleanup of the last restore didn't finish: start scry to finish it before restoring again"
@@ -356,8 +356,16 @@ async fn check_stores(site: &Site, folder: &Path) -> anyhow::Result<bool> {
     );
     if clickhouse || postgres {
         let ours = site.secrets_path();
+        let is_same =
+            ours.try_exists()? && Secrets::have_same_store_passwords(&ours, &folder.join(SECRETS))?;
         ensure!(
-            ours.try_exists()? && Secrets::have_same_store_passwords(&ours, &folder.join(SECRETS))?,
+            is_same || kind == Kind::Asked,
+            "recover the matching store passwords in {} before restoring this snapshot. Deleting \
+             the ClickHouse volume would destroy the snapshot",
+            ours.display()
+        );
+        ensure!(
+            is_same,
             "the store volumes exist under other passwords than the backup's: delete \
              the stores' data with `scry down --delete-data` first"
         );
