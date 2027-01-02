@@ -531,27 +531,22 @@ impl History {
         }
         // Only a full scan knows which files disappeared.
         if exclude.is_empty() {
-            for entry in fs::read_dir(folder)? {
-                let path = entry?.path();
-                if matches!(
-                    path.extension().and_then(|e| e.to_str()),
-                    Some("calls" | "new")
-                ) && !active.contains(&path)
-                {
-                    files::remove_file_if_exists(&path)?;
-                }
-            }
+            DeletedSessions::retain_report_lists(&folder, |path| active.contains(path))?;
         }
         drop(lock);
-        for (_, place) in history.places.values_mut() {
+        history.resolve_roles();
+        history.table = count(&lists, PriceBook::built_in());
+        Ok(history)
+    }
+
+    fn resolve_roles(&mut self) {
+        for (_, place) in self.places.values_mut() {
             if place.role.is_none()
                 && let Some(id) = place.launcher
             {
-                place.role = history.requested.get(&id).cloned();
+                place.role = self.requested.get(&id).cloned();
             }
         }
-        history.table = count(&lists, PriceBook::built_in());
-        Ok(history)
     }
 
     fn include(

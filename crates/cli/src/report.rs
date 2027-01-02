@@ -3,7 +3,7 @@
 mod cache;
 mod output;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use anyhow::{Context as _, ensure};
 use chrono::{Datelike as _, Days, Local, NaiveDate};
 use clap::{Args, ValueEnum};
-use scry_count::{Cost, LAST_PRICE_CHECK, Sum};
+use scry_count::{Cost, LAST_PRICE_CHECK, Marks, Sum};
 use scry_schema::{HarnessKind, ModelId, SessionId};
 use scry_store::WorktreeSlug;
 use serde::Serialize;
@@ -317,6 +317,18 @@ impl By {
     }
 }
 
+fn note_gaps(warnings: &mut BTreeSet<&'static str>, marks: Marks) {
+    if marks.day_uncertain != 0 {
+        warnings.insert("Some copies lack the original call date.");
+    }
+    if marks.disagree != 0 {
+        warnings.insert("Some calls have conflicting usage or billing records.");
+    }
+    if marks.copied_without_counts {
+        warnings.insert("Some copies have no counts and no original session.");
+    }
+}
+
 impl Report {
     fn new(history: &History, by: By, dates: Dates) -> Self {
         let mut groups = BTreeMap::<_, Usage>::new();
@@ -326,22 +338,14 @@ impl Report {
         let mut starts = BTreeMap::new();
         let mut last_day = None;
         let mut uncertain_owners = 0;
-        let mut warnings = std::collections::BTreeSet::new();
+        let mut warnings = BTreeSet::new();
         let mut unpriced = BTreeMap::<String, u64>::new();
         // Resolve ownership across *all* files before applying any date or grouping.
         for session in history.table.sessions() {
             let (kind, place) = history.places.get(&session).expect("a place per holder");
             let marks = history.table.marks(session).unwrap_or_default();
             uncertain_owners += marks.owner_uncertain;
-            if marks.day_uncertain != 0 {
-                warnings.insert("Some copies lack the original call date.");
-            }
-            if marks.disagree != 0 {
-                warnings.insert("Some calls have conflicting usage or billing records.");
-            }
-            if marks.copied_without_counts {
-                warnings.insert("Some copies have no counts and no original session.");
-            }
+            note_gaps(&mut warnings, marks);
             let calls = history.table.calls(session);
             let Some(earliest) = calls.first() else {
                 continue;

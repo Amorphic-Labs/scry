@@ -174,6 +174,24 @@ impl DeletedSessions {
         path.with_file_name("report")
     }
 
+    /// Remove unused call lists and interrupted writes while holding the journal
+    /// directory lock. Leave other files in the folder alone.
+    pub fn retain_report_lists(folder: &Path, keep: impl Fn(&Path) -> bool) -> io::Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let file = entry?.path();
+            if matches!(
+                file.extension().and_then(|s| s.to_str()),
+                Some("calls" | "new")
+            ) && file.file_stem().is_some_and(|s| {
+                s.len() == 64 && s.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
+            }) && !keep(&file)
+            {
+                fs::remove_file(file)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Reads the list at `path`, which the first deletion creates. A last line cut short by a
     /// crash is left out: its deletion never counted as done.
     pub fn load(path: PathBuf) -> Result<Self, DeletedSessionsError> {
@@ -369,17 +387,7 @@ impl Journal {
         if lines.iter().any(|l| matches!(l.change, Change::Deleted(_))) {
             let folder = DeletedSessions::report_dir(path);
             if folder.try_exists()? && !folder.is_symlink() {
-                for entry in fs::read_dir(&folder)? {
-                    let file = entry?.path();
-                    if matches!(
-                        file.extension().and_then(|s| s.to_str()),
-                        Some("calls" | "new")
-                    ) && file.file_stem().is_some_and(|s| {
-                        s.len() == 64 && s.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
-                    }) {
-                        fs::remove_file(file)?;
-                    }
-                }
+                DeletedSessions::retain_report_lists(&folder, |_| false)?;
                 File::open(folder)?.sync_all()?;
             }
         }

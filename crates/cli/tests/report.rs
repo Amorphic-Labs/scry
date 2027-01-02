@@ -444,6 +444,20 @@ fn days_follow_both_clock_changes_and_the_flag_overrides_the_environment() {
 }
 
 #[test]
+fn a_full_scan_leaves_unrelated_files_in_the_report_directory_alone() {
+    let home = tempdir().unwrap();
+    let folder = home.path().join(".local/state/scry/report");
+    fs::create_dir_all(&folder).unwrap();
+    let note = folder.join("notes.new");
+    let interrupted = folder.join(format!("{}.new", "a".repeat(64)));
+    fs::write(&note, "unrelated").unwrap();
+    fs::write(&interrupted, "partial").unwrap();
+    json(report(home.path()).arg("--all"));
+    assert_eq!(fs::read_to_string(note).unwrap(), "unrelated");
+    assert!(!interrupted.exists());
+}
+
+#[test]
 fn deleting_or_expiring_a_session_removes_its_lists_and_prevents_reimport() {
     use scry_pipeline::{DeletedSession, DeletedSessions, DeletionCause};
     use scry_schema::{HarnessKind, Owner, SessionId};
