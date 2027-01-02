@@ -94,6 +94,10 @@ const FILE_CONTEXT: &[Field] = &[
         "the copied turn's model before the fork writes its own",
     ),
     Field::dropped(
+        "resource.codex.model_turn",
+        "the turn that supplied the model for a response without one",
+    ),
+    Field::dropped(
         "resource.codex.copy_baseline",
         "the last inherited total that can repeat before the first response",
     ),

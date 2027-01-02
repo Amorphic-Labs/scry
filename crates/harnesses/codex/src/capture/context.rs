@@ -583,6 +583,7 @@ pub(crate) static COPIED_FROM: LazyLock<AttributeKey> = LazyLock::new(|| key("co
 pub(crate) static COPY_BASELINE: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.copy_baseline"));
 pub(crate) static COPY_MODEL: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.copy_model"));
+pub(crate) static MODEL_TURN: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.model_turn"));
 pub(crate) static COPY_HAS_RECORDS: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.copy_has_records"));
 static FORK_TIME: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.fork_time"));
@@ -591,6 +592,14 @@ static FORK_TIME: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.fork_time
 // block is written at fork time, even for turns that originally ran hours apart.
 // Keep the extra evidence separate from the conversation reader's copy boundary.
 fn track_copies(line: &ContextLine, at: Option<DateTime<Utc>>, ctx: &mut FileContext) {
+    // A task start and the context that supplies its model can move separately.
+    if let ContextLine::TurnContext { turn_id, .. } = line {
+        set_or_remove(
+            ctx,
+            &MODEL_TURN,
+            turn_id.as_ref().and_then(Value::as_str).map(str::to_owned),
+        );
+    }
     if ctx.harness_version().is_some()
         || matches!(line,ContextLine::SessionMeta(meta) if meta.id.is_some())
     {

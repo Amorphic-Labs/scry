@@ -281,7 +281,7 @@ fn read_item(
             let same_turn = turn_id
                 .as_ref()
                 .and_then(Value::as_str)
-                .zip(stamped(raw, &capture::TURN_ID))
+                .zip(stamped(raw, &capture::MODEL_TURN).or_else(|| stamped(raw, &capture::TURN_ID)))
                 .is_none_or(|(record, turn)| record == turn);
             let mut reading = Reading {
                 model: model.as_deref().or(reading.model.filter(|_| same_turn)),

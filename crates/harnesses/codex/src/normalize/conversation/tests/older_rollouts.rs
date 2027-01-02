@@ -289,6 +289,31 @@ fn a_damaged_running_total_leaves_the_recorded_response_intact() {
 }
 
 #[test]
+fn a_repeated_turn_start_cannot_claim_another_turns_model() {
+    let calls = readings(
+        THREAD,
+        &[
+            meta(0, "0.170.0", THREAD, None),
+            turn_started(1, TURN),
+            line_at(
+                2,
+                "turn_context",
+                &json!({"turn_id": TURN, "model":"earlier"}),
+            ),
+            turn_started(3, LATER_TURN),
+            line_at(
+                4,
+                "token_usage_record",
+                &json!({
+                    "thread_id":THREAD,"turn_id":LATER_TURN,"response_id":"response","usage":FIRST.usage()
+                }),
+            ),
+        ],
+    );
+    assert_eq!(calls[0].model, None);
+}
+
+#[test]
 fn a_response_moved_across_turns_does_not_take_the_other_turns_model() {
     let record = line_at(
         3,
