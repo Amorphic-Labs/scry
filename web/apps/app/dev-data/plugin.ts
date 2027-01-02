@@ -65,7 +65,7 @@ export function devData({ hasLiveServer }: { hasLiveServer: boolean }) {
           return;
         }
         if (url.pathname === "/api/v0/live") {
-          holdEmptyStream(request, response);
+          sendTicks(response);
           return;
         }
         // A failed body read reaches Vite's error handler, which answers 500.
@@ -114,9 +114,10 @@ function sendJson(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { "content-type": contentType }).end(JSON.stringify(body));
 }
 
-/** Synthetic data has no live events: the feed opens and stays quiet until the page closes it. */
-function holdEmptyStream(request: IncomingMessage, response: ServerResponse) {
+/** Synthetic data never changes, but the live feed still sends its two-second heartbeat. */
+function sendTicks(response: ServerResponse) {
   response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-  response.write(": synthetic data has no live events\n\n");
-  request.on("close", () => response.end());
+  response.flushHeaders();
+  const timer = setInterval(() => response.write('data: {"kind":"tick"}\n\n'), 2000);
+  response.on("close", () => clearInterval(timer));
 }

@@ -22,5 +22,13 @@ export function queryPanelState(
         });
   }
   if (query.status === "error") return failedPanel(query);
-  return emptyMessage === null ? { status: "success" } : { status: "empty", message: emptyMessage };
+  if (emptyMessage === null) return { status: "success" };
+  return {
+    status: "empty",
+    message: emptyMessage,
+    onRefresh: () => {
+      // An empty answer can change. A failed read shows in this panel.
+      void query.refetch({ cancelRefetch: false });
+    },
+  };
 }

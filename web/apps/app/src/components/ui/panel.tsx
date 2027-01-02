@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import { Button } from "./button";
 import { WarningTip } from "./info-tip";
@@ -11,7 +11,7 @@ import { SkeletonRows } from "./skeleton";
 export type PanelState =
   | { readonly status: "pending" }
   /** `message` names the gap, such as "No Codex data in this range". */
-  | { readonly status: "empty"; readonly message: string }
+  | { readonly status: "empty"; readonly message: string; readonly onRefresh?: () => void }
   /**
    * `lastGoodTime` is when the data still shown was fetched, formatted for the reader, or null
    * when no data has loaded; the panel keeps showing its children only in the first case.
@@ -241,9 +241,10 @@ export function PanelBody({
       return data;
     case "pending":
       return (
-        <output className="block">
+        <output className="relative block">
           <span className="sr-only">Loading {title}</span>
           {skeleton ?? <SkeletonRows rows={5} />}
+          <LoadingHint />
         </output>
       );
     case "empty":
@@ -256,6 +257,11 @@ export function PanelBody({
           )}
         >
           {state.message}
+          {state.onRefresh !== undefined && (
+            <Button variant="ghost" size="sm" className="ml-1" onClick={state.onRefresh}>
+              Check again
+            </Button>
+          )}
         </p>
       );
     case "error":
@@ -275,4 +281,19 @@ export function PanelBody({
       throw new Error(`cannot render panel state ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+/** Leave quick reads alone. A slow read borrows the skeleton's first row without moving the next panel. */
+function LoadingHint() {
+  const [isSlow, setIsSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setIsSlow(true), 1500);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!isSlow) return null;
+  return (
+    <span className="absolute inset-x-0 top-0 flex h-8 items-center bg-card px-5 text-xs text-muted-foreground">
+      Still loading. You can use the rest of the page.
+    </span>
+  );
 }

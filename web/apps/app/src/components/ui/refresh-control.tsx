@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import RefreshCwIcon from "lucide-react/icons/refresh-cw";
 import TriangleAlertIcon from "lucide-react/icons/triangle-alert";
-import { useSyncExternalStore } from "react";
+import { useReadAge } from "#/lib/read-age";
 import { formatClockTime } from "#/components/charts/format";
 import { Spinner } from "./spinner";
 import { Button } from "./button";
@@ -21,28 +21,6 @@ const REFRESH_OPTIONS = [
   { label: "Every minute", intervalMs: 60_000 },
   { label: "Every 5 minutes", intervalMs: 300_000 },
 ] as const;
-
-/** Re-renders its subscriber once a second, so the freshness line counts up. */
-function subscribeToSeconds(onTick: () => void): () => void {
-  const timer = setInterval(onTick, 1000);
-  return () => {
-    clearInterval(timer);
-  };
-}
-
-/** The clock, whole seconds only, so every read within a second returns the same snapshot. */
-function currentSecondMs(): number {
-  return Math.floor(Date.now() / 1000) * 1000;
-}
-
-/** An age as the freshness line reads it: "12 s", "4 m", "2 h", "3 d". */
-function ageText(ageMs: number): string {
-  const seconds = Math.floor(ageMs / 1000);
-  if (seconds < 60) return `${seconds} s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} m`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3600)} h`;
-  return `${Math.floor(seconds / 86_400)} d`;
-}
 
 /** The freshness line's first word: a failed refresh outranks a paused one. */
 function freshnessWord({ isStale, isPaused }: { isStale: boolean; isPaused: boolean }): string {
@@ -80,7 +58,7 @@ export function RefreshControl({
   onRefresh,
   isRefreshing = false,
 }: RefreshControlProps) {
-  const nowMs = useSyncExternalStore(subscribeToSeconds, currentSecondMs);
+  const age = useReadAge(updatedAtMs);
   const isPaused = intervalMs === null;
   const selected = REFRESH_OPTIONS.find((option) => option.intervalMs === intervalMs);
 
@@ -116,9 +94,7 @@ export function RefreshControl({
                 {/* A slot as wide as the longest age, so the controls beside it hold still as it ticks. */}
                 <span className="inline-block min-w-[7ch] text-left tabular-nums">
                   {staleSinceMs !== null && formatClockTime(staleSinceMs)}
-                  {staleSinceMs === null &&
-                    updatedAtMs !== null &&
-                    `${ageText(Math.max(0, nowMs - updatedAtMs))} ago`}
+                  {staleSinceMs === null && age !== null && `${age} ago`}
                 </span>
               </span>
               <span className="sr-only">
