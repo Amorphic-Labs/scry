@@ -6,7 +6,7 @@
 use scry_query::RelinkedCount;
 use scry_schema::PipelineRangeRow;
 use scry_store::SessionRule;
-use scry_store::server::purge::{PurgedTable, TablePartition};
+use scry_store::server::purge::{PartitionRewrite, PurgedTable, TablePartition};
 use scry_store::server::replay::PatchedPartition;
 
 use super::slow_thresholds::{queued_days, write_a_recent_call_line};
@@ -59,7 +59,7 @@ async fn uncompacted_count(r: &Replaying) -> usize {
 
 /// Stops or starts (`verb`) the merges of `tables` in `r`'s database, and with them their
 /// mutations: a merge would drop dead rows without a compaction.
-async fn set_merges(r: &Replaying, verb: &str, tables: &[&str]) {
+pub(super) async fn set_merges(r: &Replaying, verb: &str, tables: &[&str]) {
     let client = client_on(&r.database);
     for table in tables {
         let sql = format!("SYSTEM {verb} MERGES {}.{table}", r.database.as_str());
@@ -546,6 +546,212 @@ async fn a_pass_without_a_replay_run_rewrites_the_superseded_batches_patch_parts
     })
     .await
     .expect("the cleanup drops the applied patch parts");
+}
+
+/// The partitions of `r`'s tables whose patch parts wait to be applied.
+async fn patched_partitions(r: &Replaying) -> Vec<TablePartition> {
+    let patched = r.stores.clickhouse.read_patched_partitions().await;
+    let patched = patched.expect("reads the partitions").into_iter();
+    patched.map(|patched| patched.partition).collect()
+}
+
+// A delete names its rows by their places in a part, and a rewrite moves the rows after a dead one
+// up, so a delete that read the part before its rewrite would hide the next session's rows.
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_batch_stored_beside_a_rewrite_of_its_partition_hides_no_other_sessions_row() {
+    let r = Replaying::new("compact-beside").await;
+    let client = client_on(&r.database);
+    // In their order on disk.
+    let [first, second, third] = ["1", "2", "3"]
+        .map(|digit| -> SessionId { digit.repeat(32).parse().expect("32 hex digits") });
+    for superseded in Superseded::all() {
+        let table = superseded.table.as_str();
+        // A merge stores each row's place, so no rewrite of the merged part moves one.
+        client
+            .query(&format!(
+                "ALTER TABLE {table} MODIFY SETTING max_parts_to_merge_at_once = 1"
+            ))
+            .execute()
+            .await
+            .expect("stops the merges alone");
+        let rule = superseded.ten_rows_rule("2026-01-05 00:00:00");
+        superseded.store(&r, &rule, &[first, second, third]).await;
+        superseded.store(&r, &rule, &[first]).await;
+        let patched = patched_partitions(&r).await;
+        let partition = patched
+            .iter()
+            .find(|partition| partition.table == superseded.table)
+            .expect("the first session's older rows wait to be removed");
+
+        let submit = async |rewrite| {
+            let submitted = r.stores.clickhouse.submit_rewrite(partition, rewrite).await;
+            submitted.expect("submits the rewrite");
+        };
+        submit(PartitionRewrite::ApplyPatches).await;
+        let waited = r.stores.clickhouse.wait_for_mutations().await;
+        waited.expect("applies the patch parts");
+        set_merges(&r, "STOP", &[table]).await;
+        submit(PartitionRewrite::ApplyDeletedMask).await;
+
+        // A batch that doesn't wait for the rewrite is stored within the second.
+        let sessions = [second];
+        let mut stored = std::pin::pin!(superseded.store(&r, &rule, &sessions));
+        let is_waiting = tokio::time::timeout(Duration::from_secs(1), &mut stored)
+            .await
+            .is_err();
+        set_merges(&r, "START", &[table]).await;
+        if is_waiting {
+            stored.await;
+        }
+        let waited = r.stores.clickhouse.wait_for_mutations().await;
+        waited.expect("removes the dead rows");
+
+        let rows: Vec<(String, u64)> = client
+            .query(&format!(
+                "SELECT lower(hex(session_id)), count() FROM {table} GROUP BY ALL ORDER BY ALL"
+            ))
+            .fetch_all()
+            .await
+            .expect("counts the rows");
+        assert_eq!(
+            rows,
+            [first, second, third].map(|session| (session.to_string(), 10)),
+            "{table}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_rewrite_is_submitted_once_no_batch_is_being_stored() {
+    let r = Replaying::new("compact-held").await;
+    let session: SessionId = format!("{:032x}", random()).parse().expect("32 hex digits");
+    for superseded in Superseded::all() {
+        let rule = superseded.ten_rows_rule("2026-01-05 00:00:00");
+        for _ in 0..2 {
+            superseded.store(&r, &rule, &[session]).await;
+        }
+    }
+
+    let postgres = &r.stores.postgres;
+    let held = postgres.share_settle_passes().await.expect("holds");
+    let runner = runner(&events_harness(1));
+    let mut pass = std::pin::pin!(runner.pass(&r.stores));
+    tokio::select! {
+        result = &mut pass => panic!("compacted while held: {result:?}"),
+        () = wait_for_blocked_advisory_lock(postgres) => {}
+    }
+    assert_eq!(mutation_count(&r, "command LIKE '(APPLY %'").await, 0);
+    held.release().await.expect("releases");
+    pass.await.expect("compacts");
+    assert_eq!(patched_partitions(&r).await, []);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_threshold_batch_waits_for_the_rewrite_and_its_submission() {
+    let r = Replaying::new("compact-thresholds").await;
+    let client = client_on(&r.database);
+    let tenant = TenantId::from_uuid(r.tenant);
+    write_a_recent_call_line(&client, tenant).await;
+    client
+        .query("INSERT INTO core_slow_threshold (tenant_id, day) SELECT {tenant:UUID}, today()")
+        .param("tenant", tenant.to_string())
+        .execute()
+        .await
+        .expect("writes an older threshold");
+    let postgres = &r.stores.postgres;
+    let held = postgres.exclude_settle_passes().await.expect("holds");
+    let consumer = Arc::new(LinkConsumer::slow_thresholds());
+    let config = ServerConfig::default();
+    let mut pass = std::pin::pin!(consumer.settle(&r.stores, &config));
+    tokio::select! {
+        result = &mut pass => panic!("stored during submission: {result:?}"),
+        () = wait_for_blocked_advisory_lock(postgres) => {}
+    }
+    let tables = ["core_slow_threshold"];
+    set_merges(&r, "STOP", &tables).await;
+    client
+        .query("ALTER TABLE core_slow_threshold APPLY DELETED MASK IN PARTITION ID 'all'")
+        .execute()
+        .await
+        .expect("submits the rewrite");
+    held.release().await.expect("releases");
+    let passed = tokio::time::timeout(Duration::from_secs(1), &mut pass).await;
+    assert!(passed.is_err(), "the thresholds wait: {passed:?}");
+    set_merges(&r, "START", &tables).await;
+    pass.await.expect("settles");
+    assert_eq!(queued_days(postgres, tenant).await, []);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_second_server_waits_for_the_first_servers_replay_pass() {
+    let r = Replaying::new("compact-servers").await;
+    let other = stores_on((*r.database).clone()).await;
+    let held = r.stores.postgres.lock_replay_pass().await.expect("holds");
+    let runner = runner(&events_harness(1));
+    let mut pass = std::pin::pin!(runner.pass(&other));
+    tokio::select! {
+        result = &mut pass => panic!("second server passed while held: {result:?}"),
+        () = wait_for_blocked_advisory_lock(&other.postgres) => {}
+    }
+    held.release().await.expect("releases");
+    assert_eq!(pass.await.expect("passes"), Progress::Idle);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_stalled_rewrite_fails_the_wait_without_starting_a_delete() {
+    let r = Replaying::new("compact-stalled").await;
+    let (v1, runner, partition) = session_replayed(&r).await;
+    r.stores
+        .clickhouse
+        .submit_rewrite(&partition, PartitionRewrite::ApplyDeletedMask)
+        .await
+        .expect("submits a rewrite while merges are stopped");
+    r.start_session(&v1, "a").await;
+    let mut pass = std::pin::pin!(runner.pass(&r.stores));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut pass)
+            .await
+            .is_err()
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(1)).await;
+    tokio::time::resume();
+    let failed = tokio::time::timeout(Duration::from_secs(5), pass).await;
+    assert!(
+        matches!(failed, Ok(Err(replay::ReplayError::WaitForRowRemovals(_)))),
+        "{failed:?}"
+    );
+    set_merges(&r, "START", &[partition.table.as_str()]).await;
+    assert_eq!(
+        runner.pass(&r.stores).await.expect("retries"),
+        Progress::Advanced
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_run_waits_for_a_pending_rewrite_that_removes_rows() {
+    let r = Replaying::new("compact-run").await;
+    let (v1, runner, partition) = session_replayed(&r).await;
+    let submitted = r
+        .stores
+        .clickhouse
+        .submit_rewrite(&partition, PartitionRewrite::ApplyDeletedMask)
+        .await;
+    submitted.expect("submits the rewrite");
+    r.start_session(&v1, "a").await;
+
+    // A run that doesn't wait for the rewrite replays the session within the second.
+    let mut pass = std::pin::pin!(runner.pass(&r.stores));
+    let passed = tokio::time::timeout(Duration::from_secs(1), &mut pass).await;
+    assert!(passed.is_err(), "the run waits: {passed:?}");
+    set_merges(&r, "START", &[partition.table.as_str()]).await;
+    assert_eq!(pass.await.expect("replays"), Progress::Advanced);
 }
 
 // A pass reads ClickHouse's mutations even with nothing to do, so the idle loop runs one a minute.

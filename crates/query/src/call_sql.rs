@@ -378,7 +378,7 @@ pub const CALL_LINES_CONSUMER: &str = "core.call_lines";
 
 /// The version of [`call_lines_insert_sql`]'s rule. A change to the rule, or to anything it
 /// reads, bumps it, which stores every session again.
-pub const CALL_LINES_VERSION: u32 = 12;
+pub const CALL_LINES_VERSION: u32 = 13;
 
 /// The `ts` of each row of the bound tenant's `sessions` in the two call tables, as a subquery:
 /// every call [`calls_sql`] counts is a row of one of them.

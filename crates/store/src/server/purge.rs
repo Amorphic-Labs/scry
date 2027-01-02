@@ -1362,24 +1362,9 @@ impl ClickHouse {
         Ok(sharing.into_iter().collect())
     }
 
-    /// Rewrites each of `partitions` without the bytes earlier lightweight updates and deletes
-    /// left in its parts: `APPLY PATCHES`, then `APPLY DELETED MASK`, each a mutation waited for
-    /// however long it runs. Only the parts holding a patch or a deleted row are rewritten; the
-    /// others are cloned.
-    pub async fn rewrite_partitions(
-        &self,
-        partitions: &BTreeSet<TablePartition>,
-    ) -> Result<(), ClickHouseError> {
-        for partition in partitions {
-            for rewrite in PartitionRewrite::ALL {
-                self.submit_rewrite(partition, rewrite).await?;
-                self.wait_for_mutations().await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Submits `rewrite` of `partition`, a mutation, without waiting for it.
+    /// Submits `rewrite` of `partition`, a mutation, without waiting for it. Only the parts holding
+    /// a patch or a deleted row are rewritten; the others are cloned. Hold the settle passes off
+    /// meanwhile ([`Postgres::exclude_settle_passes`]).
     pub async fn submit_rewrite(
         &self,
         partition: &TablePartition,

@@ -2678,9 +2678,12 @@ pub(crate) enum LockKey<'a> {
     /// `enqueue` shared, so no enqueue draws a generation while a raise moves the sequence, and
     /// enqueues never wait for each other.
     Generation,
+    /// Only one replay pass may submit rewrites or change rows across all servers.
+    ReplayPass,
     /// The settle passes: each holds it shared from before it reads its due entries until its
     /// last batch is in, and a replay that marked a session takes it alone, so it waits for
-    /// every pass that may have read the session's entries before the mark.
+    /// every pass that may have read the session's entries before the mark. Submitting a
+    /// partition's rewrite takes it alone too, so no delete of a superseded batch is running then.
     SettlePasses,
     /// The monitor runs: each holds it shared while it reads ClickHouse, and a replay's swap
     /// takes it alone over the deletes and inserts of its tables, so no run reads a session the
@@ -2709,6 +2712,7 @@ impl fmt::Display for LockKey<'_> {
             Self::Tenants => f.write_str("scry.tenants"),
             Self::FeatureRole => f.write_str("scry.feature_role"),
             Self::Generation => f.write_str("scry.link_queue_generation"),
+            Self::ReplayPass => f.write_str("scry.replay_pass"),
             Self::SettlePasses => f.write_str("scry.settle_passes"),
             Self::MonitorRuns => f.write_str("scry.monitor_runs"),
             Self::MonitorMatches(tenant) => write!(f, "scry.monitor_matches:{tenant}"),
@@ -3710,6 +3714,7 @@ mod tests {
             (LockKey::ClickHouseMigrations, "scry.ch_migrations"),
             (LockKey::Tenants, "scry.tenants"),
             (LockKey::Generation, "scry.link_queue_generation"),
+            (LockKey::ReplayPass, "scry.replay_pass"),
             (LockKey::MonitorRuns, "scry.monitor_runs"),
             (
                 LockKey::MonitorMatches(TenantId::from_uuid(Uuid::nil())),

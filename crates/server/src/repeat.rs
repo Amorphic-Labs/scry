@@ -35,6 +35,9 @@ pub(crate) enum Progress {
 /// within a pass.
 #[derive(Debug, Error)]
 pub(crate) enum PassError {
+    /// A pending mutation prevented the settle pass's delete.
+    #[error("cannot wait for the mutations that remove rows")]
+    WaitForRowRemovals(#[source] ClickHouseError),
     #[error("cannot join the stored call copies")]
     JoinCopies(#[source] crate::counter::CopyError),
     /// Reading the source tables' heads failed.
@@ -200,6 +203,9 @@ pub(crate) enum StoreDaysError {
     /// Starting the days' statement, which draws its generation, failed.
     #[error("cannot start the days' settle pass")]
     DrawSettlePass(#[source] DrawDaysSettlePassError),
+    /// Taking or releasing the settle passes' lock failed.
+    #[error("cannot hold the settle passes' lock")]
+    HoldSettlePasses(#[source] PostgresError),
     /// Settling the days' thresholds failed, at the step the error names.
     #[error("cannot store the days' thresholds")]
     Settle(#[source] SettleDaysError),

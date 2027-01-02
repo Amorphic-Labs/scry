@@ -769,6 +769,11 @@ impl LinkConsumer {
                 queue_slow_threshold_days(postgres, tenant, days).await
             })
             .await;
+        // A stalled mutation blocks the whole table. Retrying every session alone would make
+        // startup wait another minute per session.
+        if let Err(StoreSessionsError::WaitForRowRemovals(error)) = stored {
+            return Err(StoreBulkError::WaitForRowRemovals(error));
+        }
         if stored.is_ok() {
             self.usage_changed(postgres, tenant, sessions.iter().copied())
                 .await
@@ -1056,10 +1061,18 @@ impl LinkConsumer {
             .draw_days_settle_pass(entries)
             .await
             .map_err(StoreDaysError::DrawSettlePass)?;
+        let held = postgres
+            .share_settle_passes()
+            .await
+            .map_err(StoreDaysError::HoldSettlePasses)?;
         let stored = clickhouse
             .settle_days(settle_pass)
             .await
-            .map_err(StoreDaysError::Settle)?;
+            .map_err(StoreDaysError::Settle);
+        held.release()
+            .await
+            .map_err(StoreDaysError::HoldSettlePasses)?;
+        let stored = stored?;
         for day in stored {
             postgres
                 .dequeue_day(day)
@@ -1499,6 +1512,15 @@ impl LinkConsumer {
                 (Ok(()), stored_entries) => {
                     isolated.remove(stored_entries);
                     stored_entries.to_vec()
+                }
+                // Isolating the sessions cannot help a table-wide stall.
+                (
+                    Err(LinkUnitError::StoreSessions(StoreSessionsError::WaitForRowRemovals(
+                        error,
+                    ))),
+                    _,
+                ) => {
+                    return Err(PassError::WaitForRowRemovals(error));
                 }
                 // Failing alone, it is at fault, so it goes behind the entries that waited longer.
                 (Err(error), failed_entry @ [_]) => {
@@ -2343,6 +2365,9 @@ struct SessionBulk {
 /// variant names.
 #[derive(Debug, Error)]
 pub enum StoreBulkError {
+    /// A pending mutation prevented a bulk batch's delete.
+    #[error("cannot wait for the mutations that remove rows")]
+    WaitForRowRemovals(#[source] ClickHouseError),
     /// Recording changes to the session's usage failed.
     #[error("cannot record the stored usage")]
     Usage(#[source] PostgresError),
