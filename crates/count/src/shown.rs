@@ -2,13 +2,17 @@
 
 use crate::Cost;
 
+impl Cost {
+    /// Round the exact amount to the nearest cent, with ties rounded up.
+    pub fn cents(self) -> i128 {
+        const CENT: u128 = 10_000_000_000_000;
+        i128::try_from(self.0 / CENT + (self.0 % CENT + CENT / 2) / CENT).expect("cents fit i128")
+    }
+}
+
 /// Signed cents needed to make the individually rounded rows add up to the rounded total.
 pub fn rounding(rows: &[Cost], total: Cost) -> i128 {
-    let cents = |cost: Cost| {
-        const CENT: u128 = 10_000_000_000_000;
-        i128::try_from(cost.0 / CENT + (cost.0 % CENT + CENT / 2) / CENT).expect("cents fit i128")
-    };
-    cents(total) - rows.iter().copied().map(cents).sum::<i128>()
+    total.cents() - rows.iter().copied().map(Cost::cents).sum::<i128>()
 }
 
 #[cfg(test)]

@@ -32,6 +32,16 @@ const GENAI_PRICES_SHA256: &str =
 #[cfg(test)]
 const SUPPLEMENT: &str = include_str!("../prices/supplement.toml");
 
+/// Latest day a provider's list prices were checked for the built-in supplement.
+pub const LAST_PRICE_CHECK: &str = "2026-12-31";
+
+#[test]
+fn the_last_price_check_matches_the_supplement() {
+    let supplement: Supplement = toml::from_str(SUPPLEMENT).unwrap();
+    let latest = supplement.model.iter().map(|m| m.read_on).max().unwrap();
+    assert_eq!(latest.to_string(), LAST_PRICE_CHECK);
+}
+
 /// The catalog built into this binary.
 pub fn price_catalog() -> &'static PriceCatalog {
     static CATALOG: LazyLock<PriceCatalog> = LazyLock::new(|| {

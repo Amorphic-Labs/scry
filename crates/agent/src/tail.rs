@@ -28,7 +28,10 @@
 //! replaces a plain file is another file, read from 0: its lines repeat the plain file's, and
 //! their rows collapse onto the ones already written.
 
+mod history;
 mod live;
+
+pub use history::{HistoryLine, HistoryPosition, HistoryRead};
 
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
@@ -465,7 +468,7 @@ impl Tailer {
     /// either. Fails only when the delivery stopped taking lines.
     #[instrument(name = "capture", skip_all, fields(stream = %self.surface.stream))]
     async fn poll(&mut self) -> Result<(), SinkClosedError> {
-        let Some(Listing {
+        let Some(HistoryFiles {
             mut listed,
             present,
             unreadable,
@@ -629,11 +632,11 @@ impl Tailer {
     }
 
     /// The files to tail.
-    async fn listing(&self) -> Option<Listing> {
+    async fn listing(&self) -> Option<HistoryFiles> {
         // One blocking task: through `tokio::fs`, each folder read and each file's metadata
         // would wait its own turn in the blocking pool. The span keeps its logs on this stream.
         let (root, surface, span) = (self.root.clone(), self.surface.clone(), Span::current());
-        let read = move || span.in_scope(|| Listing::read(&root, &surface));
+        let read = move || span.in_scope(|| HistoryFiles::read(&root, &surface));
         let listing = tokio::task::spawn_blocking(read).await;
         match listing.expect("a listing doesn't panic") {
             Ok(listing) => Some(listing),
@@ -681,7 +684,12 @@ impl Tailer {
         tracked: &mut Tracked,
     ) -> Result<ReadStop, SinkClosedError> {
         tracked.read_failed = false;
-        match self.read_lines(file, fingerprint, tracked).await {
+        let mut reader = FileReader {
+            harness: self.harness.as_ref(),
+            surface: &self.surface,
+            destination: Destination::Live(self),
+        };
+        match reader.read_lines(file, fingerprint, tracked).await {
             Ok(stop) => Ok(stop),
             Err(ReadError::Sink(error)) => Err(error),
             Err(ReadError::Read(error)) => {
@@ -691,9 +699,29 @@ impl Tailer {
             }
         }
     }
+}
+
+struct FileReader<'a> {
+    harness: &'a dyn Harness,
+    surface: &'a JsonlTail,
+    destination: Destination<'a>,
+}
+
+enum Destination<'a> {
+    Live(&'a Tailer),
+    History {
+        visit: &'a mut (dyn FnMut(HistoryLine<'_>) + Send),
+        resumed: bool,
+    },
+}
+
+impl FileReader<'_> {
+    fn is_held(&self, fingerprint: FileFingerprint) -> bool {
+        matches!(self.destination, Destination::Live(tailer) if tailer.is_held(fingerprint))
+    }
 
     async fn read_lines(
-        &self,
+        &mut self,
         file: &mut File,
         fingerprint: FileFingerprint,
         tracked: &mut Tracked,
@@ -706,7 +734,9 @@ impl Tailer {
         tracked.modified = metadata.modified().ok();
         tracked.observe_len(len);
         if tracked.is_current(len, tracked.modified) {
-            self.observe(fingerprint, tracked, len);
+            if let Destination::Live(tailer) = self.destination {
+                tailer.observe(fingerprint, tracked, len);
+            }
             return Ok(ReadStop::End);
         }
         let mut sample = sample_before(file, tracked.offset).await?;
@@ -717,7 +747,10 @@ impl Tailer {
             tracked.rewind();
             sample.clear();
         }
-        self.observe(fingerprint, tracked, len);
+        match &mut self.destination {
+            Destination::Live(tailer) => tailer.observe(fingerprint, tracked, len),
+            Destination::History { resumed, .. } => *resumed = tracked.offset != 0,
+        }
         if tracked.newlines.is_none() {
             file.seek(SeekFrom::Start(0)).await?;
             let read = Skipped::read(&mut BufReader::new(&mut *file), tracked.offset).await?;
@@ -726,7 +759,8 @@ impl Tailer {
         file.seek(SeekFrom::Start(tracked.offset)).await?;
         // A file written again while it is read is known by the sample at the next poll, so the read
         // ends where the file did.
-        let unread = BufReader::new(file.take(len - tracked.offset));
+        // Avoid a trip to the blocking pool per 8 KiB on a whole history.
+        let unread = BufReader::with_capacity(self.buffer_size(), file.take(len - tracked.offset));
         let stop = self
             .send_lines(unread, fingerprint, tracked, &mut sample)
             .await;
@@ -742,13 +776,15 @@ impl Tailer {
     /// its data doesn't decode. One that decodes shorter than its offset isn't the file the
     /// offset was saved for, so it is read again from 0 next poll.
     async fn read_compressed(
-        &self,
+        &mut self,
         file: &mut File,
         fingerprint: FileFingerprint,
         tracked: &mut Tracked,
     ) -> Result<ReadStop, ReadError> {
         match self.decode_lines(file, fingerprint, tracked).await {
-            Err(ReadError::Read(error)) if is_undecodable(&error) => {
+            Err(ReadError::Read(error))
+                if matches!(self.destination, Destination::Live(_)) && is_undecodable(&error) =>
+            {
                 debug!(path = %tracked.path.display(), %error, "compressed tailed file left until the agent restarts");
                 tracked.is_finished = true;
                 tracked.read_failed = true;
@@ -762,13 +798,13 @@ impl Tailer {
     // that a file was read to its end with its cursor if restarts over many compressed rollouts
     // show in a profile.
     async fn decode_lines(
-        &self,
+        &mut self,
         file: &mut File,
         fingerprint: FileFingerprint,
         tracked: &mut Tracked,
     ) -> Result<ReadStop, ReadError> {
         file.seek(SeekFrom::Start(0)).await?;
-        let mut decoder = ZstdDecoder::new(BufReader::new(file));
+        let mut decoder = ZstdDecoder::new(BufReader::with_capacity(self.buffer_size(), file));
         decoder.multiple_members(true);
         let mut decoded = BufReader::new(decoder);
         let skipped = Skipped::read(&mut decoded, tracked.offset).await?;
@@ -784,11 +820,18 @@ impl Tailer {
         Ok(stop)
     }
 
+    fn buffer_size(&self) -> usize {
+        match self.destination {
+            Destination::Live(_) => 8192,
+            Destination::History { .. } => 256 * 1024,
+        }
+    }
+
     /// Sends each complete line `reader` holds from the file's offset on; a partial last line
     /// waits for the next read, and a file the delivery holds stops at once. `sample` then holds the
     /// ends of what was sent ([`extend_sample`]).
     async fn send_lines(
-        &self,
+        &mut self,
         mut reader: impl AsyncBufRead + Unpin,
         fingerprint: FileFingerprint,
         tracked: &mut Tracked,
@@ -831,11 +874,9 @@ impl Tailer {
                 if body.is_empty() {
                     continue;
                 }
-                self.harness.file_context(
-                    &self.surface,
-                    repaired_line(body).as_bytes(),
-                    &mut tracked.context,
-                );
+                let readable = repaired_line(body);
+                self.harness
+                    .file_context(self.surface, readable.as_bytes(), &mut tracked.context);
                 // A running total can precede the record naming its response. Read ahead only
                 // for a provisional line, without advancing the cursor over the next one.
                 let mut read = Ok(0);
@@ -847,6 +888,20 @@ impl Tailer {
                         finish(&mut tracked.context, &next);
                     }
                 }
+                let tailer = match &mut self.destination {
+                    Destination::Live(tailer) => tailer,
+                    Destination::History { visit, .. } => {
+                        visit(HistoryLine {
+                            body: (body.len() <= crate::forward::COLLECTOR_LIMIT)
+                                .then_some(readable.as_ref()),
+                            context: &tracked.context,
+                            offset: start,
+                            number: newlines + 1,
+                        });
+                        read?;
+                        continue;
+                    }
+                };
                 // The common case is a line of its own. Hand its buffer to the sender so even
                 // a large transcript entry doesn't need a second copy.
                 let body = if whole {
@@ -869,7 +924,7 @@ impl Tailer {
                     context: tracked.context.clone(),
                     read_at_unix_nanos,
                 };
-                self.sink.send(line).await.map_err(|_| SinkClosedError)?;
+                tailer.sink.send(line).await.map_err(|_| SinkClosedError)?;
                 read?;
             }
         }
@@ -967,21 +1022,22 @@ async fn open_as(path: &Path, fingerprint: FileFingerprint) -> Option<File> {
 }
 
 /// The files to tail, by identity.
-struct Listing {
-    listed: Vec<Listed>,
+pub struct HistoryFiles {
+    /// Each file once, preferring its own name to a link.
+    pub listed: Vec<HistoryFile>,
     /// Every listed file.
     present: FxHashSet<FileFingerprint>,
     /// The folders and files under the root that couldn't be read this time.
     unreadable: Vec<PathBuf>,
     /// Each path that isn't read, and why.
-    unread: Vec<(PathBuf, UnreadPathReason)>,
+    pub unread: Vec<(PathBuf, UnreadPathReason)>,
 }
 
-impl Listing {
+impl HistoryFiles {
     /// The files under `root` that `surface` tails. The cursor file stores paths as text, so a path
     /// that isn't UTF-8 is skipped.
-    fn read(root: &Path, surface: &JsonlTail) -> io::Result<Self> {
-        let mut listed: Vec<Listed> = Vec::new();
+    pub fn read(root: &Path, surface: &JsonlTail) -> io::Result<Self> {
+        let mut listed = Vec::new();
         let mut present = FxHashSet::default();
         let mut unread = Vec::new();
         let Matched {
@@ -1005,7 +1061,7 @@ impl Listing {
                 }
             };
             if present.insert(metadata.fingerprint) {
-                listed.push(Listed {
+                listed.push(HistoryFile {
                     path,
                     fingerprint: metadata.fingerprint,
                     len: metadata.len,
@@ -1032,8 +1088,9 @@ impl Listing {
 }
 
 /// A file found by a listing.
-struct Listed {
-    path: PathBuf,
+pub struct HistoryFile {
+    /// The name to stamp on each record.
+    pub path: PathBuf,
     fingerprint: FileFingerprint,
     len: u64,
     modified: Option<SystemTime>,

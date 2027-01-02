@@ -4,12 +4,12 @@ use chrono::{DateTime, Utc};
 use scry_schema::{
     EventId, InferenceGeo, LlmCallId, ModelId, ServiceTier, SessionId, Speed, UsageSource,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Tokens;
 
 /// One contribution to a session's list.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CallLine {
     /// The session whose file or telemetry holds it.
     pub session: SessionId,
@@ -20,7 +20,7 @@ pub struct CallLine {
 }
 
 /// The kinds of evidence used to count a session.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Held {
     /// A version of a reply, or usage known only from a total.
     Model(ModelCallLine),
@@ -47,7 +47,7 @@ pub enum Held {
 }
 
 /// The observations for one version. Only the winning version supplies usage.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ModelCallLine {
     /// Evidence for matching this call across sessions.
     pub id: CallKey,
@@ -75,7 +75,7 @@ pub struct ModelCallLine {
 
 /// A request id disambiguates reused message ids. Without one the original line
 /// or a link between the histories must also agree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CallKey {
     /// A provider request or response.
     Request {
@@ -112,7 +112,7 @@ impl CallKey {
 }
 
 /// How the reader recognized a copy or a telemetry fallback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LineOrigin {
     /// No copy mark.
     Own,
