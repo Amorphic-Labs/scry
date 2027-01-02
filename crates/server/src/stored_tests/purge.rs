@@ -1382,6 +1382,50 @@ async fn a_pass_without_a_run_removes_the_masked_logs_an_ended_purge_left() {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn an_update_replays_every_stream_once_where_a_purge_moved_logs() {
+    let migration = include_str!(
+        "../../../store/migrations/postgres/20270102142354_replay_moved_raw_references.sql"
+    );
+    let r = Replaying::new("purge-moved-references").await;
+    let v1 = events_harness(1);
+    r.start(&v1).await;
+    r.replay(&runner(&v1)).await;
+    let update = async || {
+        execute_as_owner(&r.stores.postgres, migration).await;
+        r.start_owners(std::slice::from_ref(&v1), &[]).await.len()
+    };
+    assert_eq!(update().await, 0, "no purge moved a log");
+
+    delete_log(&r, &v1, &fake_secret(), "a").await;
+    mutate_logs(&r, "APPLY PATCHES").await;
+    mutate_logs(&r, "APPLY DELETED MASK").await;
+    r.replay(&runner(&v1)).await;
+    // The events whose reference names their own log.
+    let referenced = async || -> Vec<String> {
+        client_on(&r.database)
+            .query(
+                "SELECT assumeNotNull(e.title) AS title FROM core_session_event AS e \
+                 JOIN raw_otel_logs AS l \
+                   ON l._block_number = e.raw_ref.block AND l._block_offset = e.raw_ref.offset \
+                 WHERE endsWith(l.Body, splitByChar(':', assumeNotNull(e.title))[-1]) ORDER BY title",
+            )
+            .fetch_all()
+            .await
+            .expect("follows the references")
+    };
+    let mut titles = [r.titles("b").await, r.titles("c").await].concat();
+    titles.sort();
+    assert_eq!(titles.len(), 2);
+    assert_eq!(referenced().await, Vec::<String>::new());
+
+    assert_eq!(update().await, 1);
+    r.replay(&runner(&v1)).await;
+    assert_eq!(referenced().await, titles);
+    assert_eq!(r.start_owners(std::slice::from_ref(&v1), &[]).await, []);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_secret_purge_masks_only_the_log_it_found_before_a_rewrite() {
     let r = Replaying::new("purge-before-rewrite").await;
     let v1 = events_harness(1);
