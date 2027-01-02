@@ -31,6 +31,18 @@ pub(crate) fn get(path: &str, key: Option<&SignInKey>) -> String {
     format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n{authorization}\r\n")
 }
 
+/// `text` as one segment of a URL's path.
+pub(crate) fn path_segment(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            byte => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 /// That nothing answers on the server's `port`, as the context of an [`exchange`] that failed.
 pub(crate) fn unreachable(port: u16) -> Failure {
     Failure::new(

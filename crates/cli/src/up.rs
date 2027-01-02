@@ -45,7 +45,7 @@ use crate::port_holder::PortHolder;
 use crate::secrets::Secrets;
 use crate::site::Site;
 use crate::status::answers_http_ok;
-use crate::terminal::{Failure, newer_scry};
+use crate::terminal::{Failure, is_confirmed, newer_scry};
 use crate::{deletion_list, restore, upkeep};
 
 /// How often `scry up` checks its containers.
@@ -1406,18 +1406,14 @@ fn delete_agent_state(site: &Site) -> anyhow::Result<()> {
 /// from `input` is `yes`.
 pub(crate) fn confirm_delete_data(
     site: &Site,
-    mut input: impl BufRead,
-    mut prompt: impl Write,
+    input: impl BufRead,
+    prompt: impl Write,
 ) -> anyhow::Result<()> {
-    write!(
-        prompt,
+    let question = format_args!(
         "`scry down --delete-data` deletes {}.\nType `yes` to delete them: ",
         DeletedData(site)
-    )?;
-    prompt.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    if answer.trim() != "yes" {
+    );
+    if !is_confirmed(question, input, prompt)? {
         bail!(Failure::new(
             "nothing deleted: the answer wasn't `yes`",
             "to delete the data, run `scry down --delete-data` again and type `yes`",

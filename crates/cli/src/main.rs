@@ -39,8 +39,8 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use scry_agent::AgentConfig;
 use scry_pipeline::envelope::Build;
 use scry_sanitizer::SecretFingerprint;
-use scry_schema::{ExtId, SessionId};
-use scry_server::{ReplayRequest, SignInKey};
+use scry_schema::ExtId;
+use scry_server::{ReplayRequest, SessionRef, SignInKey};
 use scry_store::WorktreeSlug;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -204,8 +204,8 @@ enum Command {
     /// Show one session's files with every text, path and name replaced, then ask before saving
     /// them, for a test or a bug report about a session scry miscounts. Times and numbers stay.
     Fixture {
-        /// The session's id, as its harness or scry's web app shows it.
-        session: String,
+        /// The session: the id the web app shows, the agent's own, or the start of either.
+        session: SessionRef,
         /// The new folder to save the files in.
         #[arg(long, default_value = "scry-fixture")]
         folder: PathBuf,
@@ -243,9 +243,10 @@ struct RestoreArgs {
 #[derive(Debug, Parser)]
 #[group(required = true, multiple = false)]
 struct ReplayArgs {
-    /// The session to re-normalize, by the id the web app and the API show.
+    /// The session to re-normalize: the id the web app shows, the agent's own, or the start of
+    /// either.
     #[arg(long, value_name = "ID")]
-    session: Option<SessionId>,
+    session: Option<SessionRef>,
     /// Re-normalize every record of one harness or connector, such as `claude-code` or `scry`.
     #[arg(long, value_name = "NAME")]
     owner: Option<ExtId>,
@@ -257,8 +258,10 @@ struct ReplayArgs {
 impl ReplayArgs {
     /// The request these arguments ask for; the group makes exactly one of them set.
     fn request(&self) -> ReplayRequest {
-        match (self.session, &self.owner) {
-            (Some(session_id), _) => ReplayRequest::Session { session_id },
+        match (&self.session, &self.owner) {
+            (Some(session), _) => ReplayRequest::Session {
+                session_id: session.clone(),
+            },
             (None, Some(owner)) => ReplayRequest::Owner {
                 owner: owner.clone(),
             },

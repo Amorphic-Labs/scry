@@ -30,6 +30,7 @@ mod report;
 mod reprice;
 mod scan;
 mod session_index;
+mod session_ref;
 mod sign_in;
 mod sql_schema;
 mod states;
@@ -96,6 +97,7 @@ pub use crate::monitors::{Alert, AlertList, AlertState, OpenedAlert, Severity};
 pub use crate::purge::{Purge, SecretPurgeRequest, SessionPurgeRequest};
 pub use crate::replay::{REPLAY_PROGRESS, Replay, ReplayRequest};
 pub use crate::report::{ContainerId, ContainerIds, InvalidContainerIdError};
+pub use crate::session_ref::{InvalidSessionRefError, SessionRef};
 pub use crate::sign_in::SignInKey;
 use crate::sign_in::SignInScheme;
 

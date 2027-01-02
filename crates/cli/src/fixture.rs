@@ -1,6 +1,7 @@
 //! `scry fixture`: a copy of one session's files with every text, path and name replaced, shown
 //! before it is saved, so a session scry miscounts can become a test or go into a bug report.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal as _, Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,15 +13,17 @@ use scry_pipeline::fixture::{
     CountedCall, Replacements, SessionFile, TOKEN_NAMES, counted_calls, files_of,
 };
 use scry_pipeline::{Harness, JsonlTail, NativeIds, Roots, SurfaceSpec, is_compressed};
-use scry_schema::{NativeId, Owner, SessionId};
+use scry_schema::{Owner, SessionId};
+use scry_server::SessionRef;
 
+use crate::loopback::FIND_THE_SESSION;
 use crate::site::Site;
-use crate::terminal::Failure;
+use crate::terminal::{Failure, is_confirmed};
 use crate::up;
 
 /// Shows `session`'s files with every text, path and name replaced, and saves them in the new
 /// folder `folder` once the person at the terminal says so.
-pub(crate) fn fixture(site: &Site, session: &str, folder: &Path) -> anyhow::Result<()> {
+pub(crate) fn fixture(site: &Site, session: &SessionRef, folder: &Path) -> anyhow::Result<()> {
     ensure!(
         !folder.exists(),
         Failure::new(
@@ -32,7 +35,7 @@ pub(crate) fn fixture(site: &Site, session: &str, folder: &Path) -> anyhow::Resu
     let copies = show(
         &harnesses,
         &up::roots(site)?,
-        session,
+        &session.to_string(),
         &mut io::stdout().lock(),
     )?;
     let stdin = io::stdin();
@@ -54,10 +57,10 @@ struct Listed<'a> {
     ids: NativeIds,
 }
 
-/// Prints the files of `session`, a harness's own id or the one scry shows, with its subagents'
-/// files, every text, path and name replaced, and returns them.
+/// Prints the files of `session`, a harness's own id, the one scry shows or the start of either,
+/// with its subagents' files, every text, path and name replaced, and returns them.
 ///
-/// Fails when no harness has the session.
+/// Fails when no harness has the session, or when a start fits several.
 fn show<'a>(
     harnesses: &'a [Arc<dyn Harness>],
     roots: &Roots,
@@ -67,7 +70,7 @@ fn show<'a>(
     let Some((harness, files)) = find(harnesses, roots, session)? else {
         bail!(Failure::new(
             format!("no harness has a session {session} in its folder"),
-            "copy the session's id from the address of its page in the web app",
+            FIND_THE_SESSION,
         ));
     };
     let priced = price_catalog().models().iter();
@@ -85,20 +88,16 @@ fn show<'a>(
 fn save_when_told(
     copies: &[SessionFile<'_>],
     folder: &Path,
-    mut input: impl BufRead,
-    mut prompt: impl Write,
+    input: impl BufRead,
+    prompt: impl Write,
 ) -> anyhow::Result<()> {
-    write!(
-        prompt,
+    let question = format_args!(
         "Times and numbers are the session's own. Read the lines above, then type `yes` to save \
          them in {}: ",
         folder.display()
-    )?;
-    prompt.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
+    );
     ensure!(
-        answer.trim() == "yes",
+        is_confirmed(question, input, prompt)?,
         Failure::new(
             "nothing saved: the answer wasn't `yes`",
             "to save the files, run `scry fixture` again and type `yes`",
@@ -154,65 +153,92 @@ fn totals(calls: &[CountedCall]) -> String {
     )
 }
 
-/// The harness that has `session`, with the session's files and those of its subagents.
+/// The most sessions named when the start of an id fits several.
+const NAMED_MAX: usize = 4;
+
+/// The harness that has `session`, with the session's files and those of its subagents. A whole id
+/// names its session before the start of another's does.
 fn find<'a>(
     harnesses: &'a [Arc<dyn Harness>],
     roots: &Roots,
     session: &str,
 ) -> anyhow::Result<Option<(&'a dyn Harness, Vec<SessionFile<'a>>)>> {
-    for harness in harnesses {
+    // The files of each harness up to the one that has the session.
+    let mut searched = Vec::new();
+    let mut named = None;
+    // By the id scry shows, since several files can hold one session.
+    let mut starting = BTreeMap::new();
+    for (index, harness) in harnesses.iter().enumerate() {
         let harness = harness.as_ref();
-        let kind = &harness.def().kind;
         let listed = list(harness, roots);
-        let is_named = |id: &NativeId| {
-            id.as_str() == session
-                || SessionId::derive(Owner::Harness(kind), &[id]).to_string() == session
-        };
-        let mut wanted: Vec<&NativeId> = listed
-            .iter()
-            .filter_map(|file| file.ids.session.as_ref())
-            .filter(|id| is_named(id))
-            .collect();
-        // A subagent's file names its parent, which can be a subagent too.
-        let mut checked = 0;
-        while let Some(&parent) = wanted.get(checked) {
-            checked += 1;
-            for NativeIds {
-                session,
-                parent_session,
-                ..
-            } in listed.iter().map(|file| &file.ids)
-            {
-                if let Some(child) = session
-                    && parent_session.as_ref() == Some(parent)
-                    && !wanted.contains(&child)
-                {
-                    wanted.push(child);
-                }
+        for id in listed.iter().filter_map(|file| file.ids.session.as_ref()) {
+            let shown = SessionId::derive(Owner::Harness(&harness.def().kind), &[id]).to_string();
+            let ids = [id.as_str(), &shown];
+            if ids.contains(&session) {
+                named = Some((index, id.clone()));
+            } else if ids.iter().any(|id| id.starts_with(session)) {
+                starting.insert(shown, (index, id.clone()));
             }
         }
-        if wanted.is_empty() {
-            continue;
+        searched.push((harness, listed));
+        if named.is_some() {
+            break;
         }
-        let files = listed
-            .iter()
-            .filter(|file| {
-                file.ids
-                    .session
-                    .as_ref()
-                    .is_some_and(|id| wanted.contains(&id))
-            })
-            .map(|file| {
-                Ok(SessionFile {
-                    surface: file.surface,
-                    path: file.path.clone(),
-                    text: read(&file.root.join(&file.path))?,
-                })
-            })
-            .collect::<anyhow::Result<_>>()?;
-        return Ok(Some((harness, files)));
     }
-    Ok(None)
+    if named.is_none() && starting.len() > 1 {
+        let ids: Vec<String> = starting
+            .iter()
+            .take(NAMED_MAX)
+            .map(|(shown, (_, id))| format!("{id} ({shown})"))
+            .collect();
+        bail!(Failure::new(
+            format!(
+                "more than one session's id starts with `{session}`, such as {}",
+                ids.join(", ")
+            ),
+            FIND_THE_SESSION,
+        ));
+    }
+    let Some((index, id)) = named.or_else(|| starting.into_values().next()) else {
+        return Ok(None);
+    };
+    let (harness, listed) = searched.swap_remove(index);
+    let mut wanted = vec![&id];
+    // A subagent's file names its parent, which can be a subagent too.
+    let mut checked = 0;
+    while let Some(&parent) = wanted.get(checked) {
+        checked += 1;
+        for NativeIds {
+            session,
+            parent_session,
+            ..
+        } in listed.iter().map(|file| &file.ids)
+        {
+            if let Some(child) = session
+                && parent_session.as_ref() == Some(parent)
+                && !wanted.contains(&child)
+            {
+                wanted.push(child);
+            }
+        }
+    }
+    let files = listed
+        .iter()
+        .filter(|file| {
+            file.ids
+                .session
+                .as_ref()
+                .is_some_and(|id| wanted.contains(&id))
+        })
+        .map(|file| {
+            Ok(SessionFile {
+                surface: file.surface,
+                path: file.path.clone(),
+                text: read(&file.root.join(&file.path))?,
+            })
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(Some((harness, files)))
 }
 
 /// Every session file `harness` has under `roots`, each with the ids of its first record that
@@ -309,6 +335,7 @@ mod tests {
     use scry_harness_claude_code::ClaudeCode;
     use scry_harness_claude_code::fixture::{Fixture, SESSION_ID};
     use scry_harness_codex::Codex;
+    use scry_schema::NativeId;
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -527,5 +554,26 @@ mod tests {
         )]);
         assert!(shown(&roots, &id).starts_with("# projects/"));
         assert!(show(&harnesses(), &roots, "s-2", &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_session_is_found_by_the_start_of_its_id_when_it_fits_no_other() {
+        let line = |id: &str| format!(r#"{{"type":"mode","sessionId":"{id}"}}"#);
+        let (_home, roots) = home(&[
+            (".claude/projects/demo/own-1.jsonl", &line("own-1")),
+            (".claude/projects/demo/own-12.jsonl", &line("own-12")),
+            (".claude/projects/demo/solo-2.jsonl", &line("solo-2")),
+        ]);
+        assert_eq!(shown(&roots, "so"), shown(&roots, "solo-2"));
+        // The whole id of one session is the start of another's.
+        shown(&roots, "own-1");
+        shown(&roots, "own-12");
+        let error = show(&harnesses(), &roots, "own-", &mut Vec::new())
+            .map(drop)
+            .expect_err("two fit")
+            .to_string();
+        for id in ["own-1 (", "own-12 ("] {
+            assert!(error.contains(id), "{error}");
+        }
     }
 }

@@ -10148,7 +10148,7 @@ async fn a_session_replay_rewrites_that_session_alone() {
     let app = app_on(Arc::clone(&r.stores), TenantId::from_uuid(r.tenant));
     let ask = |session: &str| {
         let body = serde_json::to_vec(&crate::ReplayRequest::Session {
-            session_id: EventsHarness::session(session),
+            session_id: EventsHarness::session(session).into(),
         })
         .expect("serializes");
         Request::post("/api/v0/admin/replay")

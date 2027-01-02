@@ -234,7 +234,7 @@ pub(super) async fn get_session(
     arguments_object: JsonObject,
 ) -> Result<Answer, Problem> {
     let schema = session_arguments_schema();
-    let SessionPath { session_id } = known_arguments(&arguments_object, &schema)?;
+    let session_id = named_session(app, caller, &arguments_object, &schema).await?;
     let detail = sessions::session_detail(app, caller, session_id, false).await?;
     Ok(Answer::new(&detail, Listed::Single).with_app_path(session_path(session_id)))
 }
@@ -259,7 +259,7 @@ pub(super) async fn get_session_tree(
     arguments_object: JsonObject,
 ) -> Result<Answer, Problem> {
     let schema = session_arguments_schema();
-    let SessionPath { session_id } = known_arguments(&arguments_object, &schema)?;
+    let session_id = named_session(app, caller, &arguments_object, &schema).await?;
     let tree = sessions::get_session_tree(app, caller, session_id).await?;
     let list = Listed::Whole {
         key: "nodes",
@@ -296,16 +296,16 @@ pub(super) async fn get_session_timeline(
     arguments_object: JsonObject,
 ) -> Result<Answer, Problem> {
     let schema = parameters_schema::<sessions::__path_timeline>();
-    let (path, page) = session_page_arguments(&arguments_object, &schema)?;
-    let app_path = session_path(path.session_id);
+    let session_id = named_session(app, caller, &arguments_object, &schema).await?;
+    let page = known_arguments(&arguments_object, &schema)?;
     let Json(timeline) = sessions::timeline(
         State(Arc::clone(app)),
         caller,
-        PathParams(path),
+        PathParams(path_of(session_id)),
         Params(page),
     )
     .await?;
-    Ok(Answer::new(&timeline, Listed::Page("items")).with_app_path(app_path))
+    Ok(Answer::new(&timeline, Listed::Page("items")).with_app_path(session_path(session_id)))
 }
 
 /// `get_transcript`'s description and arguments: `GET /api/v0/sessions/{session_id}/messages`'
@@ -333,16 +333,16 @@ pub(super) async fn get_transcript(
     arguments_object: JsonObject,
 ) -> Result<Answer, Problem> {
     let schema = parameters_schema::<sessions::__path_messages>();
-    let (path, page) = session_page_arguments(&arguments_object, &schema)?;
-    let app_path = session_path(path.session_id);
+    let session_id = named_session(app, caller, &arguments_object, &schema).await?;
+    let page = known_arguments(&arguments_object, &schema)?;
     let Json(messages) = sessions::messages(
         State(Arc::clone(app)),
         caller,
-        PathParams(path),
+        PathParams(path_of(session_id)),
         Params(page),
     )
     .await?;
-    Ok(Answer::new(&messages, Listed::Page("items")).with_app_path(app_path))
+    Ok(Answer::new(&messages, Listed::Page("items")).with_app_path(session_path(session_id)))
 }
 
 /// `get_turn_costs`' description and arguments: `GET /api/v0/sessions/{session_id}/turn-costs`'
@@ -371,9 +371,9 @@ pub(super) async fn get_turn_costs(
     arguments_object: JsonObject,
 ) -> Result<Answer, Problem> {
     let schema = parameters_schema::<turn_cost::__path_turn_costs>();
-    let path @ SessionPath { session_id } = known_arguments(&arguments_object, &schema)?;
-    let Json(costs) =
-        turn_cost::turn_costs(State(Arc::clone(app)), caller, PathParams(path)).await?;
+    let session_id = named_session(app, caller, &arguments_object, &schema).await?;
+    let path = PathParams(path_of(session_id));
+    let Json(costs) = turn_cost::turn_costs(State(Arc::clone(app)), caller, path).await?;
     let list = Listed::Whole {
         key: "items",
         rest: "`app_url` shows every turn's cost".to_owned(),
@@ -381,16 +381,22 @@ pub(super) async fn get_turn_costs(
     Ok(Answer::new(&costs, list).with_app_path(session_path(session_id)))
 }
 
-/// The session and page of a tool that reads a page of one session's items, each read by the
-/// route's own parameter type.
-fn session_page_arguments(
+/// The session a tool's `session_id` argument names, as the routes' path parameter does.
+async fn named_session(
+    app: &App,
+    caller: Caller,
     arguments_object: &JsonObject,
     schema: &JsonObject,
-) -> Result<(SessionPath, PageParams), Problem> {
-    Ok((
-        known_arguments(arguments_object, schema)?,
-        known_arguments(arguments_object, schema)?,
-    ))
+) -> Result<SessionId, Problem> {
+    let SessionPath { session_id } = known_arguments(arguments_object, schema)?;
+    session_id.find(app, app.reader_tenant(caller).await?).await
+}
+
+/// The route's path parameter for `session_id`.
+fn path_of(session_id: SessionId) -> SessionPath {
+    SessionPath {
+        session_id: session_id.into(),
+    }
 }
 
 /// The web app's view of one session.

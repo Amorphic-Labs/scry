@@ -50,7 +50,8 @@ pub use transcript::{
     ToolCallIdRow, ToolResultContent, ToolResultRow, TranscriptPage, TranscriptRead, tool_call_ids,
 };
 pub use tree::{
-    ReportedCost, SessionTrees, TreeMemberRow, TreeRollup, session_exists, session_roots,
+    NamedSessionRow, ReportedCost, SessionTrees, TreeMemberRow, TreeRollup, session_exists,
+    session_roots, sessions_named,
 };
 pub use turn_cost::{
     AssociationEvidence, ChildAssociation, CostScope, CostSessionRow, EdgeSessionRow, EdgeSessions,

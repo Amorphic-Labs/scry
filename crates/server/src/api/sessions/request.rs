@@ -10,7 +10,7 @@ use scry_feature_sessions::{
     Runs,
 };
 use scry_query::PickedRevision;
-use scry_schema::{ClaudeCodeApiRequestId, LlmCallId, NativeId, SessionId, Sha256Hash};
+use scry_schema::{ClaudeCodeApiRequestId, LlmCallId, NativeId, Sha256Hash};
 use scry_store::{ClickHouse, ClickHouseQueryError, ReaderPool};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -19,6 +19,7 @@ use super::{ContentBlock, ContentRevision, Message, MessageRole, message};
 use crate::api::{Params, PathParams};
 use crate::caller::Caller;
 use crate::metrics::invalid;
+use crate::session_ref::SessionRef;
 use crate::{App, Problem, ProblemKind};
 
 /// The messages a page holds when the request names no limit.
@@ -28,10 +29,10 @@ const DEFAULT_LIMIT: u64 = 50;
 const LIMIT_MAX: u64 = 200;
 
 /// The path of a model call's request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct CallPath {
     /// The call's session.
-    session_id: SessionId,
+    session_id: SessionRef,
     /// The model-call step.
     call_id: LlmCallId,
 }
@@ -237,7 +238,7 @@ pub(crate) struct RequestSettings {
     path = "/api/v0/sessions/{session_id}/llm-calls/{call_id}/request",
     tag = "sessions",
     params(
-        ("session_id" = String, Path, description = "The session's `event_id`, 32 hex characters"),
+        ("session_id" = String, Path, description = "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either"),
         ("call_id" = String, Path, description = "The model-call step's `id`, 32 hex characters"),
         RequestPageParams,
     ),
@@ -260,6 +261,7 @@ pub(crate) async fn call_request(
 ) -> Result<Json<CallRequestPage>, Problem> {
     let tenant = app.content_reader_tenant(caller).await?;
     let range = params.parse()?;
+    let session_id = session_id.find(&app, tenant).await?;
     let clickhouse = &app.stores.clickhouse;
     let read = CallRequest {
         tenant,

@@ -336,20 +336,23 @@ pub(crate) enum SessionReplayState {
     reason = "Serde generates an empty field enum for ReplayRequest::All outside the type"
 )]
 mod request {
-    use scry_schema::{ExtId, SessionId};
+    use scry_schema::ExtId;
     use serde::{Deserialize, Serialize};
     use utoipa::ToSchema;
+
+    use crate::session_ref::SessionRef;
 
     /// What to replay. A JSON body, so a page on another origin can't send it without a CORS
     /// preflight, which the admin listener never answers.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
     #[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
     pub enum ReplayRequest {
-        /// One session of the caller's tenant, by the id the API and the web app show.
+        /// One session of the caller's tenant.
         Session {
-            /// The session.
+            /// The session: its `event_id`, which the API and the web app show, its harness's own
+            /// id, or the start of either.
             #[schema(value_type = String, example = "0123456789abcdef0123456789abcdef")]
-            session_id: SessionId,
+            session_id: SessionRef,
         },
         /// Every record of one harness or connector this server runs: each session of a harness,
         /// and every record that names none.
@@ -428,6 +431,7 @@ pub(crate) async fn replay(
     let (trigger, steps_total) = match request {
         ReplayRequest::Session { session_id } => {
             let tenant_id = app.tenant(caller).await?;
+            let session_id = session_id.find(&app, tenant_id).await?;
             let Some(harness) = clickhouse
                 .find_indexed_session(tenant_id, session_id, SESSION_INDEX_VERSION)
                 .await
@@ -3922,7 +3926,7 @@ mod tests {
         let address = listener.local_addr().expect("a bound address");
         let server = tokio::spawn(axum::serve(listener, admin_without_stores()).into_future());
         let session = ReplayRequest::Session {
-            session_id: SessionId::from_bytes([0xab; 16]),
+            session_id: SessionId::from_bytes([0xab; 16]).into(),
         };
         for request in [ReplayRequest::All {}, session] {
             let mut connection = TcpStream::connect(address).await.expect("connects");

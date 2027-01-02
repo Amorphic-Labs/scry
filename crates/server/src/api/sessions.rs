@@ -36,6 +36,7 @@ use super::{ListRange, PageLimit, PageParams, Params, PathParams, RangeParams};
 use crate::caller::Caller;
 use crate::metrics::{invalid, parse_instant, set_once};
 use crate::replay::SessionReplay;
+use crate::session_ref::SessionRef;
 use crate::{App, Problem, ProblemKind};
 
 /// The routes of the sessions, each session's views and the message search.
@@ -1013,10 +1014,10 @@ pub(crate) struct SessionReadParams {
 }
 
 /// The id path of every per-session endpoint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct SessionPath {
     /// The session.
-    pub(crate) session_id: SessionId,
+    pub(crate) session_id: SessionRef,
 }
 
 /// One step of a session's timeline, a row of one step table: the step header every table shares,
@@ -2230,10 +2231,10 @@ pub(crate) async fn get_session_tree(
     get,
     path = "/api/v0/sessions/{session_id}",
     tag = "sessions",
-    params(("session_id" = String, Path, description = "The session's `event_id`, 32 hex characters"), SessionReadParams),
+    params(("session_id" = String, Path, description = "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either"), SessionReadParams),
     responses(
         (status = 200, description = "The session", body = SessionDetail),
-        (status = 400, description = "The id isn't 32 hex characters", body = Problem, content_type = "application/problem+json"),
+        (status = 400, description = "No session's id starts so, or more than one does", body = Problem, content_type = "application/problem+json"),
         (status = 404, description = "No session has this id", body = Problem, content_type = "application/problem+json"),
         (status = 500, description = "The query failed", body = Problem, content_type = "application/problem+json"),
         (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
@@ -2245,6 +2246,9 @@ pub(crate) async fn get_session(
     PathParams(SessionPath { session_id }): PathParams<SessionPath>,
     Params(SessionReadParams { include_tree }): Params<SessionReadParams>,
 ) -> Result<Json<SessionDetail>, Problem> {
+    let session_id = session_id
+        .find(&app, app.reader_tenant(caller).await?)
+        .await?;
     let mut detail = session_detail(&app, caller, session_id, include_tree).await?;
     // Read the name at request time so a rename or purge needs no rewrite of the fork.
     let parent = detail.session.parent_session_id.as_deref();
@@ -2454,7 +2458,7 @@ pub(crate) async fn search(
     get,
     path = "/api/v0/sessions/{session_id}/timeline",
     tag = "sessions",
-    params(("session_id" = String, Path, description = "The session's `event_id`, 32 hex characters"), PageParams),
+    params(("session_id" = String, Path, description = "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either"), PageParams),
     responses(
         (status = 200, description = "A page of steps", body = TimelinePage),
         (status = 400, description = "A parameter doesn't parse", body = Problem, content_type = "application/problem+json"),
@@ -2475,6 +2479,7 @@ pub(crate) async fn timeline(
     let after = after_token.as_deref().map(parse_page_token).transpose()?;
     let size = PageSize::new(limit);
     let tenant = app.reader_tenant(caller).await?;
+    let session_id = session_id.find(&app, tenant).await?;
     let clickhouse = &app.stores.clickhouse;
     // The steps and the calls' prices are two queries: pricing reads a dozen tables of its own.
     let found_query = sessions::session_exists(tenant, session_id);
@@ -2680,7 +2685,7 @@ fn timeline_step(
     get,
     path = "/api/v0/sessions/{session_id}/messages",
     tag = "sessions",
-    params(("session_id" = String, Path, description = "The session's `event_id`, 32 hex characters"), PageParams),
+    params(("session_id" = String, Path, description = "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either"), PageParams),
     responses(
         (status = 200, description = "A page of messages", body = MessagePage),
         (status = 400, description = "A parameter doesn't parse", body = Problem, content_type = "application/problem+json"),
@@ -2705,6 +2710,7 @@ pub(crate) async fn messages(
         })
         .transpose()?;
     let size = PageSize::new(limit);
+    let session_id = session_id.find(&app, tenant).await?;
     let clickhouse = &app.stores.clickhouse;
     let found_query = sessions::session_exists(tenant, session_id);
     let page = sessions::TranscriptPage {
@@ -2766,10 +2772,10 @@ pub(crate) enum SecretSource {
 }
 
 /// The path of a reveal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(crate) struct SecretsPath {
     /// The row's session.
-    pub(crate) session_id: SessionId,
+    pub(crate) session_id: SessionRef,
     /// What kind of row it is.
     pub(crate) source: SecretSource,
     /// The message's, the tool call's, the request part's or the request attempt's `event_id`.
@@ -2818,7 +2824,7 @@ impl TryFrom<ContentRevision> for scry_query::PickedRevision {
     tag = "sessions",
     params(
         ContentRevision,
-        ("session_id" = String, Path, description = "The session's `event_id`, 32 hex characters"),
+        ("session_id" = String, Path, description = "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either"),
         ("source" = SecretSource, Path, description = "Whether `id` names a message, stored tool arguments, a stored tool result, a request record's stored part or a request's other body fields"),
         ("id" = String, Path, description = "The message's, the tool call's, the request part's or the request attempt's `event_id`, 32 hex characters"),
     ),
@@ -2844,6 +2850,7 @@ pub(crate) async fn reveal_secrets(
     let tenant = app.content_reader_tenant(caller).await?;
     let expected = scry_query::PickedRevision::try_from(revision)
         .map_err(|_| Problem::new(ProblemKind::InvalidRequest))?;
+    let session_id = session_id.find(&app, tenant).await?;
     let clickhouse = &app.stores.clickhouse;
     let found_query = sessions::session_exists(tenant, session_id);
     let row = match source {
@@ -4207,6 +4214,48 @@ pub(crate) mod tests {
             assert_eq!(child["root_tree"], Value::Null);
             let (status, _) = get(&app, &format!("/api/v0/sessions/{}", new_id())).await;
             assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+
+        #[tokio::test]
+        #[ignore = "needs the services"]
+        async fn every_session_path_takes_the_harness_own_id_and_the_start_of_one() {
+            let app = app(site_tenant()).await;
+            let tenant = site_tenant();
+            let (first, second) = (new_id(), new_id());
+            // Unlike any other test's, which share the site's tenant.
+            let stem = &new_id()[..12];
+            for (session, own_id) in [(&first, "-a1"), (&second, "-b2")] {
+                run(&format!(
+                    "INSERT INTO core_session (tenant_id, event_id, ts, stream, harness, native_id) \
+                     VALUES ('{tenant}', unhex('{session}'), '2100-01-01 00:00:00', \
+                     'codex.rollout', 'codex', 'own-{stem}{own_id}')"
+                ))
+                .await;
+            }
+            store_session_facts_on(&app.stores, tenant, &[&first, &second]).await;
+            for (named, found) in [
+                (format!("own-{stem}-a1"), &first),
+                (format!("own-{stem}-a"), &first),
+                (first[..20].to_owned(), &first),
+                (format!("own-{stem}-b"), &second),
+            ] {
+                let (status, detail) = get(&app, &format!("/api/v0/sessions/{named}")).await;
+                assert_eq!(status, StatusCode::OK, "{named}: {detail}");
+                assert_eq!(detail["session"]["id"], json!(found), "{named}");
+                for view in ["timeline", "messages", "turn-costs"] {
+                    let uri = format!("/api/v0/sessions/{named}/{view}");
+                    let (status, body) = get(&app, &uri).await;
+                    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+                }
+            }
+            let (status, several) = get(&app, &format!("/api/v0/sessions/own-{stem}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let detail = several["detail"].as_str().expect("a reason");
+            assert!(
+                detail.contains(&format!("own-{stem}-a1 ({first})"))
+                    && detail.contains(&format!("own-{stem}-b2 ({second})")),
+                "{detail}"
+            );
         }
 
         #[tokio::test]

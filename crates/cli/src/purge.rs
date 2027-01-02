@@ -4,19 +4,23 @@
 //! secret's copies, which takes longer the more raw there is, so this waits for the answer as
 //! long as the server takes.
 
-use std::fmt::Write as _;
-use std::io::Read;
+use std::fmt::{self, Write as _};
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 use anyhow::{Context as _, bail, ensure};
 use chrono::Utc;
 use clap::Subcommand;
 use scry_schema::SessionId;
-use scry_server::{Purge, SecretPurgeRequest, SessionPurgeRequest, SignInKey};
+use scry_server::{Purge, SecretPurgeRequest, SessionPurgeRequest, SessionRef, SignInKey};
+use serde::Deserialize;
 
-use crate::loopback::{FIND_THE_SESSION, exchange, parse_response, refusal, unreachable};
+use crate::loopback::{
+    FIND_THE_SESSION, exchange, get, parse_response, path_segment, refusal, unreachable,
+};
 use crate::print;
 use crate::site::Site;
+use crate::terminal::{Failure, Printable, is_confirmed};
 use crate::{files, stdin, up};
 
 /// How to pipe a secret to `scry purge secret`, which starts each refusal to read it.
@@ -50,9 +54,10 @@ pub(crate) enum PurgeCommand {
 pub(crate) enum PurgeRequest {
     /// One session: its raw records and every row, link and index entry derived from them.
     Session {
-        /// The session, by the id the web app and the API show.
+        /// The session: the id the web app shows, the agent's own, or the start of either. Any but
+        /// the first is looked up, and purged once you confirm the session it names.
         #[arg(value_name = "ID")]
-        session: SessionId,
+        session: SessionRef,
         /// Also drop its tokens and cost from every total, which otherwise stay as a deleted
         /// session's, without any of its text. Works on a session deleted before too.
         #[arg(long)]
@@ -71,6 +76,85 @@ pub(crate) enum PurgeRequest {
     },
 }
 
+/// What `GET /api/v0/sessions/{session_id}` answers, as far as the question before a purge needs it.
+#[derive(Debug, Deserialize)]
+struct Found {
+    session: FoundSession,
+}
+
+#[derive(Debug, Deserialize)]
+struct FoundSession {
+    id: SessionId,
+    harness: String,
+    title: Option<String>,
+    start: String,
+}
+
+impl fmt::Display for FoundSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            id,
+            harness,
+            title,
+            start,
+        } = self;
+        write!(f, "the {} session {id}", Printable(harness))?;
+        if let Some(title) = title {
+            write!(f, ", \"{}\",", Printable(title))?;
+        }
+        write!(f, " of {}", Printable(start))
+    }
+}
+
+/// The id of the session `named` finds on the server whose API listens on `port`, once the person
+/// at the terminal confirms it: a purge can't be undone, and a mistyped or cut-off id may name a
+/// session nobody meant. Without a terminal it is refused with the whole command to run.
+async fn confirmed(
+    port: u16,
+    key: &SignInKey,
+    named: &SessionRef,
+    drop_usage: bool,
+    input: stdin::Input<impl Read + Send>,
+) -> anyhow::Result<SessionId> {
+    let path = format!("/api/v0/sessions/{}", path_segment(&named.to_string()));
+    let response = exchange(port, get(&path, Some(key)).as_bytes())
+        .await
+        .with_context(|| unreachable(port))?;
+    let Some((status, body)) = parse_response(&response) else {
+        bail!("the server's answer isn't an HTTP response");
+    };
+    if status != 200 {
+        return Err(refusal("purge", status, body, FIND_THE_SESSION));
+    }
+    let Found { session } =
+        serde_json::from_str(body).context("the server's session doesn't parse")?;
+    let (flag, kept) = if drop_usage {
+        (" --drop-usage", "")
+    } else {
+        ("", " but its tokens and cost")
+    };
+    let whole = format!("`scry purge session {}{flag}` purges it", session.id);
+    if matches!(input, stdin::Input::Piped(_)) {
+        bail!(Failure::new(
+            format!(
+                "`{named}` isn't a session's whole id, and a purge can't be undone: it names {session}"
+            ),
+            whole,
+        ));
+    }
+    let question = format_args!(
+        "`{named}` names {session}. A purge removes everything scry stores of it{kept} and can't be \
+         undone.\nType `yes` to purge it: "
+    );
+    if !is_confirmed(question, io::stdin().lock(), io::stderr())? {
+        bail!(Failure::new(
+            "nothing purged: the answer wasn't `yes`",
+            whole
+        ));
+    }
+    Ok(session.id)
+}
+
 /// Starts `request`'s purge on the server whose API listens on `port`, reading a secret from
 /// `input`, and prints the purge's id. Fails when the server doesn't answer, finds nothing to
 /// purge, or fails to start it, naming the server's reason.
@@ -78,14 +162,17 @@ pub(crate) async fn purge(
     port: u16,
     key: &SignInKey,
     request: &PurgeRequest,
-    input: stdin::Input<impl Read>,
+    input: stdin::Input<impl Read + Send>,
 ) -> anyhow::Result<()> {
     let sent = match request {
         PurgeRequest::Session {
             session,
             drop_usage,
         } => SessionPurgeRequest {
-            session_id: *session,
+            session_id: match session.id() {
+                Some(id) => id,
+                None => confirmed(port, key, session, *drop_usage, input).await?,
+            },
             drop_usage: *drop_usage,
         }
         .to_http(key),
@@ -252,7 +339,7 @@ mod tests {
                        \"detail\":\"the session index holds no record of session ab\"}";
         let request = PurgeRequest::Session {
             drop_usage: false,
-            session: SessionId::from_bytes([0xab; 16]),
+            session: SessionId::from_bytes([0xab; 16]).into(),
         };
         let (sent, purged) = purge_answered_with(&request, "", refused, Duration::ZERO).await;
         assert!(
@@ -261,6 +348,34 @@ mod tests {
         );
         let error = purged.expect_err("a refusal is an error").to_string();
         assert!(error.contains("no record of session"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_start_of_an_id_purges_nothing_until_it_is_confirmed() {
+        let found = "HTTP/1.1 200 OK\r\n\r\n{\"session\":{\"id\":\"0197abab0197abab0197abab0197abab\",\
+                     \"harness\":\"codex\",\"title\":\"Fix \\u001b[2J auth\",\
+                     \"start\":\"2026-11-05T00:00:00Z\",\"cwd\":null}}";
+        let request = PurgeRequest::Session {
+            session: "0197/..?x".parse().expect("one word"),
+            drop_usage: true,
+        };
+        let (sent, purged) = purge_answered_with(&request, "yes\n", found, Duration::ZERO).await;
+        // It asks which session that is, and no more: the answer above is the only one it gets.
+        assert!(
+            sent.starts_with("GET /api/v0/sessions/0197%2F..%3Fx HTTP/1.0\r\n"),
+            "{sent}"
+        );
+        let error = crate::terminal::report(&purged.expect_err("nobody confirmed it"));
+        assert!(
+            error.contains("it names the codex session 0197abab0197abab0197abab0197abab, \"Fix \\u{1b}[2J auth\","),
+            "{error}"
+        );
+        assert!(
+            error.ends_with(
+                "`scry purge session 0197abab0197abab0197abab0197abab --drop-usage` purges it"
+            ),
+            "{error}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -297,7 +412,7 @@ mod tests {
         ]
         .map(PathBuf::from);
         let session = |drop_usage| PurgeRequest::Session {
-            session: SessionId::from_bytes([0xab; 16]),
+            session: SessionId::from_bytes([0xab; 16]).into(),
             drop_usage,
         };
         let text = what_stays(&session(false), &backups);

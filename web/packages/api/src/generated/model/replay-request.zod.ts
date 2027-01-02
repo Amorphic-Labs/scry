@@ -9,8 +9,8 @@ import * as zod from 'zod';
 
 export const ReplayRequest = zod.union([zod.object({
   "scope": zod.enum(['session']),
-  "session_id": zod.string().describe('The session.')
-}).describe('One session of the caller\'s tenant, by the id the API and the web app show.'),zod.object({
+  "session_id": zod.string().describe('The session: its `event_id`, which the API and the web app show, its harness\'s own\nid, or the start of either.')
+}).describe('One session of the caller\'s tenant.'),zod.object({
   "owner": zod.string().describe('The harness or connector, such as `claude-code` or `scry`.'),
   "scope": zod.enum(['owner'])
 }).describe('Every record of one harness or connector this server runs: each session of a harness,\nand every record that names none.'),zod.object({

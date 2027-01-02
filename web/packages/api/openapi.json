@@ -3762,7 +3762,7 @@
           {
             "name": "session_id",
             "in": "path",
-            "description": "The session's `event_id`, 32 hex characters",
+            "description": "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either",
             "required": true,
             "schema": {
               "type": "string"
@@ -3790,7 +3790,7 @@
             }
           },
           "400": {
-            "description": "The id isn't 32 hex characters, or the `Host` isn't this machine's or its tailnet's",
+            "description": "No session's id starts so, or more than one does, or the `Host` isn't this machine's or its tailnet's",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3841,7 +3841,7 @@
           {
             "name": "session_id",
             "in": "path",
-            "description": "The session's `event_id`, 32 hex characters",
+            "description": "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either",
             "required": true,
             "schema": {
               "type": "string"
@@ -3943,7 +3943,7 @@
           {
             "name": "session_id",
             "in": "path",
-            "description": "The session's `event_id`, 32 hex characters",
+            "description": "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either",
             "required": true,
             "schema": {
               "type": "string"
@@ -4044,7 +4044,7 @@
           {
             "name": "session_id",
             "in": "path",
-            "description": "The session's `event_id`, 32 hex characters",
+            "description": "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either",
             "required": true,
             "schema": {
               "type": "string"
@@ -4141,7 +4141,7 @@
           {
             "name": "session_id",
             "in": "path",
-            "description": "The session's `event_id`, 32 hex characters",
+            "description": "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either",
             "required": true,
             "schema": {
               "type": "string"
@@ -4301,7 +4301,7 @@
           {
             "name": "session_id",
             "in": "path",
-            "description": "The session's `event_id`, 32 hex characters",
+            "description": "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either",
             "required": true,
             "schema": {
               "type": "string"
@@ -4320,7 +4320,7 @@
             }
           },
           "400": {
-            "description": "The id isn't 32 hex characters, or the `Host` isn't this machine's or its tailnet's",
+            "description": "No session's id starts so, or more than one does, or the `Host` isn't this machine's or its tailnet's",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9843,7 +9843,7 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "One session of the caller's tenant, by the id the API and the web app show.",
+            "description": "One session of the caller's tenant.",
             "required": ["session_id", "scope"],
             "properties": {
               "scope": {
@@ -9852,7 +9852,7 @@
               },
               "session_id": {
                 "type": "string",
-                "description": "The session.",
+                "description": "The session: its `event_id`, which the API and the web app show, its harness's own\nid, or the start of either.",
                 "example": "0123456789abcdef0123456789abcdef"
               }
             }

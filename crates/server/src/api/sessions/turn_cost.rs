@@ -168,10 +168,10 @@ struct TurnCostCoverage {
     get,
     path = "/api/v0/sessions/{session_id}/turn-costs",
     tag = "sessions",
-    params(("session_id" = String, Path, description = "The session's `event_id`, 32 hex characters")),
+    params(("session_id" = String, Path, description = "The session: its `event_id`, 32 hex characters, its harness's own id, or the start of either")),
     responses(
         (status = 200, description = "Stored launch-turn lifetime allocation and unattributed usage; coverage is not a currentness or shared-snapshot guarantee", body = SessionTurnCosts),
-        (status = 400, description = "The id isn't 32 hex characters", body = Problem, content_type = "application/problem+json"),
+        (status = 400, description = "No session's id starts so, or more than one does", body = Problem, content_type = "application/problem+json"),
         (status = 404, description = "No session has this id", body = Problem, content_type = "application/problem+json"),
         (status = 500, description = "The query failed", body = Problem, content_type = "application/problem+json"),
         (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
@@ -183,6 +183,7 @@ pub(crate) async fn turn_costs(
     PathParams(SessionPath { session_id }): PathParams<SessionPath>,
 ) -> Result<Json<SessionTurnCosts>, Problem> {
     let tenant = app.reader_tenant(caller).await?;
+    let session_id = session_id.find(&app, tenant).await?;
     let scope = read_scope(&app, tenant, session_id).await?;
     let allocations = scope.allocations();
     let ids: Vec<_> = scope.sessions().iter().copied().collect();

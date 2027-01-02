@@ -165,6 +165,39 @@ pub fn session_exists(tenant: TenantId, session: SessionId) -> CompiledQuery<Ign
     )
 }
 
+/// The most sessions [`sessions_named`] reads: one it finds, and enough others to name when a start
+/// fits several.
+const NAMED_MAX: usize = 4;
+
+/// A session whose id starts as a person wrote it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedSessionRow {
+    /// The session.
+    pub id: SessionId,
+    /// Its harness's own id for it, which the harness's files and its `--resume` show.
+    pub own_id: Box<str>,
+}
+
+/// Up to 4 sessions of `tenant` whose id, or whose harness's own id, starts with `start`.
+///
+/// One whose own id is exactly `start` comes first. A Codex session with only a billing facet has
+/// no own id, so only its whole id finds it.
+pub fn sessions_named(tenant: TenantId, start: &str) -> CompiledQuery<NamedSessionRow> {
+    CompiledQuery::new(
+        format!(
+            "SELECT lower(hex(event_id)) AS id, any(native_id) AS own_id FROM core_session \
+             WHERE {TENANT_PARAM_SQL} AND (startsWith(native_id, {{start:String}}) \
+                OR startsWith(lower(hex(event_id)), lower({{start:String}}))) \
+             GROUP BY event_id ORDER BY own_id = {{start:String}} DESC, own_id, id LIMIT {NAMED_MAX}"
+        ),
+        vec![
+            TenantCondition::param(tenant),
+            Param::new("start", ParamValue::Text(start.to_owned())),
+        ],
+    )
+}
+
 /// The tree root of each of `sessions` of `tenant`; a session with no row is absent.
 pub fn session_roots(tenant: TenantId, sessions: &[SessionId]) -> CompiledQuery<TreeMemberRow> {
     let of_sessions = format!("event_id IN {SESSION_IDS_SQL}");

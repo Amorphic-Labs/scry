@@ -2,6 +2,7 @@
 use super::{ContentRevision, SecretSource, ShellStage, ToolCategory, ToolKind};
 use crate::api::PathParams;
 use crate::caller::Caller;
+use crate::session_ref::SessionRef;
 use crate::{App, Problem, ProblemKind};
 use axum::{Json, extract::State};
 use scry_feature_sessions::{self as sessions, ToolContentRow};
@@ -13,7 +14,7 @@ use utoipa::ToSchema;
 /// Exact tenant-scoped session and call identifiers from the route.
 #[derive(Deserialize)]
 pub(crate) struct ToolContentPath {
-    session_id: SessionId,
+    session_id: SessionRef,
     call_id: EventId,
 }
 
@@ -188,6 +189,7 @@ pub(crate) async fn tool_content(
     }): PathParams<ToolContentPath>,
 ) -> Result<Json<ToolContent>, Problem> {
     let tenant = app.content_reader_tenant(caller).await?;
+    let session_id = session_id.find(&app, tenant).await?;
     let clickhouse = &app.stores.clickhouse;
     let parent = clickhouse
         .fetch(&sessions::tool_call_parent(tenant, session_id, call_id))

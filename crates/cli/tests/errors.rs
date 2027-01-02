@@ -210,6 +210,16 @@ fn a_refusal_says_what_to_do_about_what_was_asked() {
             "`scry harnesses`",
         ),
         (&["harnesses"], "Signed out", "`--config`"),
+        (
+            &["purge", "session", "0197"],
+            "the session index holds no record of it",
+            "copy the session's id",
+        ),
+        (
+            &["replay", "--session", "0197"],
+            "the session index holds no record of it",
+            "copy the session's id",
+        ),
     ] {
         assert_reported(install.scry(args), what, next);
     }

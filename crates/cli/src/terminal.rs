@@ -1,7 +1,7 @@
 //! What `scry` writes for a person: a command's output, and an error with the next step.
 
 use std::fmt::{self, Write as _};
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, BufRead, ErrorKind, Write};
 
 use anyhow::Context as _;
 use scry_pipeline::UnsupportedFormatError;
@@ -56,6 +56,19 @@ impl fmt::Display for PrintableJson<'_> {
             }
         })
     }
+}
+
+/// Asks `question` on `prompt`; whether the line read from `input` is `yes`.
+pub(crate) fn is_confirmed(
+    question: impl fmt::Display,
+    mut input: impl BufRead,
+    mut prompt: impl Write,
+) -> io::Result<bool> {
+    write!(prompt, "{question}")?;
+    prompt.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(answer.trim() == "yes")
 }
 
 /// `text` as [`Printable`] writes it, with its own line ends and tabs: the last guard over all

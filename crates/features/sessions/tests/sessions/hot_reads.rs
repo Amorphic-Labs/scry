@@ -7,8 +7,8 @@
 //! checked.
 
 use scry_feature_sessions::{
-    CostSessionRow, EdgeSessions, session_billing, session_exists, slow_tags, stored_tree,
-    tool_call_parent, tool_content, turn_cost_associations, turn_cost_coverage,
+    CostSessionRow, EdgeSessions, session_billing, session_exists, sessions_named, slow_tags,
+    stored_tree, tool_call_parent, tool_content, turn_cost_associations, turn_cost_coverage,
     turn_cost_edge_sessions, turn_cost_launches, turn_cost_sessions, turn_costs,
 };
 use scry_query::CompiledQuery;
@@ -165,6 +165,55 @@ fn a_session_exists_for_a_session_row_or_a_codex_billing_facet_alone() {
     assert_eq!([1, 2, 3, 4, 5, 6].map(rows), [1, 1, 0, 0, 0, 0]);
     insert_billing(&ch, tenant, 1, ts);
     assert_eq!(rows(1), 1);
+}
+
+#[test]
+#[ignore = "needs the services"]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "ClickHouse placeholders, not format arguments"
+)]
+fn a_start_finds_the_sessions_whose_id_or_own_id_begins_with_it() {
+    let ch = ClickHouse::connect();
+    let tenant = ch.new_tenant();
+    let other = ch.new_tenant();
+    for (owner, n, own_id) in [
+        (tenant, 0xa1, "0197c0de-aaaa"),
+        // Each of a session's rows repeats its own id.
+        (tenant, 0xa1, "0197c0de-aaaa"),
+        (tenant, 0xa2, "0197c0de-bbbb"),
+        (tenant, 0xa3, "0197c0de"),
+        (tenant, 0xa4, "50%_off"),
+        (other, 0xa5, "0197c0de-cccc"),
+    ] {
+        ch.run(
+            "INSERT INTO core_session (tenant_id, event_id, ts, stream, harness, native_id) \
+             SELECT {tenant_id:UUID}, unhex({session:String}), \
+                fromUnixTimestamp64Nano({ts_ns:Int64}, 'UTC'), 'codex.rollout', 'codex', \
+                {own_id:String}",
+            &[
+                ("tenant_id", owner.to_string()),
+                ("session", session(n).to_string()),
+                ("ts_ns", instant_ns(0)),
+                ("own_id", own_id.to_owned()),
+            ],
+        );
+    }
+    let named = |start: &str| -> Vec<SessionId> {
+        ch.fetch_rows(&sessions_named(tenant, start))
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    };
+    // The one whose whole own id it is comes first.
+    assert_eq!(named("0197c0de"), [0xa3, 0xa1, 0xa2].map(session));
+    assert_eq!(named("0197c0de-a"), [session(0xa1)]);
+    let hex = session(0xa2).to_string();
+    assert_eq!(named(&hex), [session(0xa2)]);
+    assert_eq!(named(&hex.to_uppercase()), [session(0xa2)]);
+    // A start is text, never a pattern.
+    assert_eq!(named("50%_"), [session(0xa4)]);
+    assert_eq!(named("%"), []);
 }
 
 #[test]
