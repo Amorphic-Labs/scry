@@ -7,6 +7,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: weekly-tests
+  cancel-in-progress: false
+
 jobs:
   repeat:
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -15,6 +19,8 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # Keep the four clocks in parallel without filling the pool used by pull requests.
+      max-parallel: 4
       matrix:
         batch: [1, 2, 3, 4, 5]
         clock:

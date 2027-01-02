@@ -192,6 +192,13 @@ const text = 'test.skip("example")';
 
 
 class Scheduling(unittest.TestCase):
+    def test_the_weekly_matrix_leaves_room_for_pull_requests(self):
+        workflow = Path(".github/workflows/steady.yml").read_text()
+        repeat = workflow.split("  repeat:\n")[1].split("  mistakes:\n")[0]
+        self.assertIn("max-parallel: 4", repeat)
+        self.assertIn("batch: [1, 2, 3, 4, 5]", repeat)
+        self.assertEqual(repeat.count("- zone: "), 4)
+
     @patch.dict(os.environ, START="2028-12-31 23:59:00")
     @patch("steady.test_names", return_value=["case"])
     @patch("steady.subprocess.run")
