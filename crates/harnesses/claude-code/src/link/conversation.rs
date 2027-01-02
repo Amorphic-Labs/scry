@@ -45,7 +45,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_harness_runs_every_conversation_linker_at_version_1() {
+    fn the_harness_runs_every_conversation_linker_at_its_declared_version() {
         // A version change relinks every unit, so it is a deliberate edit here.
         let linkers: Vec<(String, u32)> = linkers()
             .iter()
@@ -54,7 +54,7 @@ mod tests {
         assert_eq!(
             linkers,
             [
-                ("claude-code.root_session".to_owned(), 1),
+                ("claude-code.root_session".to_owned(), 2),
                 ("claude-code.retry".to_owned(), 1),
                 ("claude-code.summary".to_owned(), 1),
                 ("claude-code.run_hash".to_owned(), 1)

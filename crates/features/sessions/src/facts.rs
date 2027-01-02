@@ -299,6 +299,8 @@ fn prompt_tier_sql() -> String {
 /// placeholder binds, keyed `event_id`, with `has_row`: one row per session with a session row.
 fn header_sql(sessions: &str) -> String {
     let of_sessions = format!("event_id IN {sessions}");
+    // Claude Code's first copied line dates the session row to the original. Copies write
+    // no messages, so the first message dates the fork once it has work of its own.
     // Each joined column is nullable, so a session with no fact reads null, not a default.
     format!(
         "(SELECT session.event_id AS event_id, true AS has_row, session.harness AS harness, \
@@ -310,7 +312,8 @@ fn header_sql(sessions: &str) -> String {
             {RESOLVED_ROOT_SQL} AS root_session_id, \
             session.relation AS relation, \
             coalesce(session.spawned_by, launch.launch_call) AS spawned_by, \
-            session.is_background AS is_background, session.start AS start, \
+            session.is_background AS is_background, \
+            coalesce(fork.first_message, session.start) AS start, \
             ending.ended_at AS end, ending.status AS end_status, ending.reason AS end_reason, \
             named.ranked_title AS title, \
             orchestrated.orchestrator AS orchestrator, \
@@ -327,6 +330,11 @@ fn header_sql(sessions: &str) -> String {
                 any(spawned_by) AS spawned_by, min(is_background) AS is_background \
             FROM {rows} GROUP BY event_id) AS session \
          LEFT JOIN {linked} AS linked ON linked.linked_session = session.event_id \
+         LEFT JOIN (SELECT session_id AS fork_id, toNullable(min(ts)) AS first_message \
+            FROM core_message WHERE {TENANT_PARAM_SQL} AND session_id IN (\
+                SELECT event_id FROM core_session WHERE {TENANT_PARAM_SQL} AND {of_sessions} \
+                AND stream = 'claude-code.transcript' AND relation = '{fork}') \
+            GROUP BY fork_id) AS fork ON fork.fork_id = session.event_id \
          LEFT JOIN {ends} AS ending ON ending.ended_id = session.event_id \
          LEFT JOIN {launches} AS launch ON launch.launched_id = session.event_id \
          LEFT JOIN {titles} AS named ON named.titled_session_id = session.event_id \
@@ -341,6 +349,7 @@ fn header_sql(sessions: &str) -> String {
             {orchestrators} GROUP BY orchestrated_id) AS orchestrated \
             ON orchestrated.orchestrated_id = session.event_id)",
         rows = session_rows_sql(TenantCondition::Bound, &of_sessions),
+        fork = Relation::Fork.as_str(),
         linked = linked_roots_sql(TenantCondition::Bound, &of_sessions),
         ends = session_ends_sql(sessions),
         launches = workflow_launches_sql(sessions),
