@@ -42,7 +42,7 @@ pub(crate) struct RestorePlan {
     /// When it was taken.
     taken_at: DateTime<Utc>,
     /// Whether the install holds stores, which the restore replaces and keeps until the next start.
-    replaces_stores: bool,
+    pub(crate) replaces_stores: bool,
     /// The sessions deleted here since the backup, which scry deletes from it again.
     sessions_deleted_since: usize,
     /// Whether this machine's list of deleted sessions is missing or older than the backup, so a

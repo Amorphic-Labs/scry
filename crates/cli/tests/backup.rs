@@ -273,7 +273,7 @@ fn a_restore_of_a_snapshot_before_migrating_needs_its_files_in_clickhouses_volum
     );
 
     // Nothing listens on Postgres's port, so the restore stops once ClickHouse is restored.
-    let output = install.run(&["restore", &name], true);
+    let output = install.run(&["restore", &name, "--yes"], true);
     assert!(!output.status.success(), "Postgres is unreachable");
     let logged = install.logged();
     assert!(
@@ -364,7 +364,7 @@ fn a_restore_refuses_store_volumes_made_under_other_passwords() {
     install.put_backup("theirs");
     let secrets_path = install.state_dir().join("secrets.env");
 
-    let output = install.run(&["restore", BACKUP], true);
+    let output = install.run(&["restore", BACKUP, "--yes"], true);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("scry down --delete-data"), "{stderr}");
@@ -389,7 +389,7 @@ fn a_restore_refuses_store_volumes_made_under_other_passwords() {
 fn an_upgraded_install_backs_up_and_restores_before_its_first_start() {
     // The file of a release that had no sign-in key.
     let older = secrets("synthetic").replace("SCRY_SIGN_IN_KEY=synthetic\n", "");
-    for args in [&["backup"][..], &["restore", BACKUP]] {
+    for args in [&["backup"][..], &["restore", BACKUP, "--yes"]] {
         let install = Install::stopped("synthetic");
         install.put_backup("synthetic");
         let secrets_path = install.state_dir().join("secrets.env");
@@ -620,8 +620,18 @@ fn a_restore_keeps_what_it_replaces_first_and_undo_puts_it_back() {
     let state = install.state_dir();
     let take = "clickhouse-snapshot take /var/lib/clickhouse before-restore\n";
 
-    // Nothing listens on Postgres's port, so each restore stops once ClickHouse is restored.
+    // Without a terminal to ask on, only `--yes` replaces what the install holds.
+    let before = state_files(&install);
     let output = install.run(&["restore", BACKUP], true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("pass `--yes`"),
+        "{stderr}"
+    );
+    assert_eq!(state_files(&install), before);
+
+    // Nothing listens on Postgres's port, so each restore stops once ClickHouse is restored.
+    let output = install.run(&["restore", BACKUP, "--yes"], true);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("scry restore --undo"), "{stderr}");
     let logged = install.logged();
@@ -632,7 +642,7 @@ fn a_restore_keeps_what_it_replaces_first_and_undo_puts_it_back() {
     assert!(state.join("before-restore").exists());
 
     // Another try keeps the install's own data, not the half-restored.
-    install.run(&["restore", BACKUP], true);
+    install.run(&["restore", BACKUP, "--yes"], true);
     assert_eq!(install.logged().matches(take).count(), 1);
 
     let output = install.run(&["restore", "--undo"], true);
@@ -648,4 +658,38 @@ fn a_restore_keeps_what_it_replaces_first_and_undo_puts_it_back() {
     let output = fresh.run(&["restore", "--undo"], true);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("there is nothing to put back"), "{stderr}");
+}
+
+#[test]
+fn a_deleted_session_is_recorded_again_only_once_taken_back() {
+    let install = Install::stopped("synthetic");
+    let state = install.state_dir();
+    let session = "00000000000000000000000000000001";
+    let list = state.join("deleted-sessions.jsonl");
+    let deleted = format!(
+        r#"{{"number":1,"change":"deleted","session_id":"{session}","harness":"codex","deleted_at":"2026-11-01T00:00:00Z","cause":"asked","keeps_usage":true}}"#
+    );
+    fs::write(&list, format!("{deleted}\n")).expect("writes the list");
+    fs::create_dir_all(state.join("agent")).expect("creates the agent's state folder");
+
+    let output = install.run(&["purge", "take-back", session], false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let kept = fs::read_to_string(&list).expect("reads");
+    let added = kept
+        .strip_prefix(&format!("{deleted}\n"))
+        .expect("the list only grows");
+    assert!(
+        added.contains(r#""number":2,"change":"taken_back""#) && added.contains(session),
+        "{added}"
+    );
+    assert!(
+        !state.join("agent").exists(),
+        "the next start reads the session's file from its beginning"
+    );
+
+    let output = install.run(&["purge", "take-back", session], false);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("isn't deleted"), "{stderr}");
 }

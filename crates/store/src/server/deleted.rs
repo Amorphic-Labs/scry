@@ -7,11 +7,14 @@ use clickhouse::Row;
 use clickhouse::query::Query;
 use scry_schema::{CALL_LINE_TABLE, CoreTable, HarnessKind, SessionId, TenantId};
 use serde::Deserialize;
+use sqlx::{Connection as _, FromRow, PgConnection};
+use thiserror::Error;
 
 use crate::clickhouse::rows::id;
 use crate::clickhouse::{IDS_PER_QUERY, SESSIONS};
+use crate::server::expiry;
 use crate::server::replay::ReplayStallKind;
-use crate::{ClickHouse, ClickHouseError, Postgres, PostgresError};
+use crate::{ClickHouse, ClickHouseError, DatabaseName, Postgres, PostgresConfig, PostgresError};
 
 /// Who a purge says asked for it when a session a person deleted came back, as with a restored
 /// backup.
@@ -39,6 +42,24 @@ pub struct EndedPurge {
     pub requested_by: String,
     /// When it ended.
     pub ended_at: DateTime<Utc>,
+}
+
+/// When the newest purges ended: every backup taken before one may still hold what it removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, FromRow)]
+pub struct NewestPurges {
+    /// The newest one a person asked for, of a session or a secret; `None` when none ended.
+    pub asked: Option<DateTime<Utc>>,
+    /// The newest one session expiry asked for; `None` when none ended.
+    pub expired: Option<DateTime<Utc>>,
+}
+
+/// When the newest purges ended couldn't be read.
+#[derive(Debug, Error)]
+#[error("cannot read when the newest purges of {database} ended")]
+pub struct ReadNewestPurgesError {
+    database: DatabaseName,
+    #[source]
+    source: sqlx::Error,
 }
 
 #[derive(Row, Deserialize)]
@@ -111,6 +132,32 @@ impl ClickHouse {
             those.extend(found.into_iter().map(|row| row.session));
         }
         Ok(those)
+    }
+}
+
+impl NewestPurges {
+    /// Reads them from `database` over a connection of its own.
+    pub async fn read(
+        config: &PostgresConfig,
+        database: &DatabaseName,
+    ) -> Result<Self, ReadNewestPurgesError> {
+        let error = |source| ReadNewestPurgesError {
+            database: database.clone(),
+            source,
+        };
+        let options = config.connect_options().database(database.as_str());
+        let mut connection = PgConnection::connect_with(&options).await.map_err(error)?;
+        let newest = sqlx::query_as(
+            "SELECT max(r.ended_at) FILTER (WHERE p.requested_by <> $1) AS asked, \
+               max(r.ended_at) FILTER (WHERE p.requested_by = $1) AS expired \
+             FROM purges p JOIN replays r USING (replay_id)",
+        )
+        .bind(expiry::REQUESTED_BY)
+        .fetch_one(&mut connection)
+        .await
+        .map_err(error)?;
+        connection.close().await.map_err(error)?;
+        Ok(newest)
     }
 }
 

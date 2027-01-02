@@ -794,6 +794,22 @@ pub(crate) fn backup_names(dir: &Path) -> anyhow::Result<Vec<BackupName>> {
         .collect())
 }
 
+/// The folders of the backups someone took with `scry backup`, oldest first; none when the folder
+/// of backups doesn't exist.
+pub(crate) fn asked_folders(site: &Site) -> anyhow::Result<Vec<PathBuf>> {
+    let dir = backups_dir(site);
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut names = backup_names(&dir)?;
+    names.retain(|name| !name.is_pre_migration());
+    names.sort_unstable();
+    Ok(names
+        .into_iter()
+        .map(|name| dir.join(name.to_string()))
+        .collect())
+}
+
 fn entry_names(dir: &Path) -> anyhow::Result<Vec<String>> {
     fs::read_dir(dir)
         .with_context(|| format!("cannot read {}", dir.display()))?

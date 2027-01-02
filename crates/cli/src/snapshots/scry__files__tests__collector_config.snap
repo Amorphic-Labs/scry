@@ -10,6 +10,11 @@ extensions:
     # The receiver acknowledges once the queue commits, and the agent advances its cursor on
     # that acknowledgement, so the commit must survive a host crash.
     fsync: true
+    # A sent request's bytes stay in the file until later ones take their place. A start rewrites
+    # the file without them, which `scry` counts on after a deletion.
+    compaction:
+      on_start: true
+      directory: /var/lib/scry/queue
   health_check:
     endpoint: 127.0.0.1:13133
   # Any local process can reach the receiver; only the agent, which sanitizes and stamps every

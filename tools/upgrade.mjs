@@ -379,7 +379,7 @@ async function run(browser, scenario) {
       await upgrade({ cookieStatus: alpha ? 401 : 200 });
       await stop();
       // Restoring the same snapshot in this build must keep the current sign-in.
-      cli("restore", snapshot);
+      cli("restore", snapshot, "--yes");
       await upgrade({ cookieStatus: 200 });
       await stop();
     }

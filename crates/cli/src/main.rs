@@ -40,7 +40,7 @@ use scry_agent::AgentConfig;
 use scry_pipeline::envelope::Build;
 use scry_sanitizer::SecretFingerprint;
 use scry_schema::{ExtId, SessionId};
-use scry_server::ReplayRequest;
+use scry_server::{ReplayRequest, SignInKey};
 use scry_store::WorktreeSlug;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::util::SubscriberInitExt as _;
@@ -136,8 +136,8 @@ enum Command {
     /// Replace both stores' data with a backup's, by its folder's name in `backups`, after
     /// `scry down`.
     ///
-    /// It first reads the whole backup and says what the restore does, then asks when a terminal can
-    /// answer. What it replaces is kept until scry has started on the backup.
+    /// It first reads the whole backup and says what the restore does, then asks. What it replaces
+    /// is kept until scry has started on the backup.
     Restore(RestoreArgs),
     /// Report each part's health and the free disk space.
     Status {
@@ -196,7 +196,7 @@ enum Command {
     /// metric.
     Purge {
         #[command(subcommand)]
-        request: purge::PurgeRequest,
+        command: purge::PurgeCommand,
     },
     /// Show one session's files with every text, path and name replaced, then ask before saving
     /// them, for a test or a bug report about a session scry miscounts. Times and numbers stay.
@@ -222,7 +222,7 @@ struct RestoreArgs {
     /// The backup's folder name, such as `20261109030836` or `20261109030836-pre-migration`.
     #[arg(required_unless_present = "undo")]
     name: Option<backup::BackupName>,
-    /// Restore without asking.
+    /// Restore without asking, as a script must where the install holds data.
     #[arg(long)]
     yes: bool,
     /// Check the backup and say what a restore would do, and change nothing; scry may run.
@@ -451,10 +451,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             let admin_port = site.config().server.admin_port;
             replay::replay(admin_port, &sign_in_key()?, &args.request()).await?;
         }
-        Command::Purge { request } => {
-            let input = stdin::Input::new(io::stdin());
-            purge::purge(port, &sign_in_key()?, &request, input).await?;
-        }
+        Command::Purge { command } => purge(&site, port, command, sign_in_key).await?,
         Command::Fixture { session, folder } => fixture::fixture(&site, &session, &folder)?,
         Command::Fingerprint => {
             print(format_args!(
@@ -493,8 +490,33 @@ async fn manage_service(
     Ok(())
 }
 
-/// Runs `scry restore` as `args` ask. Without a terminal to answer on it doesn't ask, since a
-/// script's restore can be undone too.
+/// Runs `scry purge`'s `command`: a purge on the server whose API listens on `port`, which takes the
+/// key `sign_in_key` reads, or the return of a deleted session, which needs no server.
+async fn purge(
+    site: &Site,
+    port: u16,
+    command: purge::PurgeCommand,
+    sign_in_key: impl FnOnce() -> anyhow::Result<SignInKey> + Send,
+) -> anyhow::Result<()> {
+    match command {
+        purge::PurgeCommand::Start(request) => {
+            let input = stdin::Input::new(io::stdin());
+            purge::purge(port, &sign_in_key()?, &request, input).await?;
+            print(purge::what_stays(&request, &backup::asked_folders(site)?));
+        }
+        purge::PurgeCommand::TakeBack { session } => {
+            purge::take_back(site, session).await?;
+            print(
+                "scry records the session again. The next start reads every session file again, so what \
+                 its agent still holds of it comes back; start scry with `scry up` or its service.\n",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Runs `scry restore` as `args` ask. Without a terminal to answer on it replaces stores only with
+/// `--yes`: what it replaces is gone once scry has started on the backup.
 async fn restore(site: &Site, args: RestoreArgs) -> anyhow::Result<()> {
     let RestoreArgs {
         name,
@@ -521,11 +543,16 @@ async fn restore(site: &Site, args: RestoreArgs) -> anyhow::Result<()> {
     }
     restore::restore(site, name, |plan| {
         let stdin = io::stdin();
-        if yes || !stdin.is_terminal() {
-            print(plan);
-            return Ok(());
+        if !yes && stdin.is_terminal() {
+            return restore::confirm(plan, stdin.lock(), io::stderr());
         }
-        restore::confirm(plan, stdin.lock(), io::stderr())
+        print(plan);
+        anyhow::ensure!(
+            yes || !plan.replaces_stores,
+            "nothing restored: pass `--yes` to replace what scry holds now without a terminal to \
+             ask on"
+        );
+        Ok(())
     })
     .await?;
     print("restored; start scry again with `scry up` or its service\n");

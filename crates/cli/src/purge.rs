@@ -4,21 +4,39 @@
 //! secret's copies, which takes longer the more raw there is, so this waits for the answer as
 //! long as the server takes.
 
+use std::fmt::Write as _;
 use std::io::Read;
+use std::path::PathBuf;
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, bail, ensure};
+use chrono::Utc;
 use clap::Subcommand;
 use scry_schema::SessionId;
 use scry_server::{Purge, SecretPurgeRequest, SessionPurgeRequest, SignInKey};
 
 use crate::loopback::{exchange, failure, parse_response};
 use crate::print;
-use crate::stdin;
+use crate::site::Site;
+use crate::{files, stdin, up};
 
 /// How to pipe a secret to `scry purge secret`, which starts each refusal to read it.
 const PIPE_THE_SECRET: &str = "pipe the secret to standard input, such as \
      `read -rs secret; printf %s \"$secret\" | scry purge secret --rule <rule>` in bash or zsh \
      (one line only; for a private key, which has several, purge the sessions that hold it)";
+
+/// `scry purge`'s subcommands.
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+pub(crate) enum PurgeCommand {
+    #[command(flatten)]
+    Start(PurgeRequest),
+    /// Record a deleted or expired session again, after `scry down`. The next start reads what its
+    /// agent still holds of it; what scry deleted beyond that doesn't come back.
+    TakeBack {
+        /// The session, by the id it was deleted by.
+        #[arg(value_name = "ID")]
+        session: SessionId,
+    },
+}
 
 /// What `scry purge` removes.
 #[derive(Debug, PartialEq, Eq, Subcommand)]
@@ -87,6 +105,65 @@ pub(crate) async fn purge(
          it has come.\n"
     ));
     Ok(())
+}
+
+/// Takes `session` off the list of deleted sessions, once scry is down, and deletes the agent's
+/// cursors, so the next start reads its files from their beginning. Fails when it isn't deleted.
+pub(crate) async fn take_back(site: &Site, session: SessionId) -> anyhow::Result<()> {
+    let _lock = up::DownLock::take_stopped(site).await?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the list notes when the session was asked back"
+    )]
+    let now = Utc::now();
+    ensure!(
+        site.deleted_sessions()?.take_back(session, now)?,
+        "session {session} isn't deleted"
+    );
+    // The event ids drop each line that was stored before.
+    files::remove_dir_if_exists(&site.agent_state_dir())
+}
+
+/// When the last of what a purge removes is off the disk, which a backup copies as it is.
+const LAST_BYTES: &str = "The last of it is off the disk about 15 minutes after the purge ends; a \
+     backup taken before then still holds it.";
+
+/// What `request`'s purge doesn't reach, for the person who asked: of `backups`, the folders of the
+/// backups someone took, each of which may hold what it removes.
+pub(crate) fn what_stays(request: &PurgeRequest, backups: &[PathBuf]) -> String {
+    let mut text = match request {
+        PurgeRequest::Session { drop_usage, .. } => format!(
+            "scry deletes the session from its databases, and its snapshots from before an upgrade \
+             go too. It stays deleted when you resume it or restore a backup, until \
+             `scry purge take-back`.{}\n\
+             {LAST_BYTES}\n\
+             These keep what they hold of it:\n\
+             - the agent's own session file, which scry never changes\n\
+             - its subagents' sessions and its forks: delete each by its own id\n",
+            if *drop_usage {
+                ""
+            } else {
+                " Its tokens and cost stay in the totals; `--drop-usage` drops them too."
+            }
+        ),
+        PurgeRequest::Secret { .. } => format!(
+            "scry masks the secret in its databases, and its snapshots from before an upgrade go \
+             too.\n\
+             {LAST_BYTES}\n\
+             These keep what they hold of it:\n\
+             - the agent's own session files, which scry never changes\n"
+        ),
+    };
+    for folder in backups {
+        writeln!(
+            text,
+            "- your backup {}: delete the folder to be rid of it",
+            folder.display()
+        )
+        .expect("writing to a String cannot fail");
+    }
+    text.push_str("- any copy or snapshot another program made\n");
+    text
 }
 
 #[cfg(test)]
@@ -198,5 +275,27 @@ mod tests {
             .to_string();
         assert!(error.starts_with(PIPE_THE_SECRET), "{error}");
         assert!(error.contains("| scry purge secret --rule"), "{error}");
+    }
+
+    #[test]
+    fn a_purge_names_each_backup_it_cannot_reach() {
+        let backups = [
+            "/state/backups/20261101000000",
+            "/state/backups/20261102000000",
+        ]
+        .map(PathBuf::from);
+        let session = |drop_usage| PurgeRequest::Session {
+            session: SessionId::from_bytes([0xab; 16]),
+            drop_usage,
+        };
+        let text = what_stays(&session(false), &backups);
+        for backup in &backups {
+            assert!(
+                text.contains(&format!("- your backup {}:", backup.display())),
+                "{text}"
+            );
+        }
+        assert!(text.contains("tokens and cost stay"), "{text}");
+        assert!(!what_stays(&session(true), &[]).contains("tokens"));
     }
 }
