@@ -124,7 +124,7 @@ impl UsageTotalParams {
         for (name, value) in pairs {
             match name.as_str() {
                 "from" | "to" => (), // Parsed by ListRange.
-                "table" => set_once(
+                "table" if value.bytes().all(|byte| byte.is_ascii_digit()) => set_once(
                     &mut params.table,
                     &name,
                     value
@@ -235,17 +235,22 @@ async fn unread(app: &App, tenant: TenantId) -> Result<Unread, Problem> {
         .filter(|key| matches!(key, CursorKey::Scan { .. }))
         .cloned()
         .collect();
-    for row in app
+    let cursors = app
         .stores
         .postgres
         .cursors(&keys)
         .await
-        .map_err(Problem::internal)?
-    {
-        let CursorKey::Scan { table, .. } = row.key() else {
+        .map_err(Problem::internal)?;
+    for key in &keys {
+        let CursorKey::Scan { table, .. } = key else {
             continue;
         };
-        let consumer = row.key().consumer();
+        // A scan can have an input before its first pass creates the cursor.
+        let done_hi = cursors
+            .iter()
+            .find(|row| row.key() == key)
+            .map_or(0, scry_store::CursorRow::done_hi);
+        let consumer = key.consumer();
         let streams: Vec<_> = app
             .normalizer_inputs
             .iter()
@@ -259,7 +264,7 @@ async fn unread(app: &App, tenant: TenantId) -> Result<Unread, Problem> {
         raw_records += app
             .stores
             .clickhouse
-            .unread_records(tenant, *table, &streams, row.done_hi())
+            .unread_records(tenant, *table, &streams, done_hi)
             .await
             .map_err(Problem::internal)?;
     }
@@ -335,4 +340,41 @@ pub(crate) async fn usage_total(
         days,
         unread,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use scry_query::test_util::time_zones;
+
+    #[test]
+    fn a_read_never_falls_back_on_bad_parameters() {
+        let zones = time_zones(&["UTC"]);
+        for (key, value) in [
+            ("table", "-1"),
+            ("table", "+1"),
+            ("table", "1.0"),
+            ("bucket", "1h"),
+            ("time_zone", "unknown"),
+            ("filter", "other:model"),
+            ("filter", "harness"),
+            ("extra", "value"),
+        ] {
+            assert!(
+                UsageTotalParams::parse(vec![(key.into(), value.into())], &zones).is_err(),
+                "{key}={value}"
+            );
+        }
+        let table = ("table".to_owned(), "1".to_owned());
+        assert!(UsageTotalParams::parse(vec![table.clone(), table], &zones).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn a_decimal_table_round_trips_without_losing_precision(number in any::<u64>()) {
+            let params = UsageTotalParams::parse(vec![("table".into(), number.to_string())], &time_zones(&["UTC"])).expect("table number");
+            prop_assert_eq!(params.table, Some(number));
+        }
+    }
 }

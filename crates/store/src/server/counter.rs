@@ -152,9 +152,9 @@ impl ClickHouse {
         }
         let sql = format!(
             "SELECT session_id, repository FROM \
-            (SELECT session_id, root_session_id FROM core_session_fact FINAL WHERE tenant_id = {{tenant_id:UUID}}) \
+            (SELECT session_id, root_session_id FROM core_session_fact FINAL WHERE tenant_id = {{tenant_id:UUID}}) AS members \
             INNER JOIN (SELECT session_id AS root_session_id, {} AS repository FROM core_session_fact FINAL \
-                WHERE tenant_id = {{tenant_id:UUID}}) USING root_session_id ORDER BY session_id",
+                WHERE tenant_id = {{tenant_id:UUID}}) AS roots USING root_session_id ORDER BY session_id",
             project_sql("git_repository_url")
         );
         let query = self

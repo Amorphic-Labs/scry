@@ -279,7 +279,7 @@ impl Counter {
         cancel: CancellationToken,
     ) {
         let mut inputs = Inputs::default();
-        loop {
+        'running: loop {
             let started = monotonic_now();
             let counter = Arc::clone(&self);
             let stores = Arc::clone(&stores);
@@ -305,12 +305,13 @@ impl Counter {
                     1
                 };
                 tokio::select! {
-                    () = cancel.cancelled() => return,
-                    changed = feeds.changed() => if changed.is_err() { return },
+                    () = cancel.cancelled() => break 'running,
+                    changed = feeds.changed() => if changed.is_err() { break 'running },
                     () = tokio::time::sleep_until(started + Duration::from_secs(wait)) => break,
                 }
             }
         }
+        run_off_workers(move || drop(inputs)).await;
     }
 
     #[instrument(skip_all, fields(%tenant))]
@@ -369,6 +370,11 @@ impl Counter {
             harnesses: Arc::clone(&inputs.harnesses),
             repositories: Arc::clone(&inputs.repositories),
         });
+        self.publish(counted, deletions);
+        Ok(())
+    }
+
+    fn publish(&self, counted: Arc<Counted>, deletions: u64) {
         let mut tables = self.tables.lock().expect("counter panicked");
         if tables.deletions == deletions {
             if let Some(old) = tables.current.replace(counted) {
@@ -376,8 +382,6 @@ impl Counter {
             }
             tables.counting = false;
         }
-        drop(tables);
-        Ok(())
     }
 }
 
@@ -451,6 +455,7 @@ impl Inputs {
                     .await?;
             }
             changes.facts.extend(sessions);
+            changes.repositories = true;
         }
         if changes.identities {
             self.classes.clear();
@@ -573,4 +578,47 @@ async fn load_prices(stores: &Stores, tenant: TenantId) -> Result<PriceBook, Pos
         },
     });
     Ok(PriceBook::built_in().with(rates.chain(aliases)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counted(number: u64) -> Arc<Counted> {
+        Arc::new(Counted {
+            number,
+            table: CallTable::default(),
+            classes: BTreeMap::new(),
+            harnesses: Arc::default(),
+            repositories: Arc::default(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn five_minutes_start_when_the_next_count_arrives() {
+        let counter = Counter::default();
+        counter.publish(counted(1), 0);
+        tokio::time::advance(KEEP).await;
+        counter.publish(counted(2), 0);
+        tokio::time::advance(Duration::from_secs(299)).await;
+        assert_eq!(counter.at(Some(1)).expect("still pinned").number, 1);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(counter.at(Some(1)).is_err());
+        assert_eq!(counter.at(None).expect("latest count").number, 2);
+    }
+
+    #[tokio::test]
+    async fn a_deletion_also_revokes_the_count_being_built() {
+        let counter = Counter::default();
+        counter.publish(counted(1), 0);
+        counter.publish(counted(2), 0);
+        let reader = counter.at(None).expect("a request in progress");
+        counter.invalidate().await;
+        counter.publish(counted(3), 0);
+        assert!(counter.at(None).is_err());
+        assert!(counter.at(Some(reader.number)).is_err());
+        assert!(counter.at(Some(1)).is_err());
+        counter.publish(counted(4), 1);
+        assert_eq!(counter.at(None).expect("the reloaded table").number, 4);
+    }
 }

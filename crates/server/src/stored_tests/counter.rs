@@ -77,6 +77,21 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
             &[&"original".parse().expect("session")],
         );
         assert_eq!(previous.table.calls(id).len(), 1);
+        // Simulate a reader that also emitted an extra request for this record. A replay
+        // that only joined the corrected reading would leave that second request in place.
+        client_on(&r.database)
+            .query(
+                "INSERT INTO core_call_copy SELECT * REPLACE (MD5('old') AS event_id, \
+                MD5('old') AS source_id, MD5('old') AS call_id) FROM core_call_copy \
+                WHERE session_id = unhex({id:String}) AND kind = 'request'",
+            )
+            .param("id", id.to_string())
+            .execute()
+            .await
+            .expect("adds the old reading");
+        inputs = Inputs::default();
+        let extra = inputs.tick(&app, tenant).await;
+        assert_eq!(extra.table.calls(id).len(), 2);
         r.stores
             .postgres
             .start_replay(&ReplayTrigger::Session {
@@ -89,7 +104,7 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
         r.replay(&runner(&harness).with_counters(&app.counters))
             .await;
         let replayed = inputs.tick(&app, tenant).await;
-        assert!(replayed.number > previous.number);
+        assert!(replayed.number > extra.number);
         assert_eq!(replayed.table, previous.table);
         reference = Some(previous);
 
@@ -108,4 +123,62 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
             answer["total"]
         );
     }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown_facts() {
+    let tenant = site_tenant();
+    let mut r = Replaying::new("pending-calls").await;
+    r.tenant = *tenant.as_uuid();
+    let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+    let mut app = app_on(Arc::clone(&r.stores), tenant);
+    let scan = Scan::for_harness(&harness, &r.live, blocks(8))
+        .into_iter()
+        .find(|scan| scan.key() == &logs_scan(&harness))
+        .expect("a log scan")
+        .with_counters(&app.counters);
+    let state = Arc::get_mut(&mut app).expect("only this reader");
+    state.running = vec![scan.key().clone()].into();
+    state.normalizer_inputs = scan.normalizer_inputs().collect();
+    let mut inputs = Inputs::default();
+    inputs.tick(&app, tenant).await;
+    let stream = "claude-code.transcript".parse().expect("a stream");
+    let text = copies::reply("original", None);
+    r.insert_on(&stream, &[(r.tenant, &text), (Uuid::from_u128(9), &text)])
+        .await;
+    let (_, _, waiting) = send(&app, "GET", RANGE, None).await;
+    assert_eq!(waiting["unread"]["raw_records"], 1, "{waiting}");
+    assert_eq!(
+        scan.pass(&r.stores, &r.heads).await.expect("passes"),
+        Progress::Advanced
+    );
+    let (_, _, stored) = send(&app, "GET", RANGE, None).await;
+    assert_eq!(stored["unread"]["raw_records"], 0);
+    assert_eq!(stored["unread"]["pending"], true);
+    let before = inputs.tick(&app, tenant).await;
+    let id = before.table.sessions().next().expect("the original");
+    assert_eq!(
+        before.table.calls(id)[0].cell.class,
+        scry_count::ClassId::default()
+    );
+    let consumer = Arc::new(LinkConsumer::call_lines().with_counters(&app.counters));
+    settle_sessions(&r.stores, &consumer, tenant, &[id])
+        .await
+        .expect("stores the batch");
+    let after = inputs.tick(&app, tenant).await;
+    assert!(after.number > before.number);
+    let class = after.table.calls(id)[0].cell.class;
+    assert!(after.classes.contains_key(&class));
+    assert_eq!(
+        before.table.calls(id)[0].cell.class,
+        scry_count::ClassId::default()
+    );
+    assert_eq!(
+        after.table,
+        Inputs::default()
+            .tick(&app_on(Arc::clone(&r.stores), tenant), tenant)
+            .await
+            .table
+    );
 }
