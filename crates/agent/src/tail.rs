@@ -712,6 +712,7 @@ enum Destination<'a> {
     History {
         visit: &'a mut (dyn FnMut(HistoryLine<'_>) + Send),
         resumed: bool,
+        prefix: &'a mut history::Prefix,
     },
 }
 
@@ -749,7 +750,14 @@ impl FileReader<'_> {
         }
         match &mut self.destination {
             Destination::Live(tailer) => tailer.observe(fingerprint, tracked, len),
-            Destination::History { resumed, .. } => *resumed = tracked.offset != 0,
+            Destination::History {
+                resumed, prefix, ..
+            } => {
+                *resumed = tracked.offset != 0;
+                if !*resumed {
+                    **prefix = history::Prefix::default();
+                }
+            }
         }
         if tracked.newlines.is_none() {
             file.seek(SeekFrom::Start(0)).await?;
@@ -866,6 +874,9 @@ impl FileReader<'_> {
                 }
                 let start = tracked.offset;
                 let end = start + text.len() as u64;
+                if let Destination::History { prefix, .. } = &mut self.destination {
+                    prefix.add(text);
+                }
                 extend_sample(sample, text);
                 tracked.offset = end;
                 let newlines = tracked.newlines.unwrap_or_default();
@@ -877,6 +888,10 @@ impl FileReader<'_> {
                 let readable = repaired_line(body);
                 self.harness
                     .file_context(self.surface, readable.as_bytes(), &mut tracked.context);
+                // Live delivery sends the original bytes. Release a repaired copy
+                // before waiting for lookahead or a full queue.
+                let readable =
+                    matches!(self.destination, Destination::History { .. }).then_some(readable);
                 // A running total can precede the record naming its response. Read ahead only
                 // for a provisional line, without advancing the cursor over the next one.
                 let mut read = Ok(0);
@@ -892,8 +907,9 @@ impl FileReader<'_> {
                     Destination::Live(tailer) => tailer,
                     Destination::History { visit, .. } => {
                         visit(HistoryLine {
-                            body: (body.len() <= crate::forward::COLLECTOR_LIMIT)
-                                .then_some(readable.as_ref()),
+                            body: readable
+                                .as_deref()
+                                .filter(|_| body.len() <= crate::forward::COLLECTOR_LIMIT),
                             context: &tracked.context,
                             offset: start,
                             number: newlines + 1,
