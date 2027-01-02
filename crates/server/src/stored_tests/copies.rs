@@ -98,6 +98,56 @@ fn request_list(row: CallCopyRow) -> Arc<CallList> {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_refused_copy_insert_holds_the_cursor_and_live_progress_until_retry() {
+    let r = Replaying::new("refused-copy").await;
+    let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+    let stream = "claude-code.transcript".parse().expect("a valid stream");
+    r.insert_on(&stream, &[(r.tenant, &reply("original", None))])
+        .await;
+    let client = client_on(&r.database);
+    client
+        .query("ALTER TABLE core_call_copy ADD CONSTRAINT refuse CHECK kind != 'request'")
+        .execute()
+        .await
+        .expect("adds the constraint");
+    let scan = Scan::for_harness(&harness, &r.live, blocks(8))
+        .into_iter()
+        .find(|scan| scan.key() == &logs_scan(&harness))
+        .expect("a log scan");
+    let events = r.live.subscribe();
+    let error = scan
+        .pass(&r.stores, &r.heads)
+        .await
+        .expect_err("the copy insert fails");
+    assert!(matches!(
+        error,
+        PassError::InsertCore {
+            table: CoreTable::CallCopy,
+            ..
+        }
+    ));
+    assert_eq!(r.done_hi(&harness).await.unwrap_or_default(), 0);
+    assert!(events.is_empty());
+    client
+        .query("ALTER TABLE core_call_copy DROP CONSTRAINT refuse")
+        .execute()
+        .await
+        .expect("drops the constraint");
+    assert_eq!(
+        scan.pass(&r.stores, &r.heads).await.expect("retries"),
+        Progress::Advanced
+    );
+    assert!(r.done_hi(&harness).await.expect("a cursor") > 0);
+    assert!(!events.is_empty());
+    let session = SessionId::derive(
+        Owner::Harness(&harness.def().kind),
+        &[&"original".parse().expect("session")],
+    );
+    assert_eq!(r.stored_request(session).await.output, Some(5));
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_replayed_fork_counts_with_the_seed_until_the_original_replays() {
     let r = Replaying::new("fork-before-seed").await;
     let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
