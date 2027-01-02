@@ -35,7 +35,8 @@ pub use postgres::{
     DrawDaysSettlePassError, DrawSessionsSettlePassError, DropDatabaseError, Enqueue,
     FeatureRoleError, IdleCursor, Inserted, LOCK_WAITING_STATEMENTS, LiveCursorKey, LockedCursor,
     LockedLinkerCursor, Plan, PlannedCursor, Postgres, PostgresError, PostgresQueryError,
-    QueueEntry, SessionInputs, SessionsSettlePass, SettlePass, SettleRule, StoredDay,
+    QueueEntry, SessionInputs, SessionsSettlePass, SetAsideError, SettlePass, SettleRule,
+    StoredDay,
 };
 
 /// A stored value that breaks the rules of the type it reads into.

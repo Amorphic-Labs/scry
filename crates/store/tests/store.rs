@@ -1538,6 +1538,65 @@ async fn the_stores_hold_one_install_id_and_refuse_one_lost_alone() {
     assert!(mismatch(None, Some(other))(lost));
 }
 
+// A restore's database takes the place of the install's, which comes back whole when asked for,
+// however many restores came between, until it is dropped.
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_database_set_aside_comes_back_until_it_is_dropped() {
+    let database = DedicatedDatabase::new("aside");
+    let config = postgres_config();
+    // A new database, as `pg_restore` finds it, that `mark` tells from the others.
+    let fill = async |mark: &str| {
+        drop(
+            Postgres::connect(&config, (*database).clone())
+                .await
+                .expect("creates the database"),
+        );
+        let mut conn = pg_connection(database.as_str()).await;
+        sqlx::query("CREATE TABLE mark AS SELECT $1::text AS mark")
+            .bind(mark)
+            .execute(&mut conn)
+            .await
+            .expect("marks it");
+    };
+    let mark = async || {
+        let mut conn = pg_connection(database.as_str()).await;
+        sqlx::query_scalar::<_, String>("SELECT mark FROM mark")
+            .fetch_one(&mut conn)
+            .await
+            .expect("reads the mark")
+    };
+    fill("own").await;
+    for restored in ["first", "second"] {
+        Postgres::set_aside(&config, &database)
+            .await
+            .expect("sets it aside");
+        fill(restored).await;
+        assert_eq!(mark().await, restored);
+    }
+    Postgres::put_back(&config, &database)
+        .await
+        .expect("puts it back");
+    assert_eq!(mark().await, "own");
+    // Nothing is kept now, so there is nothing to put back.
+    Postgres::put_back(&config, &database)
+        .await
+        .expect("changes nothing");
+    assert_eq!(mark().await, "own");
+
+    Postgres::set_aside(&config, &database)
+        .await
+        .expect("sets it aside");
+    fill("third").await;
+    Postgres::drop_set_aside(&config, &database)
+        .await
+        .expect("drops it");
+    Postgres::put_back(&config, &database)
+        .await
+        .expect("changes nothing");
+    assert_eq!(mark().await, "third");
+}
+
 // A migration written on a branch that merged after a later-named one still applies.
 #[tokio::test]
 #[ignore = "needs the services"]

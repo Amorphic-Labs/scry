@@ -1,54 +1,56 @@
-//! `scry backup` and `scry restore`: the install's two stores, copied into a folder of the state
-//! folder, Postgres by its own tools and ClickHouse as its data volume's files, and put back. A
-//! snapshot `scry up` takes before migrating keeps ClickHouse's files in the volume itself, as
-//! hard links.
+//! `scry backup`: the install's two stores, copied into a folder of the state folder, Postgres by
+//! its own tools and ClickHouse as its data volume's files. A snapshot `scry up` takes before
+//! migrating keeps ClickHouse's files in the volume itself, as hard links. `scry restore`
+//! ([`mod@crate::restore`]) puts either back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::fs::{self, File, OpenOptions};
-use std::io::Read as _;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read as _};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
 
 use anyhow::{Context, ensure};
 use chrono::{DateTime, NaiveDateTime, SubsecRound, Utc};
-use scry_schema::RawTable;
-use scry_store::{ClickHouse, PendingMigration, Postgres, SourceTable};
+use scry_schema::{RawTable, Sha256Hash};
+use scry_store::{ClickHouse, PendingMigration, SourceTable};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-use crate::docker::{self, ComposeLimit, Part, Volume};
+use crate::docker::{self, ComposeLimit, Part};
 use crate::files::{self, CLICKHOUSE_DISK_RESERVE_BYTES};
+use crate::restore;
 use crate::secrets::Secrets;
 use crate::site::Site;
 use crate::up;
 
 /// ClickHouse's data folder in its container, the mount point of its data volume.
-const CLICKHOUSE_DATA: &str = "/var/lib/clickhouse";
-/// A shell script that empties the folder `$0`, except for [`CLICKHOUSE_SNAPSHOTS`], then extracts
-/// the tar archive on stdin into it, keeping each file's owner and mode.
-const CLICKHOUSE_EXTRACT: &str = r#"find "$0" -mindepth 1 -maxdepth 1 ! -name scry-snapshots -exec rm -rf {} + && tar -C "$0" --same-owner --numeric-owner -xpf -"#;
+pub(crate) const CLICKHOUSE_DATA: &str = "/var/lib/clickhouse";
 /// The bash script that takes and restores pre-migration snapshots of ClickHouse's data folder.
 const CLICKHOUSE_SNAPSHOT: &str = include_str!("../../../deploy/clickhouse-snapshot.sh");
 /// The folder in ClickHouse's data folder that holds its pre-migration snapshots, each named as
 /// its backup is.
-const CLICKHOUSE_SNAPSHOTS: &str = "scry-snapshots";
+pub(crate) const CLICKHOUSE_SNAPSHOTS: &str = "scry-snapshots";
 /// The end of a snapshot's name, which `scry up` takes before migrating.
 const PRE_MIGRATION: &str = "-pre-migration";
 /// How many snapshots before migrating `scry up` keeps, the one it just took included.
 const PRE_MIGRATION_KEPT: usize = 2;
 /// A backup needs room for ClickHouse's data volume and this many tenths of it more, for
 /// Postgres's dump and the archive's own overhead.
-const ROOM_MARGIN_TENTHS: u64 = 1;
+pub(crate) const ROOM_MARGIN_TENTHS: u64 = 1;
 /// The end of a backup folder's name while it is written.
 const PARTIAL: &str = ".partial";
 /// The format of the UTC time a backup's name starts with.
 const TIME_FORMAT: &str = "%Y%m%d%H%M%S";
-const POSTGRES_DUMP: &str = "postgres.dump";
+pub(crate) const POSTGRES_DUMP: &str = "postgres.dump";
 /// The tar archive of ClickHouse's data folder, in a backup [`Kind::Asked`] for.
-const CLICKHOUSE_TAR: &str = "clickhouse.tar";
-const SECRETS: &str = "secrets.env";
+pub(crate) const CLICKHOUSE_TAR: &str = "clickhouse.tar";
+pub(crate) const SECRETS: &str = "secrets.env";
+/// The file of a backup that says what its other files must hold ([`Manifest`]).
+const MANIFEST: &str = "manifest.json";
 /// The file of a pre-migration snapshot that lists the migrations pending when it was taken,
 /// one per line.
 const PENDING: &str = "pending-migrations";
@@ -62,7 +64,7 @@ const BACKUP_LOCK: &str = "backup.lock";
 
 /// Who asked for a backup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+pub(crate) enum Kind {
     /// `scry backup`; never pruned.
     Asked,
     /// `scry up`, before it migrates; only the newest few are kept.
@@ -73,8 +75,8 @@ enum Kind {
 /// `-pre-migration` for a snapshot `scry up` took before migrating. Names sort by time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct BackupName {
-    time: NaiveDateTime,
-    kind: Kind,
+    pub(crate) time: NaiveDateTime,
+    pub(crate) kind: Kind,
 }
 
 /// A string that is no [`BackupName`].
@@ -96,7 +98,7 @@ impl BackupName {
         }
     }
 
-    const fn is_pre_migration(self) -> bool {
+    pub(crate) const fn is_pre_migration(self) -> bool {
         match self.kind {
             Kind::Asked => false,
             Kind::PreMigration => true,
@@ -134,6 +136,82 @@ impl FromStr for BackupName {
         }
         let time = NaiveDateTime::parse_from_str(time, TIME_FORMAT).map_err(|_| invalid())?;
         Ok(Self { time, kind })
+    }
+}
+
+/// What a backup says of itself, so a restore can tell a damaged one. Backups of releases before
+/// it have none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Manifest {
+    /// Older backups have no format number. A new layout needs a new reader.
+    format: Option<u32>,
+    /// The number of the newest change the list of deleted sessions held when the backup was taken.
+    pub(crate) last_deletion: u64,
+    /// Its dump and, unless ClickHouse's snapshots hold its files, its archive, by file name.
+    pub(crate) files: BTreeMap<String, SavedFile>,
+}
+
+/// What one file of a backup held when it was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedFile {
+    pub(crate) bytes: u64,
+    pub(crate) sha256: Sha256Hash,
+}
+
+impl SavedFile {
+    /// Copies all `from` holds to `to`, and says what that was. Blocks on both.
+    pub(crate) fn copy(mut from: impl io::Read, mut to: impl io::Write) -> io::Result<Self> {
+        let (mut bytes, mut hasher) = (0, Sha256::new());
+        let mut buffer = vec![0; 1 << 20];
+        loop {
+            let read = match from.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => buffer.split_at(read).0,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            to.write_all(read)?;
+            hasher.update(read);
+            bytes += read.len() as u64;
+        }
+        Ok(Self {
+            bytes,
+            sha256: Sha256Hash::from_bytes(hasher.finalize().into()),
+        })
+    }
+}
+
+impl Manifest {
+    /// Reads `folder`'s; `None` when the backup has none.
+    pub(crate) fn read(folder: &Path, kind: Kind) -> anyhow::Result<Option<Self>> {
+        let path = folder.join(MANIFEST);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            metadata => ensure!(
+                metadata?.is_file(),
+                "expected a regular file at {}",
+                path.display()
+            ),
+        }
+        let manifest: Self = serde_json::from_slice(&fs::read(&path)?)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        ensure!(
+            matches!(manifest.format, None | Some(1)),
+            "this backup needs a newer version of scry"
+        );
+        // The manifest must never choose which paths the restore reads. Earlier manifests
+        // recorded only the deletion number, before backups included checksums.
+        let expected = backup_files(kind);
+        ensure!(
+            (manifest.format.is_none() && manifest.files.is_empty())
+                || (manifest.files.len() == expected.len()
+                    && expected
+                        .iter()
+                        .all(|&name| manifest.files.contains_key(name))),
+            "the manifest doesn't list exactly the files of this backup"
+        );
+        Ok(Some(manifest))
     }
 }
 
@@ -261,13 +339,14 @@ async fn take_backup(site: &Site, kind: Kind) -> anyhow::Result<BackupName> {
     }
     fs::rename(&partial, &done)
         .with_context(|| format!("cannot rename the backup to {}", done.display()))?;
+    files::sync_dir(&dir)?;
     Ok(name)
 }
 
 /// The size of ClickHouse's data volume without its snapshots, which `scry backup` copies whole,
 /// from `du` in a one-off `clickhouse-files` container.
 async fn measure_clickhouse_data(site: &Site) -> anyhow::Result<u64> {
-    let (mut reader, writer) = std::io::pipe().context("cannot open a pipe")?;
+    let (mut reader, writer) = io::pipe().context("cannot open a pipe")?;
     site.stores()
         .run_clickhouse_files(
             "du",
@@ -370,7 +449,7 @@ fn folder_bytes(folder: &Path) -> anyhow::Result<u64> {
 }
 
 /// Takes the exclusive lock on [`BACKUP_LOCK`], waiting while another backup holds it.
-async fn lock_backups(site: &Site) -> anyhow::Result<File> {
+pub(crate) async fn lock_backups(site: &Site) -> anyhow::Result<File> {
     let path = site.run_dir().join(BACKUP_LOCK);
     let lock = files::open_lock(&path)?;
     files::lock_exclusive(&lock, "waiting for another backup to end")
@@ -391,11 +470,12 @@ fn partials(dir: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 /// Writes backup `name` into `folder`, which exists: Postgres's dump, `secrets.env` and, unless
-/// ClickHouse's snapshots hold its files, the archive of its data folder.
+/// ClickHouse's snapshots hold its files, the archive of its data folder, then its manifest, so a
+/// backup that has one is whole on disk.
 async fn write_backup(site: &Site, name: BackupName, folder: &Path) -> anyhow::Result<()> {
     let stores = site.stores();
     let database = site.database();
-    let dump = create_private_file(&folder.join(POSTGRES_DUMP))?;
+    let mut files = BTreeMap::new();
     let pg_dump = [
         "pg_dump",
         "--username",
@@ -405,51 +485,78 @@ async fn write_backup(site: &Site, name: BackupName, folder: &Path) -> anyhow::R
         "--format",
         "custom",
     ];
-    stores
-        .exec(Part::Postgres, &pg_dump, Stdio::null(), dump.into())
-        .await
-        .context("cannot dump Postgres")?;
+    let dump = save_output(&folder.join(POSTGRES_DUMP), |output| {
+        stores.exec(Part::Postgres, &pg_dump, Stdio::null(), output)
+    })
+    .await
+    .context("cannot dump Postgres")?;
+    files.insert(POSTGRES_DUMP.to_owned(), dump);
 
     // A copy of ClickHouse's files is whole only while no server writes them, so the caller stops
     // it. `BACKUP` and `RESTORE` would renumber its parts, and core rows name raw rows by block
     // number.
     match name.kind {
-        Kind::Asked => archive_clickhouse(site, &folder.join(CLICKHOUSE_TAR)).await,
-        Kind::PreMigration => run_clickhouse_snapshot(site, "take", &[name]).await,
+        Kind::Asked => archive_clickhouse(site, &folder.join(CLICKHOUSE_TAR))
+            .await
+            .map(|archive| {
+                files.insert(CLICKHOUSE_TAR.to_owned(), archive);
+            }),
+        Kind::PreMigration => run_clickhouse_snapshot(site, "take", &[name.to_string()]).await,
     }
     .context("cannot copy ClickHouse's data")?;
 
-    let secrets_copy = folder.join(SECRETS);
-    match name.kind {
-        Kind::Asked => fs::copy(site.secrets_path(), &secrets_copy)
-            .with_context(|| format!("cannot copy secrets.env to {}", secrets_copy.display()))
-            .map(drop),
-        Kind::PreMigration => {
-            Secrets::write_snapshot(&site.secrets_path(), create_private_file(&secrets_copy)?)
-                .context("cannot write the snapshot's store passwords")
-        }
-    }
+    Secrets::copy_store_passwords(&site.secrets_path(), &folder.join(SECRETS), None)?;
+    files.insert(
+        SECRETS.to_owned(),
+        SavedFile::copy(File::open(folder.join(SECRETS))?, io::sink())?,
+    );
+    let manifest = Manifest {
+        format: Some(1),
+        last_deletion: site.deleted_sessions()?.listed().last_number(),
+        files,
+    };
+    let path = folder.join(MANIFEST);
+    let mut file = create_private_file(&path)?;
+    serde_json::to_writer(&mut file, &manifest)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| Ok(file.sync_all()?))
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    files::sync_dir(folder)
+}
+
+/// Runs `print`, whose command prints to the `Stdio` it is given, into a new file at `path` that
+/// only the user reads, and syncs it. Hashed on its way, so a backup reads no file twice while scry
+/// is down.
+async fn save_output<Printing>(
+    path: &Path,
+    print: impl FnOnce(Stdio) -> Printing,
+) -> anyhow::Result<SavedFile>
+where
+    Printing: Future<Output = anyhow::Result<()>>,
+{
+    let file = create_private_file(path)?;
+    let (reader, writer) = io::pipe().context("cannot open a pipe")?;
+    let saving = tokio::task::spawn_blocking(move || {
+        let saved = SavedFile::copy(reader, &file)?;
+        file.sync_all()?;
+        Ok::<_, io::Error>(saved)
+    });
+    // The command holds the pipe's only other end, so its exit ends the copy.
+    print(writer.into()).await?;
+    saving
+        .await?
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Writes ClickHouse's data folder, without its snapshots, to a new tar archive at `path`.
-async fn archive_clickhouse(site: &Site, path: &Path) -> anyhow::Result<()> {
-    let archive = create_private_file(path)?;
-    site.stores()
-        .run_clickhouse_files(
-            "tar",
-            &[
-                "-C",
-                CLICKHOUSE_DATA,
-                &format!("--exclude=./{CLICKHOUSE_SNAPSHOTS}"),
-                "-cf",
-                "-",
-                ".",
-            ],
-            Stdio::null(),
-            archive.into(),
-            ComposeLimit::Unbounded,
-        )
-        .await
+async fn archive_clickhouse(site: &Site, path: &Path) -> anyhow::Result<SavedFile> {
+    let stores = site.stores();
+    let without_snapshots = format!("--exclude=./{CLICKHOUSE_SNAPSHOTS}");
+    let tar = ["-C", CLICKHOUSE_DATA, &without_snapshots, "-cf", "-", "."];
+    save_output(path, |output| {
+        stores.run_clickhouse_files("tar", &tar, Stdio::null(), output, ComposeLimit::Unbounded)
+    })
+    .await
 }
 
 /// Frees the room of each ClickHouse snapshot whose folder in the backups folder was deleted since
@@ -462,21 +569,25 @@ pub(crate) async fn free_deleted_snapshots(site: &Site) -> anyhow::Result<()> {
 }
 
 /// Deletes each of ClickHouse's snapshots that no finished backup in `dir`, the backups folder,
-/// names. ClickHouse may run: it never reads them.
-async fn prune_clickhouse_snapshots(site: &Site, dir: &Path) -> anyhow::Result<()> {
-    run_clickhouse_snapshot(site, "prune", &backup_names(dir)?)
+/// names, but the one a restore keeps of what it replaced. ClickHouse may run: it never reads them.
+pub(crate) async fn prune_clickhouse_snapshots(site: &Site, dir: &Path) -> anyhow::Result<()> {
+    let kept: Vec<String> = backup_names(dir)?
+        .iter()
+        .map(BackupName::to_string)
+        .chain(restore::kept_snapshot(site).map(str::to_owned))
+        .collect();
+    run_clickhouse_snapshot(site, "prune", &kept)
         .await
         .context("cannot delete ClickHouse's old snapshots")
 }
 
 /// Runs [`CLICKHOUSE_SNAPSHOT`]'s `command` for the snapshots `names` in a one-off
 /// `clickhouse-files` container.
-async fn run_clickhouse_snapshot(
+pub(crate) async fn run_clickhouse_snapshot(
     site: &Site,
     command: &str,
-    names: &[BackupName],
+    names: &[String],
 ) -> anyhow::Result<()> {
-    let names: Vec<String> = names.iter().map(BackupName::to_string).collect();
     let command: Vec<&str> = [
         "-c",
         CLICKHOUSE_SNAPSHOT,
@@ -603,7 +714,7 @@ pub(crate) async fn while_migrating<T>(
 
 /// Removes the run folder's [`MIGRATING`] mark: the start's migrations all ran, or a restore
 /// replaced the stores the snapshot it names came from.
-fn clear_migrating(site: &Site) -> anyhow::Result<()> {
+pub(crate) fn clear_migrating(site: &Site) -> anyhow::Result<()> {
     files::remove_file_if_exists(&site.run_dir().join(MIGRATING))
 }
 
@@ -627,7 +738,7 @@ fn interrupted_snapshot(
     fingerprint: u64,
 ) -> anyhow::Result<Option<PathBuf>> {
     let marked = match fs::read_to_string(mark) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         read => read.with_context(|| format!("cannot read {}", mark.display()))?,
     };
     // A mark that names no backup, or records no fingerprint, can vouch for none, so a new
@@ -645,7 +756,7 @@ fn interrupted_snapshot(
     let folder = dir.join(snapshot.to_string());
     let listed = folder.join(PENDING);
     let text = match fs::read_to_string(&listed) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         read => read.with_context(|| format!("cannot read {}", listed.display()))?,
     };
     let recorded: BTreeSet<&str> = text.lines().collect();
@@ -676,7 +787,7 @@ fn pruned(mut names: Vec<BackupName>) -> Vec<BackupName> {
 }
 
 /// The names of the finished backups in `dir`.
-fn backup_names(dir: &Path) -> anyhow::Result<Vec<BackupName>> {
+pub(crate) fn backup_names(dir: &Path) -> anyhow::Result<Vec<BackupName>> {
     Ok(entry_names(dir)?
         .iter()
         .filter_map(|name| name.parse().ok())
@@ -687,158 +798,24 @@ fn entry_names(dir: &Path) -> anyhow::Result<Vec<String>> {
     fs::read_dir(dir)
         .with_context(|| format!("cannot read {}", dir.display()))?
         .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-        .collect::<std::io::Result<Vec<String>>>()
+        .collect::<io::Result<Vec<String>>>()
         .with_context(|| format!("cannot read {}", dir.display()))
 }
 
 /// Whether `folder` holds a whole backup of `kind`: the dump, `secrets.env` and, unless
 /// ClickHouse's snapshots hold its files, the archive.
-fn is_whole(folder: &Path, kind: Kind) -> bool {
-    let files: &[&str] = match kind {
+pub(crate) fn is_whole(folder: &Path, kind: Kind) -> bool {
+    fs::symlink_metadata(folder).is_ok_and(|entry| entry.is_dir())
+        && backup_files(kind)
+            .iter()
+            .all(|file| fs::symlink_metadata(folder.join(file)).is_ok_and(|entry| entry.is_file()))
+}
+
+fn backup_files(kind: Kind) -> &'static [&'static str] {
+    match kind {
         Kind::Asked => &[POSTGRES_DUMP, SECRETS, CLICKHOUSE_TAR],
         Kind::PreMigration => &[POSTGRES_DUMP, SECRETS],
-    };
-    files.iter().all(|file| folder.join(file).is_file())
-}
-
-/// Replaces the install's store data with backup `name`'s, under `scry down`'s lock, once scry
-/// is down; the stores are left stopped. The agent's host id and cursors are deleted, so the next
-/// `scry up` reads every file again and sends what the backup lacks; its spool, whose records are
-/// newer than any backup, stays.
-///
-/// The backup's `secrets.env` goes in place first, since ClickHouse's price dictionaries hold the
-/// Postgres feature role's password. ClickHouse's data folder is emptied, except for its
-/// snapshots, and filled from the backup's archive or snapshot; Postgres's database and feature
-/// role are made anew and `pg_restore` fills it. Until both are done, a mark in the run folder
-/// keeps `scry up` from starting.
-pub(crate) async fn restore(site: &Site, name: BackupName) -> anyhow::Result<()> {
-    ensure!(
-        site.worktree().is_none(),
-        "a worktree's stores are the dev stores, which take no restore"
-    );
-    let backup = backups_dir(site).join(name.to_string());
-    ensure!(
-        is_whole(&backup, name.kind),
-        "{} holds no whole backup",
-        backup.display()
-    );
-    let lock = up::DownLock::take_stopped(site).await?;
-
-    put_secrets(site, &backup).await?;
-    let secrets = Secrets::read(&site.secrets_path())?;
-    files::write(site)?;
-    docker::ensure_network().await?;
-    if name.is_pre_migration() {
-        ensure_clickhouse_snapshot(site, name).await?;
     }
-    lock.mark_restoring()?;
-    // Its snapshot holds other stores than the restored ones.
-    clear_migrating(site)?;
-    // Cursors kept past the restored data would skip every line captured since the backup;
-    // missing ones only replay files, which the event ids deduplicate.
-    files::remove_dir_if_exists(&site.agent_state_dir())?;
-    let stores = site.stores();
-
-    // ClickHouse isn't running: scry is down, or never started.
-    match name.kind {
-        Kind::Asked => extract_clickhouse(site, &backup.join(CLICKHOUSE_TAR)).await,
-        Kind::PreMigration => run_clickhouse_snapshot(site, "restore", &[name]).await,
-    }
-    .context("cannot restore ClickHouse")?;
-
-    stores
-        .run(&["up", "--detach", "--wait", "postgres"], &secrets)
-        .await?;
-    let database = site.database();
-    let config = up::postgres_config(site, &secrets);
-    Postgres::drop_database(&config, &database).await?;
-    Postgres::connect(&config, database.clone())
-        .await?
-        .ensure_feature_role()
-        .await?;
-    let dump_path = backup.join(POSTGRES_DUMP);
-    let dump =
-        File::open(&dump_path).with_context(|| format!("cannot open {}", dump_path.display()))?;
-    let pg_restore = [
-        "pg_restore",
-        "--username",
-        "scry",
-        "--dbname",
-        database.as_str(),
-        "--exit-on-error",
-        "--single-transaction",
-    ];
-    stores
-        .exec(Part::Postgres, &pg_restore, dump.into(), Stdio::inherit())
-        .await
-        .context("cannot restore Postgres")?;
-    // Both stores hold the backup now, so the restore is whole even if the stop fails.
-    lock.clear_restoring()?;
-    stores.run(&["stop", "postgres"], &secrets).await
-}
-
-/// Fails unless ClickHouse's data volume holds snapshot `name`, which went with the volume when
-/// `scry down --delete-data` ran since.
-async fn ensure_clickhouse_snapshot(site: &Site, name: BackupName) -> anyhow::Result<()> {
-    let folder = format!("{CLICKHOUSE_DATA}/{CLICKHOUSE_SNAPSHOTS}/{name}");
-    site.stores()
-        .run_clickhouse_files(
-            "test",
-            &["-d", &folder],
-            Stdio::null(),
-            Stdio::null(),
-            ComposeLimit::Step,
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "ClickHouse's data volume doesn't hold snapshot {name}, as after `scry down \
-                 --delete-data`: restore a backup that `scry backup` took"
-            )
-        })
-}
-
-/// Replaces ClickHouse's data folder, except for its snapshots, with the tar archive at `path`.
-async fn extract_clickhouse(site: &Site, path: &Path) -> anyhow::Result<()> {
-    let archive = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-    site.stores()
-        .run_clickhouse_files(
-            "sh",
-            &["-c", CLICKHOUSE_EXTRACT, CLICKHOUSE_DATA],
-            archive.into(),
-            Stdio::null(),
-            ComposeLimit::Unbounded,
-        )
-        .await
-}
-
-/// Puts the backup's `secrets.env` in place of the install's, unless the install's holds the
-/// same store passwords, and adds the keys newer than the file it keeps. Refuses when the store volumes exist under other passwords: the stores
-/// keep the passwords they were created with.
-async fn put_secrets(site: &Site, backup: &Path) -> anyhow::Result<()> {
-    let (theirs, ours) = (backup.join(SECRETS), site.secrets_path());
-    if ours.exists() && Secrets::have_same_store_passwords(&ours, &theirs)? {
-        return Secrets::add_missing(&ours);
-    }
-    for volume in Volume::STORES {
-        let volume = site.stores().volume(volume);
-        ensure!(
-            !docker::volume_exists(&volume).await?,
-            "the store volume {volume} exists under other passwords than the backup's: delete \
-             the stores' data with `scry down --delete-data` first"
-        );
-    }
-    files::create_private_dir(site.state_dir())?;
-    copy_secrets(&theirs, &ours)
-}
-
-/// Copies the `secrets.env` at `theirs` to `ours`, private to the user, with a new password for
-/// each key added since `theirs` was written.
-fn copy_secrets(theirs: &Path, ours: &Path) -> anyhow::Result<()> {
-    fs::copy(theirs, ours)
-        .and_then(|_| fs::set_permissions(ours, fs::Permissions::from_mode(0o600)))
-        .with_context(|| format!("cannot write {}", ours.display()))?;
-    Secrets::add_missing(ours)
 }
 
 #[cfg(test)]
@@ -1164,6 +1141,22 @@ mod tests {
     // The script runs in ClickHouse's Linux image, whose `cp` and `xargs` macOS's differ from.
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_missing_undo_snapshot_leaves_the_working_stores_alone() {
+        let dir = tempdir().unwrap();
+        let data = dir.path();
+        let part = data.join("part");
+        fs::write(&part, "kept").unwrap();
+        let status = std::process::Command::new("bash")
+            .args(["-c", CLICKHOUSE_SNAPSHOT, "snapshot", "restore"])
+            .arg(data)
+            .arg("before-restore")
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert_eq!(fs::read_to_string(part).unwrap(), "kept");
+    }
+
+    #[test]
     fn a_snapshot_links_the_parts_and_restores_what_clickhouse_wrote_over_or_deleted() {
         use std::os::unix::fs::MetadataExt as _;
 
@@ -1238,22 +1231,5 @@ mod tests {
             entry_names(&data.join(CLICKHOUSE_SNAPSHOTS)).expect("lists"),
             ["second"]
         );
-    }
-
-    #[test]
-    fn a_restored_secrets_file_gains_the_keys_added_since_its_backup() {
-        let dir = tempdir().expect("tempdir");
-        let theirs = dir.path().join("theirs.env");
-        fs::write(
-            &theirs,
-            "SCRY_CLICKHOUSE_PASSWORD=synthetic-a\nSCRY_POSTGRES_PASSWORD=synthetic-b\n",
-        )
-        .expect("writes");
-        let ours = dir.path().join("secrets.env");
-        copy_secrets(&theirs, &ours).expect("copies");
-        let secrets = Secrets::read(&ours).expect("every key is present");
-        assert_eq!(secrets.postgres().expose(), "synthetic-b");
-        let mode = fs::metadata(&ours).expect("exists").permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
     }
 }

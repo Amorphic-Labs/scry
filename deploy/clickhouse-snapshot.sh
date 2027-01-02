@@ -46,6 +46,10 @@ case "$command" in
         mv "$snapshot.partial" "$snapshot"
         ;;
     restore)
+        # A missing or empty snapshot must not cost the install its working copy.
+        [[ -d "$snapshot" && ! -L "$snapshot" ]]
+        entries=("$snapshot"/*)
+        (( ${#entries[@]} > 0 ))
         find "$data" -mindepth 1 -maxdepth 1 ! -name scry-snapshots -exec rm -rf -- {} +
         copy_data "$snapshot" "$data"
         ;;

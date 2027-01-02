@@ -14,6 +14,7 @@ mod open;
 mod port_holder;
 mod purge;
 mod replay;
+mod restore;
 mod secrets;
 mod service;
 mod site;
@@ -21,6 +22,7 @@ mod status;
 mod stdin;
 mod uncounted;
 mod up;
+mod upkeep;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::{self, Write as _};
@@ -102,11 +104,10 @@ enum Command {
     Backup,
     /// Replace both stores' data with a backup's, by its folder's name in `backups`, after
     /// `scry down`.
-    Restore {
-        /// The backup's folder name, such as `20261109030836` or
-        /// `20261109030836-pre-migration`.
-        name: backup::BackupName,
-    },
+    ///
+    /// It first reads the whole backup and says what the restore does, then asks when a terminal can
+    /// answer. What it replaces is kept until scry has started on the backup.
+    Restore(RestoreArgs),
     /// Report each part's health and the free disk space.
     Status {
         /// Print only the server's URL, as `http://127.0.0.1:<port>`, and check nothing.
@@ -178,6 +179,30 @@ enum Command {
     /// Print the secret fingerprint of a value piped to standard input, the SHA-256 of its bytes,
     /// for `agent.ignored_secrets` in `config.toml`, which stops the agent tagging that value.
     Fingerprint,
+}
+
+/// `scry restore`'s arguments: a backup, or the way back from the last one.
+#[derive(Debug, Parser)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a flag, and clap refuses the pairs that exclude each other"
+)]
+struct RestoreArgs {
+    /// The backup's folder name, such as `20261109030836` or `20261109030836-pre-migration`.
+    #[arg(required_unless_present = "undo")]
+    name: Option<backup::BackupName>,
+    /// Restore without asking.
+    #[arg(long)]
+    yes: bool,
+    /// Check the backup and say what a restore would do, and change nothing; scry may run.
+    #[arg(long, conflicts_with = "yes")]
+    dry_run: bool,
+    /// Print the dry run as JSON.
+    #[arg(long, requires = "dry_run")]
+    json: bool,
+    /// Put back what the last restore replaced, which is kept until scry has started since.
+    #[arg(long, conflicts_with_all = ["name", "yes", "dry_run"])]
+    undo: bool,
 }
 
 /// `scry replay`'s arguments: what to re-normalize.
@@ -332,10 +357,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             let folder = backup::backup(&site).await?;
             print(format_args!("{}\n", folder.display()));
         }
-        Command::Restore { name } => {
-            backup::restore(&site, name).await?;
-            print("restored; start scry again with `scry up` or its service\n");
-        }
+        Command::Restore(args) => restore(&site, args).await?,
         Command::Status { server_url: true } => print(format_args!("http://127.0.0.1:{port}\n")),
         Command::Status { server_url: false } => {
             let report = status::report(&site).await;
@@ -415,6 +437,45 @@ async fn manage_service(
         }
         ServiceAction::Uninstall => service::uninstall(&units).await?,
     }
+    Ok(())
+}
+
+/// Runs `scry restore` as `args` ask. Without a terminal to answer on it doesn't ask, since a
+/// script's restore can be undone too.
+async fn restore(site: &Site, args: RestoreArgs) -> anyhow::Result<()> {
+    let RestoreArgs {
+        name,
+        yes,
+        dry_run,
+        json,
+        undo: _,
+    } = args;
+    let Some(name) = name else {
+        restore::undo(site).await?;
+        print(
+            "put back what the restore replaced; start scry again with `scry up` or its service\n",
+        );
+        return Ok(());
+    };
+    if dry_run {
+        let plan = restore::RestorePlan::check(site, name).await?;
+        if json {
+            print(format_args!("{}\n", serde_json::to_string_pretty(&plan)?));
+        } else {
+            print(plan);
+        }
+        return Ok(());
+    }
+    restore::restore(site, name, |plan| {
+        let stdin = io::stdin();
+        if yes || !stdin.is_terminal() {
+            print(plan);
+            return Ok(());
+        }
+        restore::confirm(plan, stdin.lock(), io::stderr())
+    })
+    .await?;
+    print("restored; start scry again with `scry up` or its service\n");
     Ok(())
 }
 
