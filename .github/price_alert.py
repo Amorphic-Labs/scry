@@ -14,3 +14,10 @@ def alert(title, body):
                 subprocess.run(["gh", "issue", "comment", str(issue["number"]), "--body", body], check=True)
                 return
     subprocess.run(["gh", "issue", "create", "--title", title, "--body", body], check=True)
+
+
+if __name__ == "__main__":
+    alert("Review model price differences",
+          f"The [daily comparison]({os.environ['RUN_URL']}) found missing or changed rates. "
+          "Run `just check-prices` for the list. Check each rate against the maker's price page "
+          "and record its source and read date in `crates/count/prices/supplement.toml`.")
