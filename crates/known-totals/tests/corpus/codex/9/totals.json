@@ -1,0 +1,19 @@
+{
+  "01a01eed-8e00-7a62-b00b-2be544b589b6": {
+    "cache_read": 37417,
+    "cache_write_1h": 0,
+    "cache_write_5m": 4083,
+    "calls": 1,
+    "file_and_line": [
+      [
+        "sessions/2026/08/20/rollout-2026-08-20T11-28-00-01a01eed-8e00-7a62-b00b-2be544b589b6.jsonl",
+        7
+      ]
+    ],
+    "input_uncached": 42,
+    "nano_usd": 140197250,
+    "output": 3192,
+    "reasoning": 93,
+    "rule": "Count each listed reply once at its final line. Sum its requests at their model prices on that day. Reasoning is part of output."
+  }
+}
