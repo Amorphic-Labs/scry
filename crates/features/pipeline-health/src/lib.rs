@@ -343,16 +343,13 @@ fn outcome_metric(outcome: Outcome, description: &str) -> MetricDef {
     }
 }
 
-/// `pipeline.orphan_forks`: Claude Code forked sessions whose original scry never captured. A
-/// fork's copied lines write only its session row, and the original's lines write the rest, so such
-/// a fork is a known gap, not an error.
+/// `pipeline.orphan_forks`: Usage can recover copied calls when session details cannot.
 fn orphan_forks() -> MetricDef {
     let tenant_and_range = tenant_and_range_sql();
     MetricDef {
         id: "pipeline.orphan_forks".parse().expect("a valid metric id"),
         description: "Forked sessions whose original session scry never captured, by when the \
-                      fork started: a known gap, since a fork's copied lines stand in for the \
-                      original's and are kept only as the fork's session, not an error."
+                      fork started. Session pages can omit calls that Usage totals include."
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([harness_dimension()]),

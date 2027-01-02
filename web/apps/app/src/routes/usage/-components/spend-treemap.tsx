@@ -1,4 +1,3 @@
-import { getCostliestSessionsQueryOptions } from "@scry/api/endpoints/usage-cost/usage-cost";
 import type { CostliestSessionsOutput } from "@scry/api/model";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -24,10 +23,11 @@ import { useHasShown } from "#/lib/has-shown";
 import { harnessName } from "#/lib/harness";
 import { queryPanelState } from "#/lib/query-panel-state";
 import { givenName } from "#/lib/session-name";
-import { SLOW_READ } from "#/lib/slow-read";
-import { windowQueryOptions } from "#/lib/time-range";
 import type { TimeWindow } from "#/lib/time-range";
 import { DiagramSkeleton } from "./diagram-skeleton";
+
+import { costliestSessionsOptions } from "./usage-queries";
+import type { RankingWindow } from "./usage-queries";
 
 type MapTree = CostliestSessionsOutput["items"][number];
 
@@ -76,6 +76,7 @@ function buildRoot(
 }
 
 interface SpendTreemapProps {
+  rankings: RankingWindow | null | undefined;
   timeWindow: TimeWindow;
   nowMs: number;
   /** The range's money per billing kind, for the remainder outside the listed trees. */
@@ -97,21 +98,13 @@ function emptyMessageOf(
  * repository zooms into its sessions; clicking a session opens it. Its caller keys it by the basis,
  * so a new basis opens on every repository.
  */
-export function SpendTreemap({ timeWindow, nowMs, rangeAmounts }: SpendTreemapProps) {
+export function SpendTreemap({ rankings, timeWindow, nowMs, rangeAmounts }: SpendTreemapProps) {
   const basis = useSpendBasis();
   const [path, setPath] = useState<readonly string[]>([]);
   const [ref, hasShown] = useHasShown();
   const trees = useQuery({
-    ...windowQueryOptions({ range: timeWindow.range, compare: "off" }, nowMs, (span) => ({
-      ...getCostliestSessionsQueryOptions({
-        ...span,
-        limit: MAP_TREE_COUNT,
-        rank_by: basis,
-        tree: true,
-      }),
-      meta: SLOW_READ,
-    })),
-    enabled: hasShown,
+    ...costliestSessionsOptions(timeWindow, nowMs, basis, rankings, MAP_TREE_COUNT),
+    enabled: hasShown && rankings !== undefined,
   });
   const rows = trees.data?.data.items ?? null;
   const root =

@@ -245,6 +245,9 @@ test(
     expect(within(looks).getByText(/^2 turn_context records that don't parse/u)).toBeTruthy();
     expect(within(looks).getByText(/^3 forked sessions whose original/u)).toBeTruthy();
     expect(
+      within(looks).getByText(/Session pages can omit calls that Usage totals include\./u),
+    ).toBeTruthy();
+    expect(
       within(looks).getByText(/^51 model calls no OTel record reached.*agent was down$/u),
     ).toBeTruthy();
     // Codex's calls are matched by session and model, which the item says.

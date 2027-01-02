@@ -14,7 +14,6 @@ import {
 import { Composition } from "./-home/composition";
 import { HOME_GROUPS, HOME_GROUP_KEYS, HOME_METRIC_KEYS } from "./-home/home-trend";
 import { createFileRoute } from "@tanstack/react-router";
-import { DEFAULT_SPEND_BASIS } from "#/lib/billing";
 import { prefetchHistoryImport } from "#/lib/history-import";
 import { rangeSpan, searchCompare, searchRange, useTimeWindow } from "#/lib/time-range";
 import { prefetchZoned, useMetricTimeZone } from "#/lib/time-zone";
@@ -54,7 +53,6 @@ export const Route = createFileRoute("/")({
     const nowMs = Date.now();
     prefetchHistoryImport(queryClient);
     prefetchHomeZoneFree(queryClient, timeWindow, nowMs, {
-      basis: deps.basis ?? DEFAULT_SPEND_BASIS,
       isPreload: preload,
     });
     // The figures are cut in the zone, so their reads wait for the install's zones; the page

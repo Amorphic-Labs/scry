@@ -1,7 +1,7 @@
 import { folderName } from "#/lib/folder-name";
 import { modelName } from "#/lib/model-name";
 import type { CostliestSessionsOutput } from "@scry/api/model";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties } from "react";
 import { useState } from "react";
 import ChevronRightIcon from "lucide-react/icons/chevron-right";
@@ -28,9 +28,13 @@ import { SessionName } from "#/components/session-name";
 import { SpendAmount } from "#/components/spend-amount";
 import { givenName } from "#/lib/session-name";
 import { Swatch } from "#/components/ui/swatch";
-import { figureAnswer } from "#/routes/usage/-components/usage-queries";
+import {
+  figureAnswer,
+  costliestSessionsOptions,
+  rankingWindow,
+} from "#/routes/usage/-components/usage-queries";
 import { billingAmounts } from "#/routes/usage/-components/usage-data";
-import { HOME_SESSION_ROW_COUNT, costliestTreesOptions, useHomeFigures } from "./home-queries";
+import { HOME_SESSION_ROW_COUNT, useHomeFigures } from "./home-queries";
 
 /** A row's bar width, which its `w-(--w)` class reads. */
 interface ShareStyle extends CSSProperties {
@@ -53,21 +57,20 @@ export function CostliestBlock({ timeWindow, nowMs, timeZone }: CostliestBlockPr
   const basis = useSpendBasis();
   const isNarrow = useIsBelow("lg");
   const [ref, hasShown] = useHasShown();
-  // A newly picked basis's rows replace these in place once they load, so a switch shifts nothing.
+  const figures = useHomeFigures(timeWindow, nowMs, timeZone);
+  const rankings = rankingWindow(figures, timeZone);
   const trees = useQuery({
-    ...costliestTreesOptions(timeWindow, nowMs, basis),
-    enabled: !isNarrow || hasShown,
-    placeholderData: keepPreviousData,
+    ...costliestSessionsOptions(timeWindow, nowMs, basis, rankings, HOME_SESSION_ROW_COUNT),
+    enabled: (!isNarrow || hasShown) && (timeZone === undefined || rankings !== undefined),
   });
   const importing = useImportingMessage();
   const rows = trees.data?.data.items ?? null;
-  const figures = useHomeFigures(timeWindow, nowMs, timeZone);
   const spend = figures.data && figureAnswer(figures.data.data, "spend").current.total;
   const total = spend && basisAmount(billingAmounts(spend), basis);
   const amounts =
     rows?.map((row) => basisAmount(dollarAmounts(row.cost_estimated_nano_usd), basis)) ?? [];
   const top = amounts.slice(0, 3).reduce((sum, amount) => sum + amount, 0);
-  // Only a fixed range guarantees the slower tree read covers the same span as the figures.
+  // A rolling range's list and total refresh one after the other, which would flicker the share.
   const hasShare =
     timeWindow.range.kind === "absolute" &&
     !trees.isPlaceholderData &&

@@ -1085,7 +1085,7 @@
       ]
     },
     {
-      "description": "Forked sessions whose original session scry never captured, by when the fork started: a known gap, since a fork's copied lines stand in for the original's and are kept only as the fork's session, not an error.",
+      "description": "Forked sessions whose original session scry never captured, by when the fork started. Session pages can omit calls that Usage totals include.",
       "dimensions": [
         {
           "class": "meta",

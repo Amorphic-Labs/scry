@@ -4776,7 +4776,7 @@
           "type": "Bool"
         }
       ],
-      "comment": "One row per model call in the range, with the idle gap since its session's previous call ended. The previous call comes from its session's whole history before the range's end, its stop line from its session at any time, and its OTel facets are read by the tenant and that end alone.",
+      "comment": "One row per model call in the range, with the idle gap since its session's previous call ended. The previous call comes from its session's whole history before the range's end, its stop line from its session at any time, and its OTel facets are read by the tenant and that end alone. Saved SQL and SQL monitors can miss calls that Usage recovers from a fork when its original is missing.",
       "engine": "View",
       "name": "llm_call_idle_gaps",
       "sorting_key": ""
@@ -4914,7 +4914,7 @@
           "type": "Nullable(UInt64)"
         }
       ],
-      "comment": "One row per model call in the range, with who and what it is attributed to, and how long it took. It reads its sessions' newest batch headers at any time.",
+      "comment": "One row per model call in the range, with who and what it is attributed to, and how long it took. It reads its sessions' newest batch headers at any time. Saved SQL and SQL monitors can miss calls that Usage recovers from a fork when its original is missing.",
       "engine": "View",
       "name": "llm_calls",
       "sorting_key": ""
@@ -5122,7 +5122,7 @@
           "type": "Nullable(UInt64)"
         }
       ],
-      "comment": "One row per priced line of a model call in the range: the call's own usage, or each Claude Code usage.iterations entry at its own model, priced at the prices in force on its day. It reads its sessions' newest batch headers at any time.",
+      "comment": "One row per priced line of a model call in the range: the call's own usage, or each Claude Code usage.iterations entry at its own model, priced at the prices in force on its day. It reads its sessions' newest batch headers at any time. Saved SQL and SQL monitors can miss calls that Usage recovers from a fork when its original is missing.",
       "engine": "View",
       "name": "llm_usage_lines",
       "sorting_key": ""

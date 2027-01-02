@@ -8,6 +8,7 @@ import {
 import { getListSessionsMockHandler } from "@scry/api/endpoints/sessions/sessions.msw";
 import {
   getCostliestSessionsUrl,
+  getUsageFiguresQueryKey,
   getUsageFiguresUrl,
 } from "@scry/api/endpoints/usage-cost/usage-cost";
 import {
@@ -326,6 +327,8 @@ interface ServeMetricsOptions {
   readonly groupingUsage?: SyntheticUsage;
   /** When the tenant's first call line happened, from the compared period's end; null when absent. */
   readonly firstLineAt?: (comparedTo: string | null) => string | null;
+  /** The count the figures name. */
+  readonly table?: () => string;
 }
 
 /**
@@ -361,6 +364,7 @@ function serveMetrics(
     previousHeadlines = headlines,
     groupingUsage = usage,
     firstLineAt = () => null,
+    table = () => "1",
   }: ServeMetricsOptions = {},
 ) {
   server.use(
@@ -426,7 +430,7 @@ function serveMetrics(
                   ),
                 },
         })),
-        table: "1",
+        table: table(),
         first_line_at: firstLineAt(compared?.to ?? null),
       };
     }),
@@ -1317,8 +1321,10 @@ test(
   async () => {
     serveMetrics(USAGE);
     let hasReadPlanValue = false;
+    let pinned: string | null = null;
     server.use(
       http.get(SESSIONS_PATH, ({ request }) => {
+        pinned = new URL(request.url).searchParams.get("table");
         if (new URL(request.url).searchParams.get("rank_by") !== "plan_value") {
           return HttpResponse.json(ranked([SESSION]));
         }
@@ -1334,6 +1340,7 @@ test(
     const panel = session.closest("section");
     if (panel === null) throw new Error("the sessions have no panel");
 
+    expect(pinned).toBe("1");
     // The panel has no switch of its own: it follows the basis in the URL.
     expect(within(panel).queryByText("Plan value")).toBeNull();
     act(() => {
@@ -1346,6 +1353,122 @@ test(
     });
 
     expect(screen.getByRole("link", { name: `Claude Code: ${SESSION.title}` })).toBeDefined();
+  },
+);
+
+test(
+  "new figures keep the listed costs on screen until those of the same count load",
+  RENDER_TIMEOUT,
+  async () => {
+    let table = "1";
+    serveMetrics(USAGE, { table: () => table });
+    const router = usageRouter();
+    const reads: string[] = [];
+    let answerFigures = () => {};
+    const listsShown = new Promise<void>((resolve) => {
+      answerFigures = resolve;
+    });
+    const repository = {
+      kind: "repository",
+      repository: "git.larkspur.example/larkspur/tern-api",
+      session_count: 1,
+      cost_estimated_nano_usd: SESSION.cost_estimated_nano_usd,
+      cost_usd: SESSION.cost_usd,
+      unpriced_line_count: 0,
+    } as const;
+    server.use(
+      http.get("*/api/v0/usage/:list", async ({ request, params: { list } }) => {
+        if (list === "figures") await listsShown;
+        if (list !== "sessions" && list !== "work") return undefined;
+        const search = new URL(request.url).searchParams;
+        reads.push(`${list}${search.get("tree") ?? ""} ${search.get("table") ?? "unpinned"}`);
+        if (search.get("table") !== "1") return new Promise<never>(() => undefined);
+        return HttpResponse.json(
+          list === "work" ? { ...ranked([repository]), is_truncated: false } : ranked([SESSION]),
+        );
+      }),
+    );
+    const client = renderRouter(router);
+    await screen.findByRole("heading", { name: "Spend map" });
+    answerFigures();
+    await screen.findByRole("link", { name: `Claude Code: ${SESSION.title}` });
+    await screen.findByRole("button", { name: "larkspur/tern-api" });
+    await waitFor(() => {
+      expect(reads.toSorted()).toEqual(["sessions 1", "sessionstrue 1", "work 1"]);
+    });
+    const map = screen.getByRole("heading", { name: "Spend map" }).closest("section");
+    expect(map?.querySelector("nav")).not.toBeNull();
+
+    table = "2";
+    act(() => {
+      void client.invalidateQueries();
+    });
+    await waitFor(() => {
+      // The first count's lists are not read again.
+      expect(reads.slice(3).toSorted()).toEqual(["sessions 2", "sessionstrue 2", "work 2"]);
+    });
+
+    expect(screen.getByRole("link", { name: `Claude Code: ${SESSION.title}` })).toBeDefined();
+    expect(screen.getByRole("button", { name: "larkspur/tern-api" })).toBeDefined();
+    expect(map?.querySelector("nav")).not.toBeNull();
+  },
+);
+
+test("the lists still load when the figures fail", RENDER_TIMEOUT, async () => {
+  serveMetrics(USAGE);
+  server.use(
+    http.get("*/api/v0/usage/figures", () => HttpResponse.json(null, { status: 500 })),
+    http.get(SESSIONS_PATH, () => HttpResponse.json(ranked([SESSION]))),
+  );
+  renderRouter(usageRouter());
+
+  expect(
+    await screen.findByRole("link", { name: `Claude Code: ${SESSION.title}` }, { timeout: 15_000 }),
+  ).toBeDefined();
+});
+
+test(
+  "a list whose count the server dropped loads with new figures, which are read once",
+  RENDER_TIMEOUT,
+  async () => {
+    let figureReads = 0;
+    serveMetrics(USAGE, {
+      table: () => {
+        figureReads += 1;
+        return String(figureReads);
+      },
+    });
+    server.use(
+      http.get(SESSIONS_PATH, ({ request }) => {
+        const search = new URL(request.url).searchParams;
+        if (search.get("rank_by") !== "spent" || search.get("table") === "2") {
+          return HttpResponse.json(ranked(search.get("rank_by") === "spent" ? [SESSION] : []));
+        }
+        return HttpResponse.json(
+          {
+            type: "/problems/table-gone",
+            title: "Usage table gone",
+            status: 410,
+            detail: "Read the latest usage without `table`.",
+          },
+          { status: 410, headers: { "content-type": "application/problem+json" } },
+        );
+      }),
+    );
+    const router = usageRouter();
+    const client = renderRouter(router);
+    await screen.findByText(/^No sessions/u);
+    // The figures have aged past the time a read counts as fresh.
+    await client.invalidateQueries({
+      queryKey: getUsageFiguresQueryKey(),
+      refetchType: "none",
+    });
+    act(() => {
+      router.history.push("/usage?basis=spent");
+    });
+
+    await screen.findByRole("link", { name: `Claude Code: ${SESSION.title}` });
+    expect(figureReads).toBe(2);
   },
 );
 

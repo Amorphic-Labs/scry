@@ -1,9 +1,5 @@
 import { getListSessionsQueryOptions } from "@scry/api/endpoints/sessions/sessions";
 import { listSessionsParamsLimitMax } from "@scry/api/model";
-import { getCostliestSessionsQueryOptions } from "@scry/api/endpoints/usage-cost/usage-cost";
-import type { CostliestSessionsQueryResult } from "@scry/api/endpoints/usage-cost/usage-cost";
-import type { SpendBasis } from "#/lib/billing";
-import { SLOW_READ } from "#/lib/slow-read";
 import { quotaHintOptions } from "#/routes/usage/-components/quota-queries";
 import { noop } from "@tanstack/react-query";
 import { isBelow, isPhoneViewport } from "#/lib/breakpoints";
@@ -21,10 +17,6 @@ import {
   useUsageFigures,
 } from "#/routes/usage/-components/usage-queries";
 import type { FiguresQuery } from "#/routes/usage/-components/usage-queries";
-
-type CostliestSessionsOptions = ReturnType<
-  typeof getCostliestSessionsQueryOptions<CostliestSessionsQueryResult>
->;
 
 /** Home compares nothing, so its range-shaped reads ask for no compared period. */
 function uncompared(timeWindow: TimeWindow): TimeWindow {
@@ -64,26 +56,6 @@ export function linkedSessionsOptions(
 /** Recent and costliest sessions share a row count so the two lists line up. */
 export const HOME_SESSION_ROW_COUNT = 12;
 
-/**
- * The root sessions whose trees cost the most of `basis` in the range, each with its tree's own and
- * rebuild cost.
- */
-export function costliestTreesOptions(
-  timeWindow: TimeWindow,
-  nowMs: number,
-  basis: SpendBasis,
-): CostliestSessionsOptions {
-  return windowQueryOptions(uncompared(timeWindow), nowMs, (span) => ({
-    ...getCostliestSessionsQueryOptions({
-      ...span,
-      limit: HOME_SESSION_ROW_COUNT,
-      rank_by: basis,
-      tree: true,
-    }),
-    meta: SLOW_READ,
-  }));
-}
-
 /** The chart takes the largest page with live sessions first. The list takes the newest roots. */
 export function homeSessionsOptions(
   timeWindow: TimeWindow,
@@ -110,7 +82,7 @@ export function prefetchHomeZoneFree(
   queryClient: QueryClient,
   timeWindow: TimeWindow,
   nowMs: number,
-  { basis, isPreload }: { basis: SpendBasis; isPreload: boolean },
+  { isPreload }: { isPreload: boolean },
 ): void {
   // Hover warms only the shared figures. The timeline reads sessions when it comes into view.
   if (isPreload) return;
@@ -123,9 +95,6 @@ export function prefetchHomeZoneFree(
   // On phones the quota and session panels start their reads when scrolled into view.
   if (isBelow("lg")) return;
   void queryClient.query({ ...quotaHintOptions(), staleTime: "static" }).catch(noop);
-  void queryClient
-    .query({ ...costliestTreesOptions(timeWindow, nowMs, basis), staleTime: "static" })
-    .catch(noop);
 }
 
 /** Starts Home's reads cut in `timeZone`, without awaiting them (web/STYLE.md Router 7). */

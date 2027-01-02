@@ -151,7 +151,7 @@ export function lookItems({
           label: "Fork without original",
           source: "sessions",
           detail: (count) =>
-            `${formatCount(count)} forked sessions whose original scry never captured: a known gap, since a fork's copied lines stand in for the original's`,
+            `${formatCount(count)} forked ${count === 1 ? "session" : "sessions"} whose original is missing. Session pages can omit calls that Usage totals include.`,
         })),
     ...(calls === null
       ? []

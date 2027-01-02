@@ -96,13 +96,18 @@ impl SqlSchema {
                      name,
                      engine,
                      sorting_key,
-                     comment,
-                 }| SqlTable {
+                     mut comment,
+                 }| {
+                    if matches!(name.as_str(), "llm_usage_lines" | "llm_calls" | "llm_call_idle_gaps") {
+                        comment.push_str(" Saved SQL and SQL monitors can miss calls that Usage recovers from a fork when its original is missing.");
+                    }
+                    SqlTable {
                     columns: by_table.remove(&name).unwrap_or_default(),
                     name,
                     engine,
                     sorting_key,
                     comment: (!comment.is_empty()).then_some(comment),
+                    }
                 },
             )
             .collect();
@@ -150,6 +155,27 @@ mod tests {
             })
             .collect();
         assert_eq!(names, [("a", vec!["y", "x"]), ("b", vec!["z"])]);
+    }
+
+    #[test]
+    fn the_sql_library_explains_why_the_same_range_can_cost_less() {
+        let schema = SqlSchema::new(
+            vec![ReadableTable {
+                name: "llm_usage_lines".to_owned(),
+                engine: "View".to_owned(),
+                sorting_key: String::new(),
+                comment: "Priced lines.".to_owned(),
+            }],
+            vec![],
+        );
+        let comment = schema.tables[0]
+            .comment
+            .as_ref()
+            .expect("the view's description");
+        assert!(comment.contains("Priced lines."));
+        assert!(comment.contains("SQL monitors"));
+        assert!(comment.contains("fork"));
+        assert!(comment.contains("Usage"));
     }
 
     #[test]

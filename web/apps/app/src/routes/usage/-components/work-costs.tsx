@@ -36,6 +36,7 @@ import { useHasShown } from "#/lib/has-shown";
 import { failureOf, panelState } from "#/lib/refresh-failure";
 import type { TimeWindow } from "#/lib/time-range";
 import { SplitSpend } from "./split-spend";
+import type { RankingWindow } from "./usage-queries";
 import { workCostsOptions } from "./usage-queries";
 
 type WorkCost = WorkCostsOutput["items"][number];
@@ -152,6 +153,8 @@ const REPOSITORY_COLUMNS = [
 ] as const satisfies ReadonlyArray<Column<RepositoryColumnKey>>;
 
 interface RepositoryCostsPanelProps {
+  /** The count and interval of the page's figures: undefined while they load, null once they failed. */
+  rankings: RankingWindow | null | undefined;
   timeWindow: TimeWindow;
   nowMs: number;
   /** The range in words after a noun, such as "in the last 7 days", for the empty line. */
@@ -165,6 +168,7 @@ interface RepositoryCostsPanelProps {
  * range's cost. It reads once it shows.
  */
 export function RepositoryCostsPanel({
+  rankings,
   timeWindow,
   nowMs,
   inRange,
@@ -174,8 +178,8 @@ export function RepositoryCostsPanel({
   const [ref, hasShown] = useHasShown();
   const [openRepository, setOpenRepository] = useState<string | null>(null);
   const read = useQuery({
-    ...workCostsOptions(timeWindow, nowMs, { grouping: "repository", basis }),
-    enabled: hasShown,
+    ...workCostsOptions(timeWindow, nowMs, { grouping: "repository", basis, window: rankings }),
+    enabled: hasShown && rankings !== undefined,
   });
   const rows = read.data === undefined ? [] : workRows(read.data.data, "repository", basis);
   const { sort, headerSort } = useColumnSort<RepositoryColumnKey>({
@@ -247,6 +251,7 @@ export function RepositoryCostsPanel({
       {!isPending && rows.length === 0 && <TableEmpty>No calls {inRange}</TableEmpty>}
       {openRepository !== null && (
         <RepositorySheet
+          rankings={rankings}
           repository={openRepository}
           timeWindow={timeWindow}
           nowMs={nowMs}
@@ -273,6 +278,7 @@ const BRANCH_COLUMNS = [
 ] as const satisfies ReadonlyArray<Column<BranchColumnKey>>;
 
 interface RepositorySheetProps {
+  rankings: RankingWindow | null | undefined;
   repository: string;
   timeWindow: TimeWindow;
   nowMs: number;
@@ -287,14 +293,31 @@ interface RepositorySheetProps {
  * refresh keeps the rows shown without them, and so does a refresh whose two reads land apart. A
  * cut read says what it left out.
  */
-function RepositorySheet({ repository, timeWindow, nowMs, basis, onClose }: RepositorySheetProps) {
+function RepositorySheet({
+  rankings,
+  repository,
+  timeWindow,
+  nowMs,
+  basis,
+  onClose,
+}: RepositorySheetProps) {
   // Focus opens on the header, so a sort button doesn't open ringed.
   const headerRef = useRef<HTMLDivElement>(null);
   const branchRead = useQuery(
-    workCostsOptions(timeWindow, nowMs, { grouping: "branch", basis, repository }),
+    workCostsOptions(timeWindow, nowMs, {
+      grouping: "branch",
+      basis,
+      repository,
+      window: rankings,
+    }),
   );
   const pullRequestRead = useQuery(
-    workCostsOptions(timeWindow, nowMs, { grouping: "pull_request", basis, repository }),
+    workCostsOptions(timeWindow, nowMs, {
+      grouping: "pull_request",
+      basis,
+      repository,
+      window: rankings,
+    }),
   );
   const failure = failureOf([branchRead, pullRequestRead]);
   // A failed refresh keeps the rows shown under a warning; a read that never loaded is the error row.

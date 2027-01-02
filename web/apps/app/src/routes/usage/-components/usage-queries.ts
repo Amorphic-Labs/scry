@@ -22,7 +22,7 @@ import { metricPagesQueryOptions } from "#/lib/metric-pages";
 import type { MetricOptions } from "#/lib/metric-reads";
 import { runningSessionsOptions } from "#/lib/running-sessions";
 import { LAST_HOUR, pairedWindowQueryOptions, windowQueryOptions } from "#/lib/time-range";
-import type { TimeWindow } from "#/lib/time-range";
+import type { ApiSpan, TimeWindow } from "#/lib/time-range";
 
 type CostliestSessionsOptions = ReturnType<
   typeof getCostliestSessionsQueryOptions<CostliestSessionsQueryResult>
@@ -181,6 +181,53 @@ export function figureAnswer(figures: UsageFiguresOutput, id: FigureId): UsageFi
   return figure;
 }
 
+/** The count and the actual interval of the figures a list adds up to. */
+export type RankingWindow = ApiSpan & { table: string; time_zone: string | undefined };
+
+/** The window `figures` read: undefined while they load, and null once they failed. */
+export function rankingWindow(
+  { data, isPending }: FiguresQuery,
+  timeZone: string | undefined,
+): RankingWindow | null | undefined {
+  if (data === undefined) return isPending ? undefined : null;
+  const { from, to } = figureAnswer(data.data, "spend").current.total;
+  return { from, to, table: data.data.table, time_zone: timeZone };
+}
+
+/**
+ * `optionsFor` over the figures' `window`, or over the range itself without one. New figures bring
+ * a new count, and with it a new key, so the rows shown stay until the next ones load: those of
+ * the same range and params, whatever their basis.
+ */
+function rankedOptions<TOptions extends CostliestSessionsOptions | WorkCostsOptions>(
+  timeWindow: TimeWindow,
+  nowMs: number,
+  window: RankingWindow | null | undefined,
+  optionsFor: (span: ApiSpan) => TOptions,
+): TOptions {
+  const ranged = windowQueryOptions(timeWindow, nowMs, optionsFor);
+  const shown = rowsKey(ranged.queryKey);
+  const options = {
+    ...ranged,
+    placeholderData: (rows: unknown, previous: { queryKey: QueryKey } | undefined) =>
+      previous !== undefined && rowsKey(previous.queryKey) === shown ? rows : undefined,
+  };
+  if (window === null || window === undefined) return options;
+  return {
+    ...options,
+    queryFn: optionsFor(window).queryFn,
+    queryKey: [...ranged.queryKey, window],
+    // A count never changes, and the server drops it after five minutes.
+    staleTime: "static",
+  };
+}
+
+/** A ranked read's key without its count and the basis it ranks by. */
+function rowsKey([path, params]: QueryKey): string {
+  const named = typeof params === "object" ? params : {};
+  return hashKey([path, { ...named, rank_by: undefined }]);
+}
+
 /**
  * The range's most expensive sessions by `basis`: the total (the default), money spent or plan
  * value.
@@ -189,9 +236,16 @@ export function costliestSessionsOptions(
   timeWindow: TimeWindow,
   nowMs: number,
   basis: SpendBasis,
+  window: RankingWindow | null | undefined,
+  treeLimit?: number,
 ): CostliestSessionsOptions {
-  return windowQueryOptions(timeWindow, nowMs, (span) => ({
-    ...getCostliestSessionsQueryOptions({ ...span, limit: SESSION_ROW_COUNT, rank_by: basis }),
+  return rankedOptions(timeWindow, nowMs, window, (span) => ({
+    ...getCostliestSessionsQueryOptions({
+      ...span,
+      limit: treeLimit ?? SESSION_ROW_COUNT,
+      rank_by: basis,
+      ...(treeLimit === undefined ? {} : { tree: true }),
+    }),
     meta: SLOW_READ,
   }));
 }
@@ -205,15 +259,17 @@ export function workCostsOptions(
   nowMs: number,
   {
     grouping,
+    window,
     basis,
     repository,
   }: {
+    window: RankingWindow | null | undefined;
     grouping: WorkCostsParams["group_by"];
     basis: SpendBasis;
     repository?: string;
   },
 ): WorkCostsOptions {
-  return windowQueryOptions(timeWindow, nowMs, (span) => ({
+  return rankedOptions(timeWindow, nowMs, window, (span) => ({
     ...getWorkCostsQueryOptions({
       ...span,
       group_by: grouping,
@@ -223,18 +279,6 @@ export function workCostsOptions(
     }),
     meta: SLOW_READ,
   }));
-}
-
-/** A costliest-sessions read's key without its basis: the range and window it reads. */
-function sessionsWindowKey(queryKey: QueryKey): string {
-  const params: unknown = queryKey[1];
-  if (typeof params !== "object" || params === null) return "";
-  return JSON.stringify(Object.entries(params).filter(([name]) => name !== "rank_by"));
-}
-
-/** Whether two costliest-sessions reads differ in nothing but the basis they rank by. */
-export function isSameSessionsWindow(a: QueryKey, b: QueryKey): boolean {
-  return sessionsWindowKey(a) === sessionsWindowKey(b);
 }
 
 /**

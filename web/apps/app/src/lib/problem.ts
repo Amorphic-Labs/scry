@@ -48,11 +48,18 @@ export function errorInfo(error: unknown): unknown {
   return typeof error === "object" && error !== null && "info" in error ? error.info : undefined;
 }
 
+/** Whether `error` is the server no longer holding the count a read named. */
+export function isTableGone(error: unknown): boolean {
+  const problem = Problem.safeParse(errorInfo(error));
+  return problem.success && problem.data.type === "/problems/table-gone";
+}
+
 /** The plain message for each problem the server names (`type`), as a failed panel shows it. */
 const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   "/problems/busy": "scry is busy. Try again in a moment.",
   "/problems/internal": "scry couldn't answer this.",
   "/problems/not-found": "Not found.",
+  "/problems/table-gone": "These figures are out of date. Refresh to update them.",
   "/problems/invalid-request": "scry couldn't read this request.",
   "/problems/validation": "scry couldn't read this request.",
 };

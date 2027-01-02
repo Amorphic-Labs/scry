@@ -156,6 +156,7 @@ async function renderPanel(client: QueryClient, url: string): Promise<void> {
   await renderInRouter(
     <QueryClientProvider client={client}>
       <RepositoryCostsPanel
+        rankings={null}
         timeWindow={TIME_WINDOW}
         nowMs={Date.parse("2026-11-11T12:00:00Z")}
         inRange="in the last 7 days"

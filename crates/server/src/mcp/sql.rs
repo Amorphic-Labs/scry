@@ -93,7 +93,8 @@ pub(super) fn query_sql_tool(_registry: &Registry, _time_zones: &TimeZones) -> T
              bytes in lowercase hex; another string's bytes that aren't UTF-8 read as U+FFFD. \
              ClickHouse refuses writes, other settings, raw_* and core_content_* tables, other \
              databases, the system tables besides tables and columns, and table functions that \
-             read a source.",
+             read a source. SQL views such as `llm_usage_lines` can miss calls that Usage \
+             recovers from a fork when its original is missing.",
             LIMITS.rows,
             LIMITS.timeout.as_secs()
         ),
@@ -169,6 +170,7 @@ mod tests {
         let description = query_sql_tool(&registry, &zones)
             .description
             .expect("a description");
+        assert!(description.contains("llm_usage_lines") && description.contains("fork"));
         for limit in ["5000 rows", "80000 bytes", "30 s"] {
             assert!(description.contains(limit), "{limit}: {description}");
         }

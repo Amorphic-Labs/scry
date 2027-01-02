@@ -111,8 +111,8 @@ import {
   FIGURE_IDS,
   MODEL_METRIC_IDS,
   costliestSessionsOptions,
+  rankingWindow,
   figureAnswer,
-  isSameSessionsWindow,
   metricTotalOptions,
   useUsageFigures,
 } from "./usage-queries";
@@ -769,16 +769,10 @@ export function UsagePage() {
   const [sessionsRef, hasSessionsShown] = useHasShown();
   const [quotaRef, hasQuotaShown] = useHasShown();
   const [extraRef, hasExtraShown] = useHasShown();
-  const sessionsOptions = costliestSessionsOptions(timeWindow, nowMs, basis);
+  const rankings = rankingWindow(figuresQuery, timeZone);
   const sessionsQuery = useQuery({
-    ...sessionsOptions,
-    enabled: hasSessionsShown,
-    // A newly picked basis's rows replace these in place once they load, so a switch shifts
-    // nothing; another range's rows never stand in for this one's.
-    placeholderData: (rows, previous) =>
-      previous !== undefined && isSameSessionsWindow(previous.queryKey, sessionsOptions.queryKey)
-        ? rows
-        : undefined,
+    ...costliestSessionsOptions(timeWindow, nowMs, basis, rankings),
+    enabled: hasSessionsShown && rankings !== undefined,
   });
   const lastHourQuery = useQuery({
     ...metricTotalOptions(LAST_HOUR, nowMs, "usage.cost_estimated"),
@@ -1083,6 +1077,7 @@ export function UsagePage() {
           <div data-width="half" className="flex min-w-0 flex-col">
             {/* Keyed by the basis, so a new basis opens on every repository. */}
             <SpendTreemap
+              rankings={rankings}
               key={basis}
               timeWindow={timeWindow}
               nowMs={nowMs}
@@ -1148,6 +1143,7 @@ export function UsagePage() {
           <div className="grid min-w-0 section-gap min-[1280px]:grid-cols-2">
             <div className="flex min-w-0 flex-col">
               <RepositoryCostsPanel
+                rankings={rankings}
                 timeWindow={timeWindow}
                 nowMs={nowMs}
                 inRange={inRange}
