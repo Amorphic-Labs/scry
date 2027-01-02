@@ -131,9 +131,10 @@ impl Written {
         });
         assert!(
             is_right,
-            "{what}, {} of {} sessions are wrong, as (counted, expected): {wrong:#?}",
+            "{what}, {} of {} sessions are wrong, as (counted, expected): {wrong:#?}; {}",
             wrong.len(),
-            self.totals.len()
+            self.totals.len(),
+            self.site.report()
         );
     }
 
