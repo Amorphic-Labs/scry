@@ -93,8 +93,13 @@ fn balances<'a>(
     let mut rises = Vec::new();
     let mut first_series = None;
     for reading in &list.totals {
+        // A restored reading at byte zero takes precedence over an implicit zero.
+        if reading.offset == 0 && reading.tokens == Tokens::default() {
+            previous.entry(reading.series).or_insert(reading);
+            continue;
+        }
         let prior = previous.insert(reading.series, reading);
-        if reading.offset == 0 {
+        if reading.offset == 0 || !reading.observed {
             continue;
         }
         let start = *first_series.get_or_insert(reading.offset);

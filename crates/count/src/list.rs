@@ -77,6 +77,7 @@ pub(crate) struct SessionTotal {
     pub offset: u64,
     pub series: LlmCallId,
     pub at: i64,
+    pub observed: bool,
     pub model: ModelId,
     pub tokens: Tokens,
 }
@@ -299,6 +300,7 @@ impl CallList {
                             offset,
                         },
                     source: UsageSource::Unlisted,
+                    is_finished,
                     model,
                     tokens,
                     ..
@@ -308,6 +310,7 @@ impl CallList {
                             offset,
                             series,
                             at,
+                            observed: is_finished,
                             model,
                             tokens,
                         });

@@ -120,9 +120,9 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
             },
             None,
         )?;
-        let reading = |at, offset, model, tokens| CallLine {
+        let reading = |time, offset, model, tokens| CallLine {
             session,
-            at,
+            at: time,
             holds: Held::Model(ModelCallLine {
                 position: None,
                 id: CallKey::RunningTotal { call, offset },
@@ -130,7 +130,8 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
                 tokens,
                 reasoning: 0,
                 parts: Box::default(),
-                is_finished: true,
+                // Without an observation time this is just a starting balance.
+                is_finished: at.is_some(),
                 origin: LineOrigin::Own,
                 source: UsageSource::Unlisted,
                 speed: None,

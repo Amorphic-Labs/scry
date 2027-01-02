@@ -84,7 +84,9 @@ impl CellView {
     /// The day this usage belongs to in the selected zone. An unexplained balance or
     /// a rise across local midnight has only an observation time.
     pub fn day_in(&self, zone: &impl TimeZone) -> Option<NaiveDate> {
-        if self.source == UsageSource::Unexplained {
+        if self.source == UsageSource::Unexplained
+            || self.source == UsageSource::WorkedOut && self.since.is_none()
+        {
             return None;
         }
         let day = DateTime::from_timestamp(self.quarter.checked_mul(900)?, 0)?

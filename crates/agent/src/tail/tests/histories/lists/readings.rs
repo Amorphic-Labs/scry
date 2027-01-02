@@ -143,6 +143,25 @@ async fn a_restored_total_counts_only_the_rise_and_a_new_series_has_no_day() {
 }
 
 #[tokio::test]
+async fn an_untimed_header_does_not_turn_a_restored_total_into_new_work() {
+    let name = HarnessName::ClaudeCode;
+    let history = import(
+        name,
+        &[
+            json!({"type":"system","sessionId":"a"}),
+            total(100),
+            json!({"type":"system","sessionId":"a","timestamp":AFTER}),
+            total(117),
+        ],
+    )
+    .await;
+    let counted = table(&history.records);
+    let calls = counted.calls(session_id(name, "a"));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].sum.tokens[0], 17);
+}
+
+#[tokio::test]
 async fn only_the_recorded_reply_has_a_day_when_the_readings_straddle_local_midnight() {
     let kathmandu = FixedOffset::east_opt(20700).expect("Nepal");
     for (name, lines) in [
@@ -192,6 +211,15 @@ async fn only_the_recorded_reply_has_a_day_when_the_readings_straddle_local_midn
         );
         let normalizers = normalizers();
         let last = history.records.last().expect("a total").readable();
+        if name == HarnessName::Codex {
+            let partial = table(std::slice::from_ref(last.as_ref()));
+            let partial_calls = partial.calls(session_id(name, "a"));
+            let balance = partial_calls
+                .iter()
+                .find(|c| c.cell.source == UsageSource::WorkedOut)
+                .expect("a rise without its earlier record");
+            assert_eq!(balance.cell.day_in(&Utc), None);
+        }
         let rows = test_util::rows(&normalizers, &last);
         assert_ne!(rows, [] as [CoreRow; 0]);
         assert!(rows.iter().all(|row| row.header().ts == rise.at));
