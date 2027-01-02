@@ -90,6 +90,31 @@ fn a_report_of_an_unreadable_sdk_store_counts_as_a_malformed_run() {
 }
 
 #[test]
+fn fixed_updates_keep_turn_totals_without_inventing_requests() {
+    let readers = GrokBuild.normalizers();
+    for index in 1..=5 {
+        let text = fs::read_to_string(format!(
+            "../../known-totals/tests/corpus/grok-build/{index}.jsonl"
+        ))
+        .expect("fixed updates");
+        let mut ctx = FileContext::default();
+        let mut turns = std::collections::BTreeSet::new();
+        for line in text.lines() {
+            let raw = update(&mut ctx, line);
+            assert_eq!(test_util::outcome(&readers, &raw), RecordOutcome::Mapped);
+            for row in test_util::rows(&readers, &raw) {
+                assert!(!matches!(row, CoreRow::LlmCall(_)));
+                if let CoreRow::TurnEnd(end) = row {
+                    assert!(end.header.attributes.contains_key("grok-build.model_calls"));
+                    assert!(turns.insert(end.turn_id));
+                }
+            }
+        }
+        assert_eq!(turns.len(), index);
+    }
+}
+
+#[test]
 fn only_request_events_count_usage_and_they_join_by_index() {
     let readers = GrokBuild.normalizers();
     let mut ctx = FileContext::default();

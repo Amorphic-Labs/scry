@@ -180,6 +180,59 @@ fn codex() -> Vec<Event> {
     events
 }
 
+// Sum the requests chosen in the transcript fixture and the two join-check threads.
+// The join check's gpt-test has no list price. Claude's fixture uses Opus throughout.
+fn fixture_totals(name: HarnessName) -> BTreeMap<SessionId, Totals> {
+    use scry_harness_claude_code::fixture::{AGENT_ID, SESSION_ID};
+    let counts = match name {
+        HarnessName::ClaudeCode => [
+            (SESSION_ID, 2, [5, 9_000, 0, 9_450, 360]),
+            (AGENT_ID, 1, [5, 4_000, 300, 0, 80]),
+        ],
+        HarnessName::Codex => [
+            ("thread-1", 6, [12_985, 112_512, 0, 0, 267]),
+            ("thread-2", 6, [15_400, 97_024, 0, 0, 317]),
+        ],
+    };
+    counts
+        .into_iter()
+        .map(
+            |(
+                session,
+                calls,
+                [
+                    input_uncached,
+                    cache_read,
+                    cache_write_5m,
+                    cache_write_1h,
+                    output,
+                ],
+            )| {
+                let tokens = Tokens {
+                    input_uncached,
+                    cache_read,
+                    cache_write_5m,
+                    cache_write_1h,
+                    output,
+                };
+                let cost_nano_usd = match name {
+                    HarnessName::ClaudeCode => Model::Opus.cost_nano_usd(&tokens, 0),
+                    HarnessName::Codex => 0,
+                };
+                (
+                    session_id(name, session),
+                    Totals {
+                        calls,
+                        tokens,
+                        reasoning: 0,
+                        cost_nano_usd,
+                    },
+                )
+            },
+        )
+        .collect()
+}
+
 const SEED: &str = "SCRY_ORDER_SEED";
 
 #[tokio::test]
@@ -196,6 +249,8 @@ async fn file_and_hook_order_preserves_the_timeline_and_live_state() {
         events.sort_by_key(|event| event.at);
         let ordered: Vec<_> = (0..events.len()).collect();
         let reference = play(name, harness, &events, &ordered, ordered.len()).await;
+        let expected = fixture_totals(name);
+        assert_eq!(reference.totals, expected);
         let sessions = &reference.sessions;
         assert_eq!(sessions.len(), 2);
         assert!(reference.totals.keys().eq(sessions.keys()));
@@ -213,7 +268,7 @@ async fn file_and_hook_order_preserves_the_timeline_and_live_state() {
             println!("{name:?} {SEED}={seed}");
             let (order, restart) = shuffled(&events, seed);
             let actual = play(name, harness, &events, &order, restart).await;
-            assert_eq!(actual.totals, reference.totals);
+            assert_eq!(actual.totals, expected);
             assert_eq!(actual.sessions, reference.sessions);
             assert_eq!(actual.links, reference.links);
             assert_eq!(actual.rows.len(), reference.rows.len());

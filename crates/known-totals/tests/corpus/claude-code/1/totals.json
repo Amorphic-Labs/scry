@@ -1,0 +1,36 @@
+{
+  "01a01e6a-a260-7c67-afba-a2eefb32555e": {
+    "cache_read": 43870,
+    "cache_write_1h": 1522,
+    "cache_write_5m": 1784,
+    "calls": 1,
+    "file_and_line": [
+      [
+        "projects/-work-demo/01a01e6a-a260-7c67-afba-a2eefb32555e.jsonl",
+        5
+      ]
+    ],
+    "input_uncached": 677,
+    "nano_usd": 90498000,
+    "output": 2896,
+    "reasoning": 1073,
+    "rule": "Count each listed reply once at its final line. Sum its requests at their model prices on that day. Reasoning is part of output."
+  },
+  "a0b331645445bcd27": {
+    "cache_read": 58881,
+    "cache_write_1h": 8764,
+    "cache_write_5m": 1688,
+    "calls": 1,
+    "file_and_line": [
+      [
+        "projects/-work-demo/01a01e6a-a260-7c67-afba-a2eefb32555e/subagents/agent-a0b331645445bcd27.jsonl",
+        3
+      ]
+    ],
+    "input_uncached": 778,
+    "nano_usd": 3211410,
+    "output": 1162,
+    "reasoning": 1032,
+    "rule": "Count each listed reply once at its final line. Sum its requests at their model prices on that day. Reasoning is part of output."
+  }
+}
