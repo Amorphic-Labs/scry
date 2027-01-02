@@ -16,7 +16,9 @@ use scry_feature_sessions::{
     SESSION_FACTS_READS, session_facts_insert_sql, session_roots, stale_session_facts_sql,
 };
 use scry_pipeline::envelope::OVERSIZED;
-use scry_pipeline::{FileLine, LinkInput, Linker, RawLines, RawSignal, Related, SessionLines};
+use scry_pipeline::{
+    FileLine, LinkInput, Linker, RawLines, RawRecord, RawSignal, Related, SessionLines,
+};
 use scry_query::{
     CALL_LINES_CONSUMER, CALL_LINES_READS, CALL_LINES_VERSION, SAMPLE_REACH_DAYS,
     SESSION_STEPS_CONSUMER, SESSION_STEPS_READS, SESSION_STEPS_VERSION, SESSIONS_PARAM_SQL,
@@ -153,6 +155,26 @@ impl<'a> FileMessages<'a> {
         ends.sort_unstable();
         ends.dedup();
         ends
+    }
+
+    /// `session`'s lines in `records`, a message's own record kept at its offset over an earlier
+    /// copy. A line captured twice can write its row from the later record: a fork's line can share
+    /// its `event_id` with the original's, whose row then stands for the first copy when one pass
+    /// reads both sessions, and not for the next copy read without the original.
+    fn lines(&self, session: SessionId, mut records: Vec<RawRecord>) -> SessionLines {
+        let named: BTreeSet<RawRef> = self
+            .messages
+            .iter()
+            .map(|message| message.header.raw_ref)
+            .collect();
+        let is_named = |record: &RawRecord| named.contains(&record.raw_ref());
+        let offsets: BTreeSet<Option<u64>> = records
+            .iter()
+            .filter(|record| is_named(record))
+            .map(RawRecord::file_offset)
+            .collect();
+        records.retain(|record| is_named(record) || !offsets.contains(&record.file_offset()));
+        SessionLines::new(session, records)
     }
 
     /// A message whose line `lines` lack or keep from another record, if any, so a record no
@@ -1383,7 +1405,7 @@ impl LinkConsumer {
         let Some(read) = read else {
             return Ok(None);
         };
-        let lines = SessionLines::new(session, read.records);
+        let lines = file.lines(session, read.records);
         let Some(gap) = file.window_gap(&lines, *range.offsets.end()) else {
             return Ok(Some(RangeLines {
                 lines,
@@ -1402,7 +1424,7 @@ impl LinkConsumer {
         let Some(read) = read else {
             return Ok(None);
         };
-        let lines = SessionLines::new(session, read.records);
+        let lines = file.lines(session, read.records);
         if let Some(message) = file.unkept_message(&lines) {
             return Err(LinkUnitError::MissingRawLine {
                 raw_ref: message.header.raw_ref,
@@ -2795,7 +2817,6 @@ pub(crate) fn now() -> DateTime<Utc> {
 
 #[cfg(test)]
 mod tests {
-    use scry_pipeline::RawRecord;
     use scry_pipeline::envelope::OFFSET;
     use scry_schema::{
         EventId, MetricPoint, PointValue, SessionId, SessionMetricRow, StepStatus, TenantId,

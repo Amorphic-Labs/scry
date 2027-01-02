@@ -14173,6 +14173,73 @@ async fn a_turn_with_a_missing_raw_line_fails() {
     );
 }
 
+// A line captured twice whose message row names the later record links as if it named the first.
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_turn_whose_row_names_a_later_copy_of_its_line_links() {
+    let database = DedicatedDatabase::new("run-hash-later-copy");
+    let WrittenTurns {
+        linking,
+        ids,
+        entry,
+    } = two_written_turns(&database, in_read_order).await;
+    let turn = TurnId::from_bytes([3; 16]);
+    let lines = two_turns();
+    let prompt = &lines[4];
+    let client = client_on(&database);
+    client
+        .query(
+            "INSERT INTO raw_otel_logs (Timestamp, ResourceAttributes, LogAttributes, Body) \
+             SELECT Timestamp + toIntervalSecond(10), ResourceAttributes, LogAttributes, Body \
+             FROM raw_otel_logs WHERE Body = {body:String}",
+        )
+        .param("body", &prompt.body)
+        .execute()
+        .await
+        .expect("captures the line again");
+    let (block, offset) = client
+        .query(
+            "SELECT _block_number, _block_offset FROM raw_otel_logs WHERE Body = {body:String} \
+             ORDER BY _block_number DESC LIMIT 1",
+        )
+        .param("body", &prompt.body)
+        .fetch_one::<(u64, u64)>()
+        .await
+        .expect("reads the copy's position");
+    delete_message_row(&linking, &database, ids[4]).await;
+    let mut header = linking.origin.header(ids[4]);
+    header.raw_ref = RawRef {
+        table: RawTable::Logs,
+        block,
+        offset,
+    };
+    let at = line_offsets(lines.iter().map(|line| line.body.as_str()))[4];
+    linking
+        .write(vec![CoreRow::Message(Box::new(transcript_message(
+            header,
+            SessionId::from_bytes([1; 16]),
+            Some(turn),
+            prompt.role,
+            "line-again",
+            at,
+        )))])
+        .await;
+    LinkConsumer::link_unit(
+        &*run_hash_linker(&linking),
+        &linking.stores,
+        entry,
+        ReadBounds::LOOP,
+    )
+    .await
+    .expect("links the turn");
+    let hashed: Vec<String> = run_hash_batch(&linking, &database, turn)
+        .await
+        .into_iter()
+        .filter_map(|(kind, child)| (kind == "run_hash").then_some(child))
+        .collect();
+    assert_eq!(hashed, [ids[4].to_string(), ids[5].to_string()]);
+}
+
 // A read time that steps back mid-file, as a clock set back does, leaves a line outside its
 // range's read-time window, which takes its read times from the range's end records, its first
 // own message's and its session row's alone. Whether the line keeps its message row or only its
