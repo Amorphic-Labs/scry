@@ -10,12 +10,18 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: prices
+  cancel-in-progress: false
+
 jobs:
   prices:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      differences: ${{ steps.compare.outputs.differences }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,4 +29,6 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           tools: just
-      - run: just check-prices
+      - run: python3 -B .github/test_prices.py
+      - id: compare
+        run: just check-prices

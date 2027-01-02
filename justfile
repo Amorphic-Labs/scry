@@ -387,7 +387,12 @@ check-prices:
     curl -fsSL --max-time 60 --retry 3 --retry-max-time 180 -o "$lists/litellm.json" https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
     report="$(jq -nr --slurpfile prices web/apps/app/dev-data/catalog/prices.json --arg today "$(date -u +%F)" \
         --arg settled "$(date -u -d '3 days ago' +%F)" --arg since 2026-09-01 -f .github/check-prices.jq "$lists/models.json" "$lists/litellm.json")"
-    [ -z "$report" ] || { echo "$report"; echo "Read each maker's price page, then correct crates/count/prices/supplement.toml."; exit 1; }
+    [ -n "$report" ] || exit 0
+    # Only a complete comparison can trigger an issue. Keep list contents out of workflow commands.
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'differences=true\n' >>"$GITHUB_OUTPUT"; fi
+    printf '%s\n' "$report"
+    echo "Read each maker's price page, then correct crates/count/prices/supplement.toml."
+    exit 1
 
 # `scry up` runs as this worktree: its own collector and ports, against its own databases in the
 # dev stores. The web app's dev server runs through Portless, which gives it a free port and
