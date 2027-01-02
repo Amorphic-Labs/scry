@@ -36,6 +36,34 @@ impl QuotaWindow {
         ("one_year", 525_600),
     ];
 
+    /// The window as a person reads it: by its length when its name gives one, with what it
+    /// narrows to after (`7-day Opus`), else its name with spaces. The web app's `windowLabel`
+    /// (web/apps/app/src/lib/quota-window.ts) spells it the same.
+    pub fn label(&self) -> String {
+        let name = self.as_str();
+        let named = Self::NOMINAL_MINUTES.iter().find_map(|(named, minutes)| {
+            let rest = name.strip_prefix(named)?;
+            (rest.is_empty() || rest.starts_with('_')).then_some((*minutes, rest))
+        });
+        let exact = || {
+            let minutes = name.strip_prefix(Self::MINUTES_PREFIX)?.parse().ok()?;
+            Some((minutes, ""))
+        };
+        let Some((minutes, rest)) = named.or_else(exact) else {
+            return name.replace('_', " ");
+        };
+        let length = match minutes {
+            1.. if minutes % 1_440 == 0 => format!("{}-day", minutes / 1_440),
+            1.. if minutes % 60 == 0 => format!("{}-hour", minutes / 60),
+            _ => format!("{minutes}-minute"),
+        };
+        let mut narrowed = rest.replace('_', " ");
+        if let Some(first) = narrowed.get_mut(1..2) {
+            first.make_ascii_uppercase();
+        }
+        length + &narrowed
+    }
+
     /// The prefix of a window named by its exact length in minutes (`minutes_4320`).
     const MINUTES_PREFIX: &'static str = "minutes_";
 
@@ -189,6 +217,23 @@ pub(crate) mod tests {
     #[test]
     fn quota_sample_round_trip() {
         assert_round_trip(CoreTable::QuotaSample, &quota_sample_row());
+    }
+
+    #[test]
+    fn a_window_reads_by_its_length_and_what_it_narrows_to() {
+        for (name, label) in [
+            ("five_hour", "5-hour"),
+            ("seven_day_opus", "7-day Opus"),
+            ("one_year", "365-day"),
+            ("minutes_90", "90-minute"),
+            ("minutes_4320", "3-day"),
+            ("minutes_x", "minutes x"),
+            ("five_hours", "five hours"),
+            ("added_window", "added window"),
+        ] {
+            let window: QuotaWindow = name.parse().expect("a window");
+            assert_eq!(window.label(), label);
+        }
     }
 
     #[test]

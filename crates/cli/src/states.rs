@@ -1,4 +1,4 @@
-//! The running server's session states, as `scry wait` reads them.
+//! The running server's session states, as `scry wait` reads them and `scry statusline` prints them.
 
 use std::collections::BTreeMap;
 
@@ -84,8 +84,7 @@ pub(crate) fn agent_name(harness: &HarnessKind) -> &str {
 #[cfg(test)]
 pub(crate) mod fake {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -101,7 +100,7 @@ pub(crate) mod fake {
     pub(crate) struct Server {
         pub(crate) port: u16,
         answers: watch::Sender<Answers>,
-        states_read: Arc<AtomicUsize>,
+        asked: Arc<Mutex<Vec<String>>>,
         serving: JoinHandle<()>,
     }
 
@@ -114,18 +113,18 @@ pub(crate) mod fake {
             let listener = TcpListener::bind(("127.0.0.1", port)).await.expect("binds");
             let port = listener.local_addr().expect("a bound address").port();
             let (answers, told) = watch::channel(answers);
-            let states_read = Arc::new(AtomicUsize::new(0));
-            let counter = Arc::clone(&states_read);
+            let asked = Arc::default();
+            let heard = Arc::clone(&asked);
             let serving = tokio::spawn(async move {
                 let mut connections = JoinSet::new();
                 while let Ok((stream, _)) = listener.accept().await {
-                    connections.spawn(answer(stream, told.clone(), Arc::clone(&counter)));
+                    connections.spawn(answer(stream, told.clone(), Arc::clone(&heard)));
                 }
             });
             Self {
                 port,
                 answers,
-                states_read,
+                asked,
                 serving,
             }
         }
@@ -137,9 +136,14 @@ pub(crate) mod fake {
             });
         }
 
+        /// Each path and query asked for so far.
+        pub(crate) fn asked(&self) -> Vec<String> {
+            self.asked.lock().expect("no panic").clone()
+        }
+
         /// How often the states were read.
         pub(crate) fn states_read(&self) -> usize {
-            self.states_read.load(Ordering::Relaxed)
+            self.asked().iter().filter(|path| *path == STATES).count()
         }
 
         /// Waits until the states were read `count` times.
@@ -164,14 +168,16 @@ pub(crate) mod fake {
     async fn answer(
         stream: TcpStream,
         mut answers: watch::Receiver<Answers>,
-        states_read: Arc<AtomicUsize>,
+        asked: Arc<Mutex<Vec<String>>>,
     ) -> Option<()> {
         let mut stream = BufReader::new(stream);
         let mut request = String::new();
         while !request.ends_with("\r\n\r\n") {
             stream.read_line(&mut request).await.ok()?;
         }
-        let path = request.split(' ').nth(1)?.split('?').next()?;
+        let asked_for = request.split(' ').nth(1)?;
+        asked.lock().expect("no panic").push(asked_for.to_owned());
+        let path = asked_for.split('?').next()?;
         let ok = "HTTP/1.1 200 OK\r\n\r\n";
         if path == "/api/v0/live" {
             stream.write_all(ok.as_bytes()).await.ok()?;
@@ -180,9 +186,6 @@ pub(crate) mod fake {
                 let event = "id: 1\ndata: {\"kind\":\"state_changed\",\"session_id\":\"x\"}\n\n";
                 stream.write_all(event.as_bytes()).await.ok()?;
             }
-        }
-        if path == STATES {
-            states_read.fetch_add(1, Ordering::Relaxed);
         }
         let body = answers.borrow_and_update().get(path).map_or_else(
             || "HTTP/1.1 503 Service Unavailable\r\n\r\n{}".to_owned(),

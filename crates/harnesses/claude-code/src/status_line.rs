@@ -5,6 +5,8 @@
 //! window's used share is rounded down: it is then never above what the usage cache reports
 //! at the same moment, and can't read as a fall when the two alternate.
 
+pub mod settings;
+
 use chrono::{DateTime, Utc};
 use scry_pipeline::Roots;
 use scry_schema::{ExtId, HarnessKind, NativeId, QuotaWindow};

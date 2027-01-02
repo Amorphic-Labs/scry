@@ -22,6 +22,7 @@ mod service;
 mod site;
 mod states;
 mod status;
+mod statusline;
 mod stdin;
 mod terminal;
 mod uncounted;
@@ -51,6 +52,7 @@ use crate::docker::{ComposeLimit, Part};
 use crate::harnesses::Format;
 use crate::secrets::Secrets;
 use crate::site::Site;
+use crate::statusline::StatuslineArgs;
 use crate::terminal::{AtPath as _, Failure, Next, report};
 pub(crate) use crate::terminal::{eprint, print};
 use crate::wait::WaitArgs;
@@ -152,7 +154,10 @@ enum Command {
         #[arg(long)]
         server_url: bool,
     },
-    /// Wait until an agent needs you or ends its turn, and say which by the exit code.
+    /// Show waiting agents, today's cost and remaining quota on one line.
+    #[command(after_help = statusline::HELP)]
+    Statusline(StatuslineArgs),
+    /// Wait until an agent needs you or ends its turn. The exit code tells you why.
     #[command(after_help = wait::EXIT_CODES)]
     Wait(WaitArgs),
     /// Sign a browser in to the web app: prints a link for this machine and one for each address
@@ -318,7 +323,7 @@ fn main() -> ExitCode {
         Err(error) if error.use_stderr() && hook.is_some() => return ExitCode::SUCCESS,
         Err(error) if is_help(&error) => error.exit(),
         Err(error) => {
-            eprint(report(&mistyped(&error)));
+            eprint(report(&mistyped(error)));
             return ExitCode::from(MISTYPED);
         }
     };
@@ -364,7 +369,16 @@ struct MistypedError {
 }
 
 /// A command line that doesn't parse, reported as every command reports its own errors.
-fn mistyped(error: &clap::Error) -> anyhow::Error {
+fn mistyped(mut error: clap::Error) -> anyhow::Error {
+    use clap::error::{ContextKind, ContextValue};
+
+    // Clap ranks the closest match last. Give one correction even when commands share a prefix.
+    let kind = ContextKind::SuggestedSubcommand;
+    if let Some(ContextValue::Strings(names)) = error.get(kind)
+        && let Some(best) = names.last()
+    {
+        error.insert(kind, ContextValue::String(best.clone()));
+    }
     // What is wrong, then tips, each a paragraph, before the usage that `--help` shows too.
     let text = error.render().to_string();
     let mut paragraphs = text
@@ -428,21 +442,6 @@ fn scry_state_dir(state_home: &Path) -> PathBuf {
     state_home.join("scry")
 }
 
-fn load_config(
-    config: Option<PathBuf>,
-    config_home: &Path,
-) -> anyhow::Result<(Config, Option<PathBuf>)> {
-    // Absolute, so the systemd unit can carry it.
-    let config_file = config
-        .map(|path| std::path::absolute(&path).at("cannot resolve", &path))
-        .transpose()?;
-    let loaded = match &config_file {
-        Some(path) => Config::load(path)?,
-        None => Config::load_or_default(&config_home.join("scry/config.toml"))?,
-    };
-    Ok((loaded, config_file))
-}
-
 /// Runs `cli`'s command; `up` serves on the listeners systemd `kept`.
 async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> {
     let Cli {
@@ -463,8 +462,20 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         return verify::run(&site, true, json).await;
     }
     let config_home = xdg_dir("XDG_CONFIG_HOME", ".config")?;
-    let (loaded, config_file) = load_config(config, &config_home)?;
-    let site = Site::new(worktree, loaded, scry_state_dir(&state_home));
+    // Absolute, so the systemd unit can carry it.
+    let config_file = config
+        .map(|path| std::path::absolute(&path).at("cannot resolve", &path))
+        .transpose()?;
+    let loaded = match &config_file {
+        Some(path) => Config::load(path),
+        None => Config::load_or_default(&config_home.join("scry/config.toml")),
+    };
+    let site = loaded.map(|loaded| Site::new(worktree, loaded, scry_state_dir(&state_home)));
+    // It prints its line even when the config doesn't load.
+    if let Command::Statusline(args) = command {
+        return statusline::statusline(args, site, config_file.as_deref()).await;
+    }
+    let site = site?;
     let port = site.config().server.port;
     let sign_in_key = || read_sign_in_key(&site.secrets_path());
     match command {
@@ -505,16 +516,12 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         }
         Command::Logs { part, follow } => show_logs(&site, part, follow).await?,
         Command::Service { action } => {
-            anyhow::ensure!(
-                site.worktree().is_none(),
-                Failure::new(
-                    "a worktree never installs the service",
-                    Next::run(ON_THE_INSTALL, "scry service install", "")
-                )
-            );
-            manage_service(action, &state_home, &config_home, config_file.as_deref()).await?;
+            let config_file = config_file.as_deref();
+            manage_service(&site, action, &state_home, &config_home, config_file).await?;
         }
-        Command::Hook(_) | Command::Report(_) => unreachable!("handled before the config is read"),
+        Command::Hook(_) | Command::Report(_) | Command::Statusline(_) => {
+            unreachable!("handled above")
+        }
         Command::Wait(args) => return wait::wait(args, port, &sign_in_key()?).await,
         Command::Replay(args) => {
             let admin_port = site.config().server.admin_port;
@@ -561,11 +568,19 @@ fn read_sign_in_key(path: &Path) -> anyhow::Result<SignInKey> {
 /// Runs `scry service`'s `action`: installing gives the unit the folders and the config file this
 /// command ran with.
 async fn manage_service(
+    site: &Site,
     action: ServiceAction,
     state_home: &Path,
     config_home: &Path,
     config_file: Option<&Path>,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        site.worktree().is_none(),
+        Failure::new(
+            "a worktree never installs the service",
+            Next::run(ON_THE_INSTALL, "scry service install", "")
+        )
+    );
     let units = service::find_unit_dir().await?;
     match action {
         ServiceAction::Install => {

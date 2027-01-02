@@ -1,0 +1,121 @@
+---
+source: crates/cli/src/statusline.rs
+expression: text
+---
+# nobody waits, exit code 0
+
+120 columns: 0 waiting · ≈$12.40 today (plan, not billed) · 7-day 29% left, 5-hour 58% left
+80 columns: 0 waiting · ≈$12.40 today (plan, not billed) · 7-day 29% left, 5-hour 58% left
+40 columns: 0 waiting · 7-day 29% left
+
+Waybar:
+{"text":"0 waiting · ≈$12.40 today · 7-day 29% left","tooltip":"≈$12.40 today (plan, not billed)\n7-day 29% left, 5-hour 58% left","class":"idle"}
+
+SwiftBar:
+0 waiting · ≈$12.40 today · 7-day 29% left
+---
+≈$12.40 today (plan, not billed)
+7-day 29% left, 5-hour 58% left
+---
+Open scry | href=http://127.0.0.1:4320
+
+JSON:
+{"waiting":[],"today":{"cost_usd":"12.4018","billing":{"metered":"0","overflow":"0","included":"12.4018","unknown":"0"},"is_incomplete":false},"quota":[{"harness":"claude-code","account":"a-1","email":"me@example.com","window":"five_hour","used_percent":42.0,"resets_at":"2026-03-04T22:10:00Z","fetched_at":"2026-03-04T19:59:00Z"},{"harness":"claude-code","account":"a-1","email":"me@example.com","window":"seven_day","used_percent":70.5,"resets_at":"2026-03-07T08:00:00Z","fetched_at":"2026-03-04T19:59:00Z"}]}
+
+# one waits for an approval, exit code 1
+
+120 columns: 1 waiting: Approval · ≈$12.40 today (plan, not billed) · 7-day 29% left, 5-hour 58% left
+80 columns: 1 waiting: Approval · ≈$12.40 today (plan, not billed) · 7-day 29% left
+40 columns: 1 waiting · 7-day 29% left
+
+Waybar:
+{"text":"1 waiting: Approval · ≈$12.40 today · 7-day 29% left","tooltip":"Needs approval: Claude Code s-1, for 12 min\n≈$12.40 today (plan, not billed)\n7-day 29% left, 5-hour 58% left","class":"waiting"}
+
+SwiftBar:
+1 waiting: Approval · ≈$12.40 today · 7-day 29% left
+---
+Needs approval: Claude Code s-1, for 12 min | href=http://127.0.0.1:4320/sessions/00000000000000000000000000000001
+≈$12.40 today (plan, not billed)
+7-day 29% left, 5-hour 58% left
+---
+Open scry | href=http://127.0.0.1:4320
+
+JSON:
+{"waiting":[{"session_id":"00000000000000000000000000000001","harness":"claude-code","native_id":"s-1","label":"Needs approval","kind":"needs_approval","since":"2026-03-04T19:48:00Z","in_subagent":null}],"today":{"cost_usd":"12.4018","billing":{"metered":"0","overflow":"0","included":"12.4018","unknown":"0"},"is_incomplete":false},"quota":[{"harness":"claude-code","account":"a-1","email":"me@example.com","window":"five_hour","used_percent":42.0,"resets_at":"2026-03-04T22:10:00Z","fetched_at":"2026-03-04T19:59:00Z"},{"harness":"claude-code","account":"a-1","email":"me@example.com","window":"seven_day","used_percent":70.5,"resets_at":"2026-03-07T08:00:00Z","fetched_at":"2026-03-04T19:59:00Z"}]}
+
+# three wait, exit code 1
+
+120 columns: 3 waiting: 2 Approval, 1 Question · ≈$12.40 today (plan, not billed) · 7-day 29% left, 5-hour 58% left
+80 columns: 3 waiting: 2 Approval, 1 Question · ≈$12.40 today · 7-day 29% left
+40 columns: 3 waiting · 7-day 29% left
+
+Waybar:
+{"text":"3 waiting · ≈$12.40 today · 7-day 29% left","tooltip":"Needs approval: Claude Code s-3, for 2 h\nNeeds approval: Claude Code s-1, for 12 min\nAsked a question: Claude Code s-2, for 3 min\n≈$12.40 today (plan, not billed)\n7-day 29% left, 5-hour 58% left","class":"waiting"}
+
+SwiftBar:
+3 waiting · ≈$12.40 today · 7-day 29% left
+---
+Needs approval: Claude Code s-3, for 2 h | href=http://127.0.0.1:4320/sessions/00000000000000000000000000000003
+Needs approval: Claude Code s-1, for 12 min | href=http://127.0.0.1:4320/sessions/00000000000000000000000000000001
+Asked a question: Claude Code s-2, for 3 min | href=http://127.0.0.1:4320/sessions/00000000000000000000000000000002
+≈$12.40 today (plan, not billed)
+7-day 29% left, 5-hour 58% left
+---
+Open scry | href=http://127.0.0.1:4320
+
+JSON:
+{"waiting":[{"session_id":"00000000000000000000000000000003","harness":"claude-code","native_id":"s-3","label":"Needs approval","kind":"needs_approval","since":"2026-03-04T17:30:00Z","in_subagent":null},{"session_id":"00000000000000000000000000000001","harness":"claude-code","native_id":"s-1","label":"Needs approval","kind":"needs_approval","since":"2026-03-04T19:48:00Z","in_subagent":null},{"session_id":"00000000000000000000000000000002","harness":"claude-code","native_id":"s-2","label":"Asked a question","kind":"asked_question","since":"2026-03-04T19:57:00Z","in_subagent":null}],"today":{"cost_usd":"12.4018","billing":{"metered":"0","overflow":"0","included":"12.4018","unknown":"0"},"is_incomplete":false},"quota":[{"harness":"claude-code","account":"a-1","email":"me@example.com","window":"five_hour","used_percent":42.0,"resets_at":"2026-03-04T22:10:00Z","fetched_at":"2026-03-04T19:59:00Z"},{"harness":"claude-code","account":"a-1","email":"me@example.com","window":"seven_day","used_percent":70.5,"resets_at":"2026-03-07T08:00:00Z","fetched_at":"2026-03-04T19:59:00Z"}]}
+
+# a limit is nearly used, exit code 0
+
+120 columns: 0 waiting · ≈$12.40 today (plan, not billed) · 5-hour 3% left (resets 14:10), 7-day 29% left
+80 columns: 0 waiting · ≈$12.40 today (plan, not billed) · 5-hour 3% left (resets 14:10)
+40 columns: 0 waiting · 5-hour 3% left
+
+Waybar:
+{"text":"0 waiting · ≈$12.40 today · 5-hour 3% left (resets 14:10)","tooltip":"≈$12.40 today (plan, not billed)\n5-hour 3% left (resets 14:10), 7-day 29% left","class":"idle"}
+
+SwiftBar:
+0 waiting · ≈$12.40 today · 5-hour 3% left (resets 14:10)
+---
+≈$12.40 today (plan, not billed)
+5-hour 3% left (resets 14:10), 7-day 29% left
+---
+Open scry | href=http://127.0.0.1:4320
+
+JSON:
+{"waiting":[],"today":{"cost_usd":"12.4018","billing":{"metered":"0","overflow":"0","included":"12.4018","unknown":"0"},"is_incomplete":false},"quota":[{"harness":"claude-code","account":"a-1","email":"me@example.com","window":"five_hour","used_percent":96.2,"resets_at":"2026-03-04T22:10:00Z","fetched_at":"2026-03-04T19:59:00Z"},{"harness":"claude-code","account":"a-1","email":"me@example.com","window":"seven_day","used_percent":70.5,"resets_at":"2026-03-07T08:00:00Z","fetched_at":"2026-03-04T19:59:00Z"}]}
+
+# the server starts, exit code 3
+
+120 columns: scry isn't ready
+80 columns: scry isn't ready
+40 columns: scry isn't ready
+
+Waybar:
+{"text":"scry isn't ready","tooltip":"It is starting or busy","class":"unknown"}
+
+SwiftBar:
+scry isn't ready
+---
+It is starting or busy
+
+JSON:
+{"waiting":null,"today":null,"quota":null}
+
+# the server is down, exit code 3
+
+120 columns: scry isn't running
+80 columns: scry isn't running
+40 columns: scry isn't running
+
+Waybar:
+{"text":"scry isn't running","tooltip":"Start it with `scry up`","class":"unknown"}
+
+SwiftBar:
+scry isn't running
+---
+Start it with `scry up`
+
+JSON:
+{"waiting":null,"today":null,"quota":null}

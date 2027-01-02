@@ -71,29 +71,34 @@ fn write(kind: HarnessKind, spool_dir: PathBuf, payload: Payload, deadline: Inst
             return;
         }
     };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a hook id is random per invocation; the payload carries nothing unique"
-    )]
-    let uuid = Uuid::new_v4();
-    let hook_id: HookId = uuid
-        .to_string()
-        .parse()
-        .expect("a UUID's text is a non-empty id");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a hook payload's observed time is when it was received"
-    )]
-    let received_unix_nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
-        });
+    let (hook_id, received_unix_nanos) = stamp();
     // The agent counts a file the deadline cuts short.
     run_until(
         move || scry_agent::spool_hook(&spool_dir, kind, hook_id, received_unix_nanos, &payload),
         deadline,
     );
+}
+
+/// A new hook id, and now in nanoseconds since the Unix epoch.
+pub(crate) fn stamp() -> (HookId, u64) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a hook id is random per invocation; the payload carries nothing unique"
+    )]
+    let uuid = Uuid::new_v4();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a hook payload's observed time is when it was received"
+    )]
+    let now = SystemTime::now();
+    let hook_id = uuid.to_string().parse();
+    (
+        hook_id.expect("a UUID's text is a non-empty id"),
+        now.duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+            }),
+    )
 }
 
 /// A hook payload as `scry hook` reads it.

@@ -22,7 +22,9 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 pub(crate) use detect::detect;
-pub(crate) use plan::{HOOK_EVENTS, LOG_USER_PROMPTS, is_scry_hook, telemetry_plan};
+pub(crate) use plan::{
+    HOOK_EVENTS, LOG_USER_PROMPTS, is_scry_hook, shell_path, shell_word, telemetry_plan,
+};
 
 use crate::normalize::ForkedFrom;
 use crate::{HOOK, OTEL, QUOTA, TRANSCRIPT};

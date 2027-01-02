@@ -101,7 +101,7 @@ fn write_shown(f: &mut fmt::Formatter<'_>, c: char, is_escaped: bool) -> fmt::Re
 /// that set the direction of the text after them.
 const fn controls_terminal(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// A failure with what a person does next. As an [`anyhow`] error or context it reads as what went

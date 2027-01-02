@@ -24,15 +24,14 @@ use crate::{eprint, print};
 /// The exit codes, as `scry wait --help` documents them.
 pub(crate) const EXIT_CODES: &str = "\
 Exit codes:
-    0  it finished
+    0  turn finished
     1  scry failed
-    2  an argument is wrong, or scry doesn't know the session
-    3  it needs your approval
-    4  it asked a question, or went on without your answer
-    5  it hit a limit and won't go on by itself
-    6  it failed, was cancelled, stopped without finishing, or the session you named has no end
-       recorded
-  124  the time ran out";
+    2  invalid argument or unknown session
+    3  approval needed
+    4  agent asked a question or continued without an answer
+    5  limit reached, no automatic restart
+    6  turn failed, was cancelled or stopped, or named session has no recorded end
+  124  timed out";
 
 /// `timeout`'s own code for a time that ran out.
 const TIMED_OUT: u8 = 124;
@@ -52,8 +51,8 @@ const QUIET_MAX: Duration = Duration::from_secs(10);
 /// `scry wait`'s arguments.
 #[derive(Debug, clap::Args)]
 pub(crate) struct WaitArgs {
-    /// The session's id as its agent or the web app shows it, or a unique start of either
-    /// among sessions of the last day. Any session when left out.
+    /// Session ID from the agent or scry, or a unique prefix among sessions of the last day.
+    /// Omit to wait for any session.
     session: Option<String>,
     /// Give up after this many seconds.
     #[arg(long, value_name = "SECONDS")]
@@ -195,7 +194,7 @@ impl Watch {
             }
             self.can_be_late = self.seen.is_some();
             if self.seen.is_none() && !has_told {
-                eprint("scry isn't ready; waiting for it");
+                eprint("Waiting for scry to start or reconnect");
                 has_told = true;
             }
             tokio::time::sleep(RETRY_AFTER).await;

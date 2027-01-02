@@ -140,7 +140,7 @@ pub(crate) fn telemetry_plan(host: &HostContext, detection: &Detection) -> Telem
 
 /// `path` as one word of the shell Claude Code runs a command hook in: as it is when it is a
 /// plain word, else single-quoted, each `'` written as `'\''`.
-fn shell_word(path: &Path) -> String {
+pub(crate) fn shell_word(path: &Path) -> String {
     let text = path.display().to_string();
     if is_plain_word(&text) {
         text
@@ -152,7 +152,7 @@ fn shell_word(path: &Path) -> String {
 /// The path one shell word `word` names, as [`shell_word`] writes a path: bare, or
 /// single-quoted with each `'` written as `'\''`; `None` for anything else, such as two words
 /// or a shell operator.
-fn shell_path(word: &str) -> Option<String> {
+pub(crate) fn shell_path(word: &str) -> Option<String> {
     if is_plain_word(word) {
         return Some(word.to_owned());
     }
