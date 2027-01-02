@@ -51,9 +51,8 @@ pub(crate) const UNNAMED_CALL: &str = "unnamed";
 pub(crate) static INHERITED_BY: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.inherited_by"));
 
-/// Set from a rollout's first `token_usage_record` on, when Codex started the file before it
-/// wrote those ([`USAGE_RECORDS`]): from there the records write the calls, and a `token_count`
-/// repeats them.
+/// A usage record appeared in an older rollout or before the header. From there the
+/// records write the calls, and a `token_count` repeats them.
 pub(crate) static HAS_USAGE_RECORDS: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.has_usage_records"));
 
@@ -289,7 +288,7 @@ struct UsageRecord {
 impl UsageRecord {
     fn apply(&self, before: Option<&Reading>, ctx: &mut FileContext) {
         ctx.remove(&ROLLED_BACK);
-        if counts_calls(ctx) {
+        if counts_calls(ctx) || ctx.harness_version().is_none() {
             ctx.set(HAS_USAGE_RECORDS.clone(), "true".to_owned());
         } else {
             if let Some(response) = self.covered_by(before, ctx) {
@@ -781,7 +780,11 @@ fn apply_session_meta(meta: SessionMeta, first_line_thread: Option<String>, ctx:
     let is_fork = meta.has_copied_history()
         || (meta.is_spawned()
             && release.is_some_and(|release| UNNAMED_SUBAGENT_FORKS.contains(&release)));
-    if ctx.harness_version().is_some() && !counts_calls(ctx) {
+    // A late header must not count a recorded response again under its running total.
+    if ctx.harness_version().is_some()
+        && !counts_calls(ctx)
+        && ctx.get(&HAS_USAGE_RECORDS).is_none()
+    {
         let start = if meta.history_base.is_some() {
             FORKED_TOTAL
         } else {
