@@ -879,10 +879,10 @@ impl TokenInfo {
             Change::Damage(rise) => return vec![rest_of(rise, UsageSource::WorkedOut)],
         };
         let last_counts = last.usage.counts();
-        // A cache write is part of input. If the adjacent record confirms this total
-        // and the last response lost only that field, no other request can own it.
-        if let Some([0, 0, writes, 0, 0]) = difference(rise, last_counts)
-            && writes > 0
+        // A cache write is part of input, and reasoning of output. If the adjacent record confirms
+        // this total and the last response lost only those fields, no other request can own them.
+        if let Some([0, 0, _, 0, _]) = difference(rise, last_counts)
+            && rise != last_counts
             && stamped(raw, &crate::capture::COUNTED_RESPONSE).is_some()
         {
             return vec![CountedUsage {

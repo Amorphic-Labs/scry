@@ -1195,6 +1195,21 @@ fn a_reordered_total_cannot_drop_a_recorded_cache_write() {
 }
 
 #[test]
+fn a_reordered_total_cannot_split_off_recorded_reasoning() {
+    // The last response lost the reasoning field, but the total and the record agree.
+    let mut last = FIRST.usage();
+    last.as_object_mut()
+        .expect("counts")
+        .remove("reasoning_output_tokens");
+    let total = usage_line(5, &FIRST.usage(), &last);
+    let mapped = normalize(&without_records("0.180.0", vec![total, first_record()]));
+    let [call] = calls(&mapped)[..] else {
+        panic!("one call")
+    };
+    assert_eq!(Counts::of(call), FIRST);
+}
+
+#[test]
 fn a_record_its_fork_copied_under_a_stepped_clock_counts_once() {
     // The original's total moved ahead of its record, so the total keys the call.
     let original = [
