@@ -1,3 +1,4 @@
+import { getSessionMarkdownUrl } from "@scry/api/endpoints/sessions/sessions";
 import type { QueryClient } from "@tanstack/react-query";
 import { HotkeysProvider, useHotkey, useHotkeys } from "@tanstack/react-hotkeys";
 import {
@@ -9,6 +10,7 @@ import {
   retainSearchParams,
   useMatches,
   useNavigate,
+  useParams,
   useRouter,
 } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -37,6 +39,7 @@ import {
 import { spendBasisSearchSchema } from "#/lib/billing";
 import { useIsBelow, useIsPhone } from "#/lib/breakpoints";
 import { DEV_NETWORK_SCRIPT } from "#/lib/dev-network";
+import { downloadFile } from "#/lib/download-file";
 import { openLiveFeed } from "#/lib/live-feed";
 import { setRailCollapsed, useRailCollapsed } from "#/lib/rail-state";
 import { rememberVisitedPages } from "#/lib/recent-pages";
@@ -145,6 +148,8 @@ function Shell() {
       return page?.hasMoney === true && !(isPhone && page.hasPhoneBasisInPage);
     },
   });
+  // The session whose page is open, which the palette can export.
+  const sessionId = useParams({ strict: false, select: (params) => params.sessionId });
   const [overlay, setOverlay] = useState<"palette" | "shortcuts" | null>(null);
   const isRailCollapsed = useRailCollapsed();
   const isNarrow = useIsBelow("lg");
@@ -189,6 +194,14 @@ function Shell() {
     })),
   );
   const actions: PaletteAction[] = [
+    ...(sessionId === undefined
+      ? []
+      : [
+          {
+            label: "Export this session as Markdown",
+            run: () => downloadFile(getSessionMarkdownUrl(sessionId)),
+          },
+        ]),
     ...features.flatMap((feature) => feature.paletteActions ?? []),
     { label: "Switch theme", run: switchTheme },
     {

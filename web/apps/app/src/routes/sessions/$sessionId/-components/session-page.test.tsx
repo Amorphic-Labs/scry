@@ -7418,3 +7418,24 @@ test(
     expect(router.state.location.search).toEqual({ tab: "timeline" });
   },
 );
+
+test(
+  "the session saves as Markdown from its page and from the command palette",
+  RENDER_TIMEOUT,
+  async () => {
+    const saved: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function save(
+      this: HTMLAnchorElement,
+    ) {
+      saved.push(new URL(this.href).pathname);
+    });
+    renderPage(`/sessions/${SESSION_ID}`);
+    fireEvent.click(await screen.findByRole("button", { name: "Export Markdown" }));
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+    const query = await screen.findByRole("combobox", { name: "Search" });
+    fireEvent.change(query, { target: { value: "export" } });
+    fireEvent.click(await screen.findByRole("option", { name: "Export this session as Markdown" }));
+    const path = `/api/v0/sessions/${SESSION_ID}/markdown`;
+    expect(saved).toEqual([path, path]);
+  },
+);

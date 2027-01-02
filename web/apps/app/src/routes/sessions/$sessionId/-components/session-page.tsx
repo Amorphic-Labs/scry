@@ -1,5 +1,6 @@
 import {
   getGetSessionQueryOptions,
+  getSessionMarkdownUrl,
   getTurnCostsQueryOptions,
 } from "@scry/api/endpoints/sessions/sessions";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -17,6 +18,7 @@ import CopyIcon from "lucide-react/icons/copy";
 import { copyText } from "#/components/ui/copy-text";
 import FlameIcon from "lucide-react/icons/flame";
 import LinkIcon from "lucide-react/icons/link";
+import DownloadIcon from "lucide-react/icons/download";
 import ListTreeIcon from "lucide-react/icons/list-tree";
 import MessagesSquareIcon from "lucide-react/icons/messages-square";
 import RadioIcon from "lucide-react/icons/radio";
@@ -27,11 +29,12 @@ import { Button, buttonVariants } from "#/components/ui/button";
 import { formatValue } from "#/components/charts/format";
 import { Kbd } from "#/components/ui/kbd";
 import { TruncatedText } from "#/components/ui/truncated-text";
-import { TipButton } from "#/routes/sessions/-components/tip-button";
+import { TipButton } from "#/components/ui/tip-button";
 import { HeaderActions, HeaderCrumbs } from "#/components/shell/header-slots";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "#/components/ui/tooltip";
 import { useAppearance } from "#/lib/appearance";
+import { downloadFile } from "#/lib/download-file";
 import { basisAmount, dollarAmounts, useSpendBasis } from "#/lib/billing";
 import { ADJACENT_WINDOW, useAdjacentSessions } from "./adjacent-sessions";
 import type { AdjacentSession, AdjacentSessions } from "./adjacent-sessions";
@@ -572,7 +575,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     <main className={cn("flex min-w-0 flex-col page-grid", isPane && "h-page-fill min-h-min")}>
       <h1 className="sr-only">{session === undefined ? "Session" : sessionName(session)}</h1>
       {/* The header bar carries the page's place and its buttons (web/DESIGN.md "Page layout"):
-          "Sessions › id", then the arrows and Copy link before the time button. */}
+          "Sessions › id", then the arrows, Copy link and the export before the time button. */}
       <HeaderCrumbs>
         {/* On phones keep the page name and actions, leaving out the session id. */}
         <ChevronRightIcon
@@ -613,6 +616,10 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
         >
           <LinkIcon aria-hidden="true" data-icon="inline-start" />
           <span className="max-sm:sr-only">Copy link</span>
+        </Button>
+        <Button size="icon-phone" onClick={() => downloadFile(getSessionMarkdownUrl(sessionId))}>
+          <DownloadIcon aria-hidden="true" data-icon="inline-start" />
+          <span className="max-sm:sr-only">Export Markdown</span>
         </Button>
       </HeaderActions>
       <Tabs

@@ -1908,3 +1908,23 @@ test("the hero marks the range's harness version and model changes", RENDER_TIME
     expect(JSON.stringify(drawnOptions.at(-1)?.series)).toContain("Codex 0.172.0");
   });
 });
+
+test("the models' usage saves as CSV over the page's range and days", RENDER_TIMEOUT, async () => {
+  const saved: URL[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function save(
+    this: HTMLAnchorElement,
+  ) {
+    saved.push(new URL(this.href));
+  });
+  renderUsagePage("/usage?range=2026-11-01T00:00:00Z/2026-11-02T00:00:00Z");
+  const name = "Export tokens and cost by day, harness and model as CSV";
+  const button = await screen.findByRole("button", { name });
+  // The install's zones, which the days are cut in, can load after the button shows.
+  await waitFor(() => {
+    fireEvent.click(button);
+    const url = saved.at(-1);
+    expect(`${url?.pathname}${decodeURIComponent(url?.search ?? "")}`).toBe(
+      `/api/v0/usage.csv?from=2026-11-01T00:00:00.000Z&to=2026-11-02T00:00:00.000Z&time_zone=${INSTALL_ZONE}`,
+    );
+  });
+});

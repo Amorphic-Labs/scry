@@ -936,7 +936,7 @@ function withWindowParams(
   return { ...Object.fromEntries(params), ...windowParams };
 }
 
-function apiSpan({ startMs, durationMs }: TimeSpan): ApiSpan {
+export function apiSpan({ startMs, durationMs }: TimeSpan): ApiSpan {
   return {
     from: new Date(startMs).toISOString(),
     to: new Date(startMs + durationMs).toISOString(),

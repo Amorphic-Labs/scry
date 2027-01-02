@@ -1,6 +1,7 @@
 import {
   getListSessionsQueryOptions,
   getSearchQueryOptions,
+  getSessionsCsvUrl,
 } from "@scry/api/endpoints/sessions/sessions";
 import type {
   ListSessionsQueryError,
@@ -12,7 +13,7 @@ import { noop } from "@tanstack/react-query";
 import type { QueryClient, UseQueryResult } from "@tanstack/react-query";
 import { z } from "zod";
 import type { SpendBasis } from "#/lib/billing";
-import { windowQueryOptions } from "#/lib/time-range";
+import { apiSpan, rangeSpan, windowQueryOptions } from "#/lib/time-range";
 import type { TimeWindow } from "#/lib/time-range";
 
 // Each key falls back on its own, so a bad one drops only itself, and its validated value replaces
@@ -100,6 +101,29 @@ export function listFilters(search: ListSearch): ListFilters {
 /** A read of the list endpoint, as `useQuery` returns it. */
 export type ListQuery = UseQueryResult<ListSessionsQueryResult, ListSessionsQueryError>;
 
+/** The list request's filters and order, with the page's own defaults for what the URL leaves out. */
+function listParams(filters: ListFilters) {
+  return {
+    ...filters,
+    origin: filters.origin ?? "all",
+    sort: filters.sort ?? "started",
+    direction: filters.direction ?? "desc",
+    running_first: filters.running_first ?? true,
+  } as const;
+}
+
+/** The URL of every session the list holds over its pages, as CSV, over a range that ends at `nowMs`. */
+export function sessionsCsvUrl(
+  timeWindow: TimeWindow,
+  nowMs: number,
+  filters: ListFilters,
+): string {
+  return getSessionsCsvUrl({
+    ...apiSpan(rangeSpan(timeWindow.range, nowMs)),
+    ...listParams(filters),
+  });
+}
+
 /** One page of the root sessions the filters keep, from `pageToken`, or the first page. */
 export function sessionPageOptions(
   timeWindow: TimeWindow,
@@ -110,11 +134,7 @@ export function sessionPageOptions(
   return windowQueryOptions(timeWindow, nowMs, (span) =>
     getListSessionsQueryOptions({
       ...span,
-      ...filters,
-      origin: filters.origin ?? "all",
-      sort: filters.sort ?? "started",
-      direction: filters.direction ?? "desc",
-      running_first: filters.running_first ?? true,
+      ...listParams(filters),
       ...(pageToken === null ? {} : { page_token: pageToken }),
     }),
   );

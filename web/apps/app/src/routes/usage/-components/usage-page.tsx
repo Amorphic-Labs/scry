@@ -4,6 +4,7 @@ import type {
   UsageFigurePeriodOutput,
   UsageFiguresOutput,
 } from "@scry/api/model";
+import { getUsageCsvUrl } from "@scry/api/endpoints/usage-cost/usage-cost";
 import { useQuery } from "@tanstack/react-query";
 import {
   Link,
@@ -14,6 +15,7 @@ import {
 import { cn } from "cn";
 import ChevronDownIcon from "lucide-react/icons/chevron-down";
 import ChevronRightIcon from "lucide-react/icons/chevron-right";
+import DownloadIcon from "lucide-react/icons/download";
 import type { z } from "zod";
 import { useIsBelow, useIsPhone } from "#/lib/breakpoints";
 import { useDeferredValue } from "react";
@@ -45,6 +47,7 @@ import { HeaderActions } from "#/components/shell/header-slots";
 import { Panel } from "#/components/ui/panel";
 import { InfoTip, WarningTip } from "#/components/ui/info-tip";
 import { InlineSkeleton } from "#/components/ui/skeleton";
+import { TipButton } from "#/components/ui/tip-button";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import {
   BILLING_NAMES,
@@ -63,12 +66,15 @@ import { ChangeMarksTip } from "#/components/change-marks-tip";
 import { useChangeMarks } from "#/lib/change-marks";
 import { bucketedTimes, metricTotal } from "#/lib/metric-reads";
 import type { MetricQuery } from "#/lib/metric-reads";
+import { downloadFile } from "#/lib/download-file";
 import { useHasShown } from "#/lib/has-shown";
 import {
   COMPARE_NAMES,
   LAST_HOUR,
+  apiSpan,
   bucketPhrase,
   inRangePhrase,
+  rangeSpan,
   useTimeWindow,
 } from "#/lib/time-range";
 import { browserTimeZone, useMetricTimeZone } from "#/lib/time-zone";
@@ -1032,6 +1038,22 @@ export function UsagePage() {
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
+        }
+        actions={
+          <TipButton
+            className="-mr-1.5"
+            label="Export tokens and cost by day, harness and model as CSV"
+            onClick={() =>
+              downloadFile(
+                getUsageCsvUrl({
+                  ...apiSpan(rangeSpan(timeWindow.range, Date.now())),
+                  ...(timeZone === undefined ? {} : { time_zone: timeZone }),
+                }),
+              )
+            }
+          >
+            <DownloadIcon aria-hidden="true" />
+          </TipButton>
         }
         body="flush"
         state={panelState(modelFailure, { isPageStale })}

@@ -5,6 +5,7 @@ import { Link, getRouteApi } from "@tanstack/react-router";
 import { cn } from "cn";
 import ChevronLeftIcon from "lucide-react/icons/chevron-left";
 import ChevronRightIcon from "lucide-react/icons/chevron-right";
+import DownloadIcon from "lucide-react/icons/download";
 import ListFilterIcon from "lucide-react/icons/list-filter";
 import SearchIcon from "lucide-react/icons/search";
 import XIcon from "lucide-react/icons/x";
@@ -26,7 +27,7 @@ import { countOf, formatValue } from "#/components/charts/format";
 import { Button } from "#/components/ui/button";
 import { HistoryImportNotice } from "#/components/history-import-notice";
 import { WarningTip } from "#/components/ui/info-tip";
-import { TipButton } from "./tip-button";
+import { TipButton } from "#/components/ui/tip-button";
 import { FacetRail } from "#/components/ui/facet-rail";
 import { FacetsNote } from "#/components/ui/facets-note";
 import { SidebarFacets } from "#/components/shell/sidebar-facets";
@@ -45,6 +46,7 @@ import { Skeleton } from "#/components/ui/skeleton";
 import { Panel, PanelBody } from "#/components/ui/panel";
 import { useBoxWidth } from "#/lib/box-width";
 import { useIsPhone } from "#/lib/breakpoints";
+import { downloadFile } from "#/lib/download-file";
 import { ResetSlot, ResetSlotProvider } from "#/components/ui/reset-view";
 import { HARNESS_NAMES, isHarness } from "#/lib/harness";
 import { inRangePhrase, useTimeWindow } from "#/lib/time-range";
@@ -62,6 +64,7 @@ import {
   listFilters,
   searchOptions,
   sessionPageOptions,
+  sessionsCsvUrl,
   startsOptions,
 } from "./session-queries";
 import type { FacetFilterKey, ListFilters, SessionSort, SessionsSearch } from "./session-queries";
@@ -587,6 +590,12 @@ function SessionList({
                         }
                   }
                 />
+                <TipButton
+                  label="Export these sessions as CSV"
+                  onClick={() => downloadFile(sessionsCsvUrl(timeWindow, Date.now(), filters))}
+                >
+                  <DownloadIcon aria-hidden="true" />
+                </TipButton>
                 <ResetSlot ref={setResetSlot} isReserved />
               </div>
             </div>

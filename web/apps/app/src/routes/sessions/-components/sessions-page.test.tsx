@@ -2996,3 +2996,27 @@ test(
     ]);
   },
 );
+
+test("the list saves as CSV under its filters, order and range", RENDER_TIMEOUT, async () => {
+  const saved: URL[] = [];
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click");
+  onTestFinished(() => click.mockRestore());
+  click.mockImplementation(function save(this: HTMLAnchorElement) {
+    saved.push(new URL(this.href));
+  });
+  renderPage(
+    "/sessions?harness=%5B%22codex%22%5D&sort=cost&range=2026-11-01T00:00:00Z/2026-11-02T00:00:00Z",
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Export these sessions as CSV" }));
+  const [url] = saved;
+  expect(url?.pathname).toBe("/api/v0/sessions.csv");
+  expect(Object.fromEntries(url?.searchParams ?? [])).toEqual({
+    from: "2026-11-01T00:00:00.000Z",
+    to: "2026-11-02T00:00:00.000Z",
+    harness: "codex",
+    sort: "cost",
+    direction: "desc",
+    origin: "all",
+    running_first: "true",
+  });
+});

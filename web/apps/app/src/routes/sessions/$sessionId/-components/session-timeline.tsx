@@ -77,7 +77,7 @@ import { Skeleton } from "#/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "#/components/ui/toggle-group";
 import { NANO_USD_PER_USD, moneyText } from "#/lib/billing";
 import { SpendAmount } from "#/components/spend-amount";
-import { TipButton } from "#/routes/sessions/-components/tip-button";
+import { TipButton } from "#/components/ui/tip-button";
 import { ContextTrack } from "./context-track";
 import { GitTrack } from "./git-track";
 import type { GitMark } from "./git-track";

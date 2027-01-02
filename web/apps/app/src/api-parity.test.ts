@@ -51,12 +51,9 @@ const WITHOUT_A_PAGE: ReadonlyArray<{ readonly why: string; readonly reads: read
       "GET /api/v0/prices",
       "GET /api/v0/purges",
       "GET /api/v0/purges/{purge_id}",
-      "GET /api/v0/sessions.csv",
       "GET /api/v0/sessions/states",
-      "GET /api/v0/sessions/{session_id}/markdown",
       "GET /api/v0/status-line",
       "GET /api/v0/uncounted",
-      "GET /api/v0/usage.csv",
       "GET /api/v0/usage/total",
       "pipeline.agent_distinct_tagged_values",
       "pipeline.agent_held_records",
@@ -112,12 +109,13 @@ const CLIENT_IMPORTS = new Set(
 
 /**
  * Whether a page reads the GET operation at `path`: the source imports one of the generated
- * client's functions that fetch it, or names its path, as the live feed's `EventSource` does.
+ * client's functions that fetch it, or that gives the URL of an export, or names its path, as the
+ * live feed's `EventSource` does.
  */
 function isOperationRead(path: string, operationId: string): boolean {
   const name = camelCase(operationId);
   const pascal = name.charAt(0).toUpperCase() + name.slice(1);
-  const functions = [name, `get${pascal}QueryOptions`, `use${pascal}`];
+  const functions = [name, `get${pascal}QueryOptions`, `use${pascal}`, `get${pascal}Url`];
   return functions.some((fn) => CLIENT_IMPORTS.has(fn)) || isNamed(path);
 }
 
