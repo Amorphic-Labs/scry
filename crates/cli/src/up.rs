@@ -452,7 +452,7 @@ fn mismatch_way_out(site: &Site) -> String {
 }
 
 /// The built-in harnesses, checking their quota only when `agent` says they may.
-fn harnesses(agent: &AgentConfig) -> [Arc<dyn Harness>; 4] {
+pub(crate) fn harnesses(agent: &AgentConfig) -> [Arc<dyn Harness>; 4] {
     let can_check_quota = agent.can_check_quota;
     [
         Arc::new(ClaudeCode { can_check_quota }),

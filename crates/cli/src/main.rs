@@ -14,6 +14,7 @@ mod open;
 mod port_holder;
 mod purge;
 mod replay;
+mod report;
 mod secrets;
 mod service;
 mod site;
@@ -85,6 +86,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Estimate costs from local session files at list prices.
+    // Keep accepting the global option, but a local report never loads config.
+    #[command(next_line_help = true, arg(clap::Arg::new("config").long("config")
+        .value_parser(clap::value_parser!(PathBuf)).hide(true)))]
+    Report(report::ReportArgs),
     /// Start the stores, the collector, the agent and the server on this machine.
     Up,
     /// Stop everything `up` started; data stays unless `--delete-data` is given.
@@ -254,6 +260,12 @@ fn main() -> ExitCode {
             error.exit()
         }
     };
+    if let Command::Report(args) = &cli.command
+        && let Err(error) = args.set_zone()
+    {
+        eprint(format_args!("scry: {error:#}"));
+        return ExitCode::FAILURE;
+    }
     // Before the runtime's threads start, since taking them changes the environment.
     let kept = up::kept_listeners();
     let runtime = match tokio::runtime::Runtime::new() {
@@ -303,6 +315,9 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         return Ok(run_hook(kind, *port));
     }
     let state_home = state_home()?;
+    if let Command::Report(args) = command {
+        return args.run(worktree, scry_state_dir(&state_home)).await;
+    }
     let config_home = xdg_dir("XDG_CONFIG_HOME", ".config")?;
     // Absolute, so the systemd unit can carry it.
     let config_file = config
@@ -371,7 +386,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             );
             manage_service(action, &state_home, &config_home, config_file.as_deref()).await?;
         }
-        Command::Hook(_) => unreachable!("handled before the config is read"),
+        Command::Hook(_) | Command::Report(_) => unreachable!("handled before the config is read"),
         Command::Replay(args) => {
             let admin_port = site.config().server.admin_port;
             replay::replay(admin_port, &sign_in_key()?, &args.request()).await?;
