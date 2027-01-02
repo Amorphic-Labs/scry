@@ -143,7 +143,7 @@ export function answer(
   body: unknown,
 ): Answer {
   const failing = world.profile.failingReads.find((path) => url.pathname === path);
-  const delayMs = slowDelayMs(world, url);
+  const delayMs = slowDelayMs(world, method, url);
   if (method === "GET" && failing !== undefined) {
     return {
       status: 503,
@@ -173,9 +173,12 @@ export function answer(
   return { status: result.status ?? 200, body: result.body, delayMs };
 }
 
-/** In a data set with slow reads, a stable share of read paths answers after 2 to 6 s. */
-function slowDelayMs(world: World, url: URL): number {
-  if (world.profile.slowReadShare === 0) return 0;
+/**
+ * In a data set with slow reads, a stable share of read paths answers after 2 to 6 s. Some reads
+ * are a POST, such as SQL. An open page's heartbeat is a PUT, which would otherwise always wait.
+ */
+function slowDelayMs(world: World, method: string, url: URL): number {
+  if (world.profile.slowReadShare === 0 || !["GET", "POST"].includes(method)) return 0;
   const rng = rngFor(`${world.dataset}${url.pathname}`);
   return rng.chance(world.profile.slowReadShare) ? rng.int(2_000, 6_000) : 0;
 }

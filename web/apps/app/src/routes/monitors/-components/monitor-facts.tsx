@@ -1,3 +1,6 @@
+import { useGetNotifications } from "@scry/api/endpoints/notifications/notifications";
+import { destinationName } from "#/lib/notification-destination";
+import { Link } from "@tanstack/react-router";
 import type { MetricUnitOutput, MonitorOutput, MonitorRunOutput } from "@scry/api/model";
 import { TruncatedText } from "#/components/ui/truncated-text";
 import { cn } from "cn";
@@ -167,6 +170,13 @@ export function MonitorFacts({
       )}
       <Facts>
         <Fact label="State">{stateLabel}</Fact>
+        <Fact label="Sends to">
+          {monitor.category === "resource" ? (
+            "Shown on System health only"
+          ) : (
+            <Recipients monitor={monitor} />
+          )}
+        </Fact>
         <Fact label="Last run">
           {lastRun === undefined
             ? "None returned"
@@ -309,5 +319,28 @@ export function MonitorFacts({
         </Facts>
       </FactsSection>
     </Panel>
+  );
+}
+
+function Recipients({ monitor }: { monitor: MonitorOutput }) {
+  const query = useGetNotifications();
+  if (query.status === "pending") return "Loading…";
+  if (query.status === "error") return "Unavailable";
+  const critical =
+    monitor.condition.kind === "match"
+      ? monitor.condition.severity === "critical"
+      : monitor.condition.thresholds.critical != null;
+  const names = query.data.data.destinations
+    .filter((row) => row.alerts === "all" || (critical && row.alerts === "critical"))
+    .map(destinationName);
+  return names.length > 0 ? (
+    names.join(", ")
+  ) : (
+    <>
+      Nobody{" "}
+      <Link to="/settings" hash="monitors-notifications" className="text-primary hover:underline">
+        Add a destination
+      </Link>
+    </>
   );
 }

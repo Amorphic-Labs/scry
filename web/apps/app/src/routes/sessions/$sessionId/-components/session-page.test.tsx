@@ -1,4 +1,5 @@
 import { getListMetricsMockHandler } from "@scry/api/endpoints/metrics/metrics.msw";
+import { getSessionPageMockHandler } from "@scry/api/endpoints/notifications/notifications.msw";
 import {
   getCallRequestMockHandler,
   getGetSessionMockHandler,
@@ -280,6 +281,28 @@ test(
     await screen.findByRole("tree", { name: "Steps" });
     expect(router.state.location.pathname).toBe(`/sessions/${SESSION_ID}`);
     expect(router.state.location.search).toMatchObject({ tab: "timeline" });
+  },
+);
+
+test(
+  "a session holds its notifications only while its tab is in front",
+  RENDER_TIMEOUT,
+  async () => {
+    const pages: Array<string | null> = [];
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    server.use(
+      getSessionPageMockHandler(async ({ request }) => {
+        pages.push((await request.json()).session_id);
+      }),
+    );
+    renderPage(`/sessions/${SESSION_ID}`);
+    await waitFor(() => expect(pages.at(-1)).toBe(SESSION_ID));
+    setTabVisibility("hidden");
+    await waitFor(() => expect(pages.at(-1)).toBeNull());
+    setTabVisibility("visible");
+    await waitFor(() => expect(pages.at(-1)).toBe(SESSION_ID));
+    globalThis.dispatchEvent(new Event("pagehide"));
+    await waitFor(() => expect(pages.at(-1)).toBeNull());
   },
 );
 

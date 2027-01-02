@@ -197,6 +197,19 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
   ];
 }
 
+it("a week with slow reads doesn't hold back an open page's heartbeat", () => {
+  const rough = worldOf("rough");
+  const delays = ["people", "prices", "monitors", "model-aliases", "shared-accounts"].map(
+    (path) => read(rough, `/api/v0/${path}`).delayMs,
+  );
+  expect(Math.max(...delays)).toBeGreaterThan(0);
+  expect(read(rough, "/api/v0/notifications/page", { method: "PUT" })).toEqual({
+    status: 204,
+    body: null,
+    delayMs: 0,
+  });
+});
+
 it("the inbox and alerts share four live waits until the reader opens one", () => {
   const world = worldOf("typical");
   const edits = initialEdits(world);

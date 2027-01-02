@@ -1,3 +1,4 @@
+import { useSnoozeWait } from "@scry/api/endpoints/notifications/notifications";
 import {
   getInboxQueryKey,
   getListMutesQueryKey,
@@ -105,7 +106,8 @@ export function InboxItemSheet({
   const withdraw = useWithdrawAcknowledgement(refetching([getInboxQueryKey()]));
   const mute = useMute(refetching([getInboxQueryKey(), getListMutesQueryKey()]));
   const unmute = useUnmute(refetching([getInboxQueryKey(), getListMutesQueryKey()]));
-  const failed = [acknowledge, withdraw, mute, unmute].find((action) => action.isError);
+  const snooze = useSnoozeWait();
+  const failed = [acknowledge, withdraw, mute, unmute, snooze].find((action) => action.isError);
   const status = itemStatus(item);
   const isOpenAlert = item.detail.kind === "alert" && item.resolved_at === null;
   const hints = useQuotaAccountNames({
@@ -167,6 +169,32 @@ export function InboxItemSheet({
                 Withdraw acknowledgement
               </Button>
             ))}
+          {item.detail.kind === "wait" && item.resolved_at === null && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button size="sm" loading={snooze.isPending}>
+                    {snooze.isSuccess && snooze.variables.data.id === item.id
+                      ? "Snoozed"
+                      : "Snooze"}
+                  </Button>
+                }
+              />
+              <DropdownMenuContent align="start">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>This wait</DropdownMenuLabel>
+                  {[1, 24].map((hours) => (
+                    <DropdownMenuItem
+                      key={hours}
+                      onClick={() => snooze.mutate({ data: { id: item.id, hours } })}
+                    >
+                      {hours === 1 ? "For an hour" : "For a day"}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           {item.mute === null ? (
             <DropdownMenu>
               <DropdownMenuTrigger

@@ -1,3 +1,5 @@
+import { sessionPage } from "@scry/api/endpoints/notifications/notifications";
+import { useEffect } from "react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { SessionPage } from "./-components/session-page";
 import {
@@ -33,6 +35,37 @@ export const Route = createFileRoute("/sessions/$sessionId/")({
 
 function SessionRoute() {
   const { sessionId } = Route.useParams();
+  useEffect(() => {
+    const tab = crypto.randomUUID();
+    let revision = 0;
+    const report = (visible: boolean) => {
+      revision += 1;
+      // A missed update recovers at the next heartbeat or when the nine-second lease expires.
+      void sessionPage(
+        { tab_id: tab, revision, session_id: visible ? sessionId : null },
+        { keepalive: true },
+      ).catch(() => undefined);
+    };
+    const active = () => document.visibilityState === "visible" && document.hasFocus();
+    const update = () => report(active());
+    const leave = () => report(false);
+    const timer = globalThis.setInterval(() => {
+      if (active()) report(true);
+    }, 3000);
+    update();
+    document.addEventListener("visibilitychange", update);
+    globalThis.addEventListener("focus", update);
+    globalThis.addEventListener("blur", leave);
+    globalThis.addEventListener("pagehide", leave);
+    return () => {
+      globalThis.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+      globalThis.removeEventListener("focus", update);
+      globalThis.removeEventListener("blur", leave);
+      globalThis.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, [sessionId]);
   // Another session's page starts fresh: no fold, selection or filter carries over.
   return <SessionPage key={sessionId} sessionId={sessionId} />;
 }

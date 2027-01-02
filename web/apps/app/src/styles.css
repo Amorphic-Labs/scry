@@ -257,6 +257,7 @@
   --spacing-reading-measure: 100ch;
   --spacing-session-rail: calc(100dvh - 100px);
   --grid-template-columns-query-library-mid: 260px minmax(0, 1fr);
+  --grid-template-columns-destinations: minmax(0, 1fr) auto auto auto;
   --grid-template-columns-setting-row: minmax(0, 1fr) auto;
   --grid-template-columns-settings: 200px minmax(0, 640px);
   --grid-template-columns-query-library: 300px minmax(0, 1fr) minmax(0, 1.15fr);

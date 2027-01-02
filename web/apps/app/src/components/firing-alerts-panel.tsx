@@ -1,3 +1,5 @@
+import { useGetNotifications } from "@scry/api/endpoints/notifications/notifications";
+import { destinationName } from "#/lib/notification-destination";
 import type { InboxItemOutput } from "@scry/api/model";
 import { getInboxQueryKey, useLooked } from "@scry/api/endpoints/attention/attention";
 import { getListAlertsQueryKey } from "@scry/api/endpoints/monitors/monitors";
@@ -107,6 +109,7 @@ interface FiringAlertsPanelProps {
  * The actionable inbox, one row per wait or alert group. Opening a wait marks it as seen.
  */
 export function FiringAlertsPanel({ title, rowLimit, notifications }: FiringAlertsPanelProps) {
+  const destinations = useGetNotifications({ query: { staleTime: 0 } });
   const inbox = useQuery({ ...defaultWindowInboxOptions(), refetchInterval: INBOX_POLL_MS });
   const [opened, setOpened] = useState<InboxItemOutput | null>(null);
   const client = useQueryClient();
@@ -180,6 +183,25 @@ export function FiringAlertsPanel({ title, rowLimit, notifications }: FiringAler
         skeleton={<HeadedSkeleton rows={1} />}
         body="flush"
       >
+        {destinations.data?.data.destinations.map(
+          (row) =>
+            row.last_delivery?.error != null && (
+              <p
+                key={row.destination_id}
+                className="bg-critical-tint px-5 py-2 text-xs wrap-anywhere text-critical"
+              >
+                {destinationName(row)} isn&apos;t getting messages:{" "}
+                {row.last_delivery.error.split(". ")[0]}.{" "}
+                <Link
+                  className="text-primary hover:underline"
+                  to="/settings"
+                  hash="monitors-notifications"
+                >
+                  Open Settings
+                </Link>
+              </p>
+            ),
+        )}
         {firing !== null && firing.length > 0 && (
           <Table fold="last">
             <TableHeader>

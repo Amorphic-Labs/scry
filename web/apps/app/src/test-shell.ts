@@ -1,3 +1,7 @@
+import {
+  getGetNotificationsMockHandler,
+  getSessionPageMockHandler,
+} from "@scry/api/endpoints/notifications/notifications.msw";
 import { getInboxMockHandler } from "@scry/api/endpoints/attention/attention.msw";
 import { getChangeMarkersMockHandler } from "@scry/api/endpoints/changes/changes.msw";
 import { getListMetricsMockHandler } from "@scry/api/endpoints/metrics/metrics.msw";
@@ -12,6 +16,8 @@ import { getListSessionsMockHandler } from "@scry/api/endpoints/sessions/session
  * test's own `server.use` handlers come first.
  */
 export const shellHandlers = [
+  getGetNotificationsMockHandler({ destinations: [] }),
+  getSessionPageMockHandler(),
   getChangeMarkersMockHandler({ markers: [], is_truncated: false }),
   getHistoryImportMockHandler({
     is_importing: false,

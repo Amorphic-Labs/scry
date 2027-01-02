@@ -1,4 +1,8 @@
 import {
+  getGetNotificationsMockHandler,
+  getSnoozeWaitMockHandler,
+} from "@scry/api/endpoints/notifications/notifications.msw";
+import {
   getAcknowledgeMockHandler,
   getInboxMockHandler,
   getLookedMockHandler,
@@ -22,7 +26,7 @@ import { SESSION, alertItem, waitItem } from "#/lib/inbox-fixtures";
 import { HOUR_MS } from "#/lib/time-range";
 import { FiringAlertsPanel } from "./firing-alerts-panel";
 
-const server = setupServer();
+const server = setupServer(getGetNotificationsMockHandler({ destinations: [] }));
 
 /** The six most recent alerts in the bell dropdown. */
 function Notifications() {
@@ -407,4 +411,52 @@ test("account alerts fall back to short account ids when route hints fail, and n
     name: "Quota window nearly used, Claude Code, account d882a1b2",
   });
   expect(routeHintCalls).toBe(1);
+});
+
+test("the bell points to the failed destination even when no alerts fire", async () => {
+  server.use(
+    getGetNotificationsMockHandler({
+      destinations: [
+        {
+          name: "Phone",
+          host: "notify.example.com",
+          format: "ntfy",
+          destination_id: "00000000-0000-4000-8000-000000000001",
+          alerts: "all",
+          sends_waits: true,
+          wait_seconds: 3,
+          include_question: false,
+          last_delivery: {
+            attempted_at: "2026-11-01T00:00:00Z",
+            error: "It refused access (status 403). Check the address.",
+          },
+        },
+      ],
+    }),
+  );
+  renderPanel(Notifications, []);
+  await screen.findByText(/Phone isn't getting messages: It refused access/u);
+  expect(screen.getByRole("link", { name: "Open Settings" }).getAttribute("href")).toContain(
+    "#monitors-notifications",
+  );
+});
+
+test.each([
+  ["For an hour", 1],
+  ["For a day", 24],
+] as const)("snooze %s holds only the selected wait", async (label, hours) => {
+  const item = waitItem();
+  const requests: unknown[] = [];
+  server.use(
+    getLookedMockHandler(),
+    getSnoozeWaitMockHandler(async ({ request }) => {
+      requests.push(await request.json());
+    }),
+  );
+  renderPanel(Notifications, [item]);
+  fireEvent.click(await screen.findByRole("button", { name: /Bash waits for permission/u }));
+  fireEvent.click(await screen.findByRole("button", { name: "Snooze" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+  await screen.findByRole("button", { name: "Snoozed" });
+  expect(requests).toEqual([{ id: item.id, hours }]);
 });

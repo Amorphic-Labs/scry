@@ -2,6 +2,7 @@ import {
   getListMetricsMockHandler,
   getMetricMockHandler,
 } from "@scry/api/endpoints/metrics/metrics.msw";
+import { getGetNotificationsMockHandler } from "@scry/api/endpoints/notifications/notifications.msw";
 import { getInboxMockHandler } from "@scry/api/endpoints/attention/attention.msw";
 import {
   getCompileMetricUrl,
@@ -47,7 +48,7 @@ vi.mocked(mountChart).mockReturnValue({
   hideTip: () => undefined,
 });
 
-const server = setupServer();
+const server = setupServer(getGetNotificationsMockHandler({ destinations: [] }));
 const RENDER_TIMEOUT = { timeout: 30_000 };
 configure({ asyncUtilTimeout: 20_000 });
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
