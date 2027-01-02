@@ -594,8 +594,8 @@ mod tests {
         let body = serde_json::json!({
             "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": "s",
             "requestId": "request", "message": {
-                "model": "/data/private/model", "stop_reason": "end_turn",
-                "usage": {"output_tokens": 5, "service_tier": value, "inference_geo": "private notes"}
+                "model": "/data/local/model", "stop_reason": "end_turn",
+                "usage": {"output_tokens": 5, "service_tier": value, "inference_geo": "team meeting"}
             }
         })
         .to_string();

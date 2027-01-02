@@ -3627,6 +3627,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_shared_reply_is_purged_with_either_session_and_a_subagents_only_with_it() {
+        let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+        let owner = OwnerReplay::harness(&harness);
+        let session = |name: &str| {
+            SessionId::derive(
+                scry_schema::Owner::Harness(&harness.def().kind),
+                &[&name.parse().expect("valid session")],
+            )
+        };
+        let record = |agent: Option<&str>| {
+            let body = serde_json::json!({
+                "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": "fork",
+                "requestSessionId": "original", "requestId": "call", "agentId": agent,
+                "isSidechain": agent.is_some(), "message": {"model": "m", "id": "message"}
+            });
+            let mut raw = crate::fixtures::transcript_record(
+                0,
+                1,
+                chrono::DateTime::UNIX_EPOCH,
+                &body.to_string(),
+                &[],
+            );
+            raw.stream = "claude-code.transcript".parse().expect("valid stream");
+            raw
+        };
+        let fork = record(None);
+        let child = record(Some("child"));
+        let purge =
+            |raw: &RawRecord, name| owner.is_purged_with(raw, raw.tenant_id, session(name), None);
+        assert!(purge(&fork, "original"));
+        assert!(purge(&fork, "fork"));
+        assert!(!purge(&fork, "child"));
+        assert!(purge(&child, "child"));
+        assert!(!purge(&child, "fork"));
+        assert!(!purge(&child, "original"));
+    }
+
+    #[test]
     fn replay_announces_a_facts_change_for_each_session_in_the_batch() {
         let (live, mut events) = broadcast::channel(4);
         let runner = Runner::new(&[], &[], &ServerConfig::default()).with_live(&live);
