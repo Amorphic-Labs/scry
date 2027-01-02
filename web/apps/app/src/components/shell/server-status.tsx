@@ -10,6 +10,36 @@ import { useReadAge } from "#/lib/read-age";
 // Allow two missed two-second ticks and leave half a second to paint the warning.
 const SILENCE_MS = 4500;
 
+// Six visible pages can take every HTTP/1 connection. Only the tab holding the lock opens
+// the heartbeat feed. The other tabs receive its ticks, never the live events themselves.
+function shareHeartbeat(
+  signal: AbortSignal,
+  listen: (channel?: BroadcastChannel) => void,
+  onTick: () => void,
+) {
+  if (typeof LockManager === "undefined" || typeof BroadcastChannel === "undefined") {
+    listen();
+    return;
+  }
+  const name = "scry-heartbeat";
+  const channel = new BroadcastChannel(name);
+  channel.addEventListener("message", (event: MessageEvent<unknown>) => {
+    if (!signal.aborted && event.data === null) onTick();
+  });
+  signal.addEventListener("abort", () => channel.close());
+  // Hiding a tab cancels a queued request or releases its lock to the next visible tab.
+  void navigator.locks
+    .request(name, { signal }, async () => {
+      if (signal.aborted) return;
+      listen(channel);
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+    })
+    .catch(() => {
+      // A browser can refuse storage access. Keep detecting outages in this tab.
+      if (!signal.aborted) listen();
+    });
+}
+
 function oldestReadMs(client: QueryClient): number | null {
   // Include a manual query whose result is still on screen even though it never auto-refreshes.
   const times = client
@@ -48,10 +78,13 @@ export function ServerStatus({ openFeed }: { openFeed: OpenLiveFeed }) {
   const [isSilent, setIsSilent] = useState(false);
   useEffect(() => {
     let feed: LiveFeed | null = null;
+    let subscription: AbortController | null = null;
     let timer: ReturnType<typeof setTimeout>;
+    let channel: BroadcastChannel | undefined;
     let missed = false;
 
     const close = () => {
+      subscription?.abort();
       clearTimeout(timer);
       feed?.close();
       feed = null;
@@ -62,27 +95,49 @@ export function ServerStatus({ openFeed }: { openFeed: OpenLiveFeed }) {
     };
     // A proxy can leave the stream open forever or return an HTTP error that stops EventSource
     // reconnecting. Replace a silent stream even if the browser never reports a disconnect.
-    const handleSilence = () => {
-      handleError();
-      listen();
+    const watch = () => {
+      clearTimeout(timer);
+      const startMs = Date.now();
+      timer = setTimeout(() => {
+        // A suspended laptop hasn't been listening. Give the new connection its first tick.
+        if (Date.now() - startMs < 2 * SILENCE_MS) handleError();
+        if (feed !== null) {
+          feed.close();
+          connect(channel);
+        }
+        watch();
+      }, SILENCE_MS);
+    };
+    const handleTick = () => {
+      watch();
+      if (!missed) return;
+      missed = false;
+      setIsSilent(false);
+      // A tick restores the connection, not the figures. Each panel shows its own read failure.
+      void client.refetchQueries({ type: "active" }, { cancelRefetch: false });
+    };
+    const connect = (shared?: BroadcastChannel) => {
+      channel = shared;
+      const stream = openFeed({});
+      feed = stream;
+      stream.addEventListener("error", () => {
+        if (feed === stream) handleError();
+      });
+      stream.addEventListener("message", (message) => {
+        if (feed !== stream) return;
+        const event = LiveEvent.safeParse(JSON.parse(message.data));
+        if (!event.success || event.data.kind !== "tick") return;
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel is same-origin and takes one argument
+        channel?.postMessage(null);
+        handleTick();
+      });
     };
     const listen = () => {
       close();
       if (document.hidden) return;
-      feed = openFeed({});
-      timer = setTimeout(handleSilence, SILENCE_MS);
-      feed.addEventListener("error", handleError);
-      feed.addEventListener("message", (message) => {
-        const event = LiveEvent.safeParse(JSON.parse(message.data));
-        if (!event.success || event.data.kind !== "tick") return;
-        clearTimeout(timer);
-        timer = setTimeout(handleSilence, SILENCE_MS);
-        if (!missed) return;
-        missed = false;
-        setIsSilent(false);
-        // A tick restores the connection, not the figures. Each panel shows its own read failure.
-        void client.refetchQueries({ type: "active" }, { cancelRefetch: false });
-      });
+      watch();
+      subscription = new AbortController();
+      shareHeartbeat(subscription.signal, connect, handleTick);
     };
 
     listen();

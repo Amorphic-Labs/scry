@@ -41,6 +41,7 @@ function renderStatus() {
     client,
     close,
     unmount,
+    captureTick: () => send,
     tick: () => act(() => send(new MessageEvent("message", { data: '{"kind":"tick"}' }))),
     disconnect: () => act(disconnect),
   };
@@ -92,4 +93,43 @@ test("a feed error warns at once and never invents a time before a first answer"
   disconnect();
   expect(screen.getByText("scry stopped answering.")).toBeTruthy();
   expect(screen.getByText("No figures loaded.")).toBeTruthy();
+});
+
+test("an overdue timer on wake gives the server one chance to answer", () => {
+  const { close } = renderStatus();
+  vi.setSystemTime(NOW_MS + 60_000);
+  advance(4500);
+  expect(close).toHaveBeenCalledOnce();
+  expect(screen.queryByText(/stopped answering/u)).toBeNull();
+  advance(4500);
+  expect(screen.getByText("scry stopped answering.")).toBeTruthy();
+});
+
+test("a tick queued before the stream closed cannot hide the warning", () => {
+  const status = renderStatus();
+  const send = new MessageEvent("message", { data: '{"kind":"tick"}' });
+  const before = status.captureTick();
+  advance(5000);
+  act(() => before(send));
+  expect(screen.getByText("scry stopped answering.")).toBeTruthy();
+  status.tick();
+  expect(screen.queryByText(/stopped answering/u)).toBeNull();
+});
+
+test("hiding closes the feed and returning starts a new deadline", () => {
+  const hidden = vi.spyOn(document, "hidden", "get");
+  try {
+    const { close } = renderStatus();
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(close).toHaveBeenCalledOnce();
+    advance(10_000);
+    expect(screen.queryByText(/stopped answering/u)).toBeNull();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    advance(4500);
+    expect(screen.getByText("scry stopped answering.")).toBeTruthy();
+  } finally {
+    hidden.mockRestore();
+  }
 });

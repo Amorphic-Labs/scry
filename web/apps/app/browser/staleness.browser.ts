@@ -37,6 +37,36 @@ test("an empty Recent sessions panel can check again without reloading Home", as
   await expect(panel.getByRole("table")).toBeVisible();
 });
 
+test("six visible pages share one heartbeat and hand it over when its tab closes", async ({
+  context,
+  page,
+}) => {
+  let feeds = 0;
+  context.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/v0/live") feeds += 1;
+  });
+  const first = page.waitForResponse("**/api/v0/live");
+  await page.goto("/settings?dataset=typical");
+  await first;
+  const others = await Promise.all(
+    Array.from({ length: 5 }, async () => {
+      const tab = await context.newPage();
+      await tab.goto("/settings?dataset=typical");
+      await expect(tab.getByRole("button", { name: "Notifications" })).toBeEnabled();
+      return tab;
+    }),
+  );
+  expect(feeds).toBe(1);
+  await page.close();
+  await expect.poll(() => feeds).toBe(2);
+  // test-wait: after the silence deadline, tabs without a connection must have received a tick.
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  expect(feeds).toBe(2);
+  await Promise.all(
+    others.map((tab) => expect(tab.getByText("scry stopped answering.")).toHaveCount(0)),
+  );
+});
+
 for (const route of [...STATIC_ROUTES, ...PARAMETER_ROUTES]) {
   test(`${route} dates the figures within five seconds of silence and recovers on a tick`, async ({
     page,
@@ -48,7 +78,7 @@ for (const route of [...STATIC_ROUTES, ...PARAMETER_ROUTES]) {
     await page.goto(`${pathOf(route)}?dataset=typical`);
     await feed;
     await expect(page.getByRole("button", { name: "Notifications" })).toHaveAccessibleDescription(
-      /alert firing/u,
+      /^(?:1 alert firing|5 items need action)$/u,
     );
     const warning = page.getByText("scry stopped answering.", { exact: true });
     await expect(warning).toHaveCount(0);
