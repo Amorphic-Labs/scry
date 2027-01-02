@@ -1,0 +1,7 @@
+name: Report model price differences
+description: Open or update the price issue without checking out the repository.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/price_alert.py"
