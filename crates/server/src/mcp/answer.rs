@@ -63,6 +63,7 @@ struct Cost {
 /// What a tool answered, before its link, cost and budget are added.
 #[derive(Debug)]
 pub(super) struct Answer {
+    pub(super) usage: Option<crate::counter::UsageRead>,
     /// The body its REST route answers.
     body: JsonObject,
     /// The web app's path and query of the view that shows it; `None` where no view does.
@@ -91,6 +92,7 @@ impl Answer {
         }
         Self {
             body,
+            usage: None,
             app_path: None,
             read: None,
             list,
@@ -123,6 +125,7 @@ impl Answer {
             app_path,
             read,
             list,
+            usage: _,
         } = self;
         let app_url = base
             .zip(app_path.as_deref())
@@ -674,6 +677,7 @@ mod tests {
     fn series(points: &[usize]) -> (Answer, MetricRequest) {
         let at = |text: &str| text.parse().expect("a valid time");
         let request = MetricRequest {
+            table: None,
             metric: "scry.tokens".parse().expect("a valid metric id"),
             query: MetricQuery {
                 range: TimeRange::new(at("2026-01-01T00:00:00Z"), at("2026-01-02T00:00:00Z"))

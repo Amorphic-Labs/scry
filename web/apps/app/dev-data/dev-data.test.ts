@@ -481,6 +481,19 @@ describe("a world", () => {
   });
 });
 
+it("uses the same table limits for metrics and figures", () => {
+  const world = worldOf("typical");
+  for (const path of ["usage/figures", "metrics/scry.tokens"]) {
+    const uri = `/api/v0/${path}?bucket=1d`;
+    for (const table of ["-1", "%2B1", "18446744073709551616", "1&table=1"]) {
+      expect(read(world, `${uri}&table=${table}`).status).toBe(400);
+    }
+    const gone = read(world, `${uri}&table=0`);
+    expect(gone.status).toBe(410);
+    expect(Problem.parse(gone.body).detail).toContain("without `table`");
+  }
+});
+
 it("pins matching usage and keeps local days on the same table", () => {
   const world = worldOf("typical");
   const path =

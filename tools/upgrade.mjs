@@ -78,10 +78,17 @@ async function run(browser, scenario) {
   }).trim();
 
   async function api(path, body, method = body ? "POST" : "GET", status) {
-    const response = await fetch(url + "/api/v0/" + path, {
+    const send = () => fetch(url + "/api/v0/" + path, {
       method, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
       headers: { "Content-Type": "application/json", ...(key && { Authorization: "Bearer " + key }) },
     });
+    let response = await send();
+    // After a start or a deletion the server asks readers to wait for its usage count.
+    for (let tries = 0; response.status === 503 && tries < 60; tries += 1) {
+      await response.body?.cancel();
+      await delay(1000 * (response.headers.get("retry-after") ?? 1));
+      response = await send();
+    }
     if (status) {
       await response.body?.cancel();
       return assert.equal(response.status, status, path);
@@ -228,7 +235,10 @@ async function run(browser, scenario) {
     await api(detail + "/tools/" + step("tool_call") + "/content");
     for (const person of (await api("people")).items) await api("people/" + person.id);
     const { query, group_by } = settings.custom;
-    await api("metrics/compile", { query, group_by });
+    await api("query", { query, group_by, range_start: start, range_end: end });
+    // The candidate counts a spend metric itself, so only another metric has SQL to compile.
+    const compiled = { source: "metric", metric_id: "latency.errors", value_name: null, filters: [] };
+    await api("metrics/compile", binary === candidate ? { query: compiled, group_by: [] } : { query, group_by });
     const monitor = "monitors/" + settings.custom.id;
     for (const path of [
       "alerts", "attention/mutes", "harnesses", "health", "metrics", "monitors/activity",

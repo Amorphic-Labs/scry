@@ -38,15 +38,7 @@ pub fn call_tokens(
         buckets.output,
         unspecified,
     ];
-    if counts.iter().all(Option::is_none) {
-        return Ok(None);
-    }
-    let mut tokens = Tokens::default();
-    for (bucket, n) in tokens.0.iter_mut().zip(counts) {
-        *bucket =
-            u32::try_from(n.unwrap_or_default()).map_err(|_| UncountedReason::ImplausibleTokens)?;
-    }
-    Ok(Some(tokens))
+    Tokens::from_readings(counts).map_err(|_| UncountedReason::ImplausibleTokens)
 }
 
 // The accounting reader still owns the outcome and extra fields. This reader
@@ -288,5 +280,5 @@ fn set_tokens(row: &mut CallCopyRow, tokens: Tokens) {
         row.cache_write_1h,
         row.output,
         row.cache_write_unspecified,
-    ] = tokens.0.map(|t| Some(u64::from(t)));
+    ] = tokens.readings();
 }

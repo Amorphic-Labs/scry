@@ -82,7 +82,7 @@ fn request_list(row: CallCopyRow) -> Arc<CallList> {
                 message: row.message_key,
             },
             model: row.model,
-            tokens: Some(Tokens([8, 0, 0, 0, 5, 0])),
+            tokens: Some(Tokens::from([8, 0, 0, 0, 5, 0])),
             reasoning: 0,
             parts: Box::default(),
             is_finished: row.is_finished,

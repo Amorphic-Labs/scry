@@ -425,6 +425,7 @@ function serveMetrics(
                   ),
                 },
         })),
+        table: "1",
         first_line_at: firstLineAt(compared?.to ?? null),
       };
     }),

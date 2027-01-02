@@ -113,6 +113,7 @@ pub(super) fn query_metric_tool(registry: &Registry, time_zones: &TimeZones) -> 
                 "uniqueItems": true,
                 "description": "The dimensions to keep; omit it to keep every one, and pass [] to compute the values over every group merged. A metric may require some.",
             },
+            "count_table": { "type": "string", "description": "Pin a counted metric to the decimal table identifier of an earlier answer." },
             "table": {
                 "type": "object",
                 "properties": {
@@ -159,13 +160,21 @@ pub(super) async fn query_metric(
     caller: Caller,
     arguments_object: JsonObject,
 ) -> Result<Answer, Problem> {
-    let request = metric_request(arguments_object, &app.time_zones)?;
+    let mut request = metric_request(arguments_object, &app.time_zones)?;
     let app_path = metric_app_path(&request.metric)
         .map(|path| format!("{path}?{}", view_params(&request.query)));
-    let MetricPageAnswer { response, read } =
-        metrics::answer(app, caller, request.clone(), Interface::Mcp).await?;
+    let MetricPageAnswer {
+        response,
+        read,
+        usage,
+    } = metrics::answer(app, caller, request.clone(), Interface::Mcp).await?;
     let read = read.map(ReadStatsBody::from);
-    let answer = Answer::new(&response, Listed::Series(request)).with_read(read);
+    request.table = usage.map(|read| read.number);
+    let mut answer = crate::normalize::run_off_workers(move || {
+        Answer::new(&response, Listed::Series(request)).with_read(read)
+    })
+    .await;
+    answer.usage = usage;
     Ok(match app_path {
         Some(path) => answer.with_app_path(path),
         None => answer,
@@ -196,6 +205,7 @@ struct MetricArguments {
     #[serde(default)]
     filter: Vec<String>,
     group_by: Option<Vec<String>>,
+    count_table: Option<String>,
     table: Option<TableArguments>,
     limit: Option<u32>,
     page_token: Option<String>,
@@ -222,6 +232,7 @@ fn metric_request(
         time_zone,
         filter,
         group_by,
+        count_table,
         table,
         limit,
         page_token,
@@ -269,7 +280,12 @@ fn metric_request(
         .transpose()
         .map_err(|_| metrics::page_token_problem())?;
     let shape = metrics::query_shape(bucket, time_zone, table, time_zones, Interface::Mcp)?;
-    MetricRequest::new(metric, range, shape, filters, group_by, size, token)
+    let request = MetricRequest::new(metric, range, shape, filters, group_by, size, token)?;
+    let number = count_table
+        .as_deref()
+        .map(metrics::parse_table)
+        .transpose()?;
+    request.with_table(number)
 }
 
 #[cfg(test)]
@@ -481,7 +497,7 @@ mod tests {
             (
                 with("filters", json!({ "model": "a" })),
                 "invalid-request",
-                "the arguments don't parse: unknown field `filters`, expected one of `metric_id`, `from`, `to`, `bucket`, `time_zone`, `filter`, `group_by`, `table`, `limit`, `page_token`",
+                "the arguments don't parse: unknown field `filters`, expected one of `metric_id`, `from`, `to`, `bucket`, `time_zone`, `filter`, `group_by`, `count_table`, `table`, `limit`, `page_token`",
             ),
             (
                 with("bucket", json!("0h")),
@@ -569,23 +585,29 @@ mod tests {
         // The feature reader reads only the site's tenant; the model keeps other runs' rows out.
         let model = format!("test.m{:08x}", random() >> 96);
         let app = app(site_tenant()).await;
+        let client = connect(Arc::clone(&app)).await;
+        let mut args = json!({
+            "metric_id": "scry.tokens",
+            "from": "2026-01-01T00:00:00Z",
+            "to": "2026-01-01T02:00:00Z",
+            "bucket": "1h",
+            "filter": ["kind:output", format!("model:{model}")],
+        });
+        let cold = call(&client, QUERY_METRIC, args.clone()).await;
+        assert_eq!(problem(&cold)["status"], 503);
         insert_calls(*site_tenant().as_uuid(), &model, 7).await;
         insert_calls(Uuid::from_u128(random()), &model, 1000).await;
-        store_call_lines_on(&raw_client(), site_tenant(), &[NO_SESSION]).await;
-        let client = connect(Arc::clone(&app)).await;
-
-        let answer = call(
-            &client,
-            QUERY_METRIC,
-            json!({
-                "metric_id": "scry.tokens",
-                "from": "2026-01-01T00:00:00Z",
-                "to": "2026-01-01T02:00:00Z",
-                "bucket": "1h",
-                "filter": ["kind:output", format!("model:{model}")],
-            }),
+        store_call_lines_on(
+            &raw_client(),
+            site_tenant(),
+            &[
+                SessionId::from_bytes([1; 16]),
+                SessionId::from_bytes([2; 16]),
+            ],
         )
         .await;
+        crate::stored_tests::count_calls(&app, &raw_client(), site_tenant()).await;
+        let answer = call(&client, QUERY_METRIC, args.clone()).await;
         assert_eq!(answer.is_error, Some(false));
         let content = answer.structured_content.expect("an answer");
         let (status, routed) = get_tokens(
@@ -629,6 +651,14 @@ mod tests {
         );
         assert!(cost["elapsed_ms"].is_u64(), "{cost}");
         assert_eq!(content["cut"], serde_json::Value::Null);
+        args["count_table"] = routed["table"].clone();
+        app.counters
+            .get(site_tenant())
+            .expect("counter")
+            .invalidate()
+            .await;
+        let gone = call(&client, QUERY_METRIC, args).await;
+        assert_eq!(problem(&gone)["status"], 410);
         client.cancel().await.expect("the client stops");
     }
 
@@ -636,6 +666,7 @@ mod tests {
     #[ignore = "needs the services"]
     async fn a_metric_query_through_the_tool_runs_in_a_query_span() {
         let app = app(site_tenant()).await;
+        crate::stored_tests::count_usage(&app, site_tenant()).await;
         let captured = Captured::default();
         let writer = captured.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -737,6 +768,7 @@ mod tests {
             .await
             .expect("inserts the calls");
         store_call_lines_on(&client_on(&database), tenant, &[NO_SESSION]).await;
+        crate::stored_tests::count_calls(&app, &client_on(&database), tenant).await;
         let (status, whole) = get_tokens(
             &app,
             "from=2026-01-01T00:00:00Z&to=2026-01-01T01:40:00Z&bucket=1m",
@@ -809,6 +841,7 @@ mod tests {
             .await
             .expect("inserts the calls");
         store_call_lines_on(&client_on(&database), tenant, &[NO_SESSION]).await;
+        crate::stored_tests::count_calls(&app, &client_on(&database), tenant).await;
         let range = "from=2026-01-01T00:00:00Z&to=2026-01-01T02:00:00Z";
         // Descending, the table's order is the reverse of the dimensions'.
         for shape in ["&bucket=1h", "", "&order=tokens&direction=descending"] {
@@ -867,6 +900,7 @@ mod tests {
     async fn a_token_of_another_query_is_refused_through_the_route_and_the_tool() {
         let app = app(TenantId::from_uuid(Uuid::from_u128(random()))).await;
         let token = MetricRequest {
+            table: None,
             metric: tokens_id(),
             query: query_of(json!({
                 "from": "2026-01-01T00:00:00Z",

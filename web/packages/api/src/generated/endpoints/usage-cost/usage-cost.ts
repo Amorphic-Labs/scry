@@ -1404,6 +1404,11 @@ export type usageFiguresResponse400 = {
   status: 400
 }
 
+export type usageFiguresResponse410 = {
+  data: Problem
+  status: 410
+}
+
 export type usageFiguresResponse500 = {
   data: Problem
   status: 500
@@ -1417,7 +1422,7 @@ export type usageFiguresResponse503 = {
 export type usageFiguresResponseSuccess = (usageFiguresResponse200) & {
   headers: Headers;
 };
-export type usageFiguresResponseError = (usageFiguresResponse400 | usageFiguresResponse500 | usageFiguresResponse503) & {
+export type usageFiguresResponseError = (usageFiguresResponse400 | usageFiguresResponse410 | usageFiguresResponse500 | usageFiguresResponse503) & {
   headers: Headers;
 };
 
@@ -1438,7 +1443,7 @@ export const getUsageFiguresUrl = (params: UsageFiguresParams,) => {
 
 /**
  * @summary Answers the Usage page's headline figures over `[from, to)`, and over
-`[compared_from, compared_to)` when given, in one read of their priced lines.
+`[compared_from, compared_to)` when given, from one numbered count.
  */
 export const usageFigures = async (params: UsageFiguresParams, options?: Parameters<typeof apiFetch>[1]): Promise<usageFiguresResponseSuccess> => {
 
@@ -1511,7 +1516,7 @@ export function useUsageFigures<TData = Awaited<ReturnType<typeof usageFigures>>
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
  * @summary Answers the Usage page's headline figures over `[from, to)`, and over
-`[compared_from, compared_to)` when given, in one read of their priced lines.
+`[compared_from, compared_to)` when given, from one numbered count.
  */
 
 export function useUsageFigures<TData = Awaited<ReturnType<typeof usageFigures>>, TError = ErrorType<Problem>>(

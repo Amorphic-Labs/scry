@@ -122,6 +122,11 @@ pub(crate) struct FieldError {
 }
 
 impl Problem {
+    /// Whether this problem has the given kind, regardless of its details.
+    pub(crate) fn is(&self, kind: ProblemKind) -> bool {
+        self.kind == kind.parts().0
+    }
+
     /// A problem of `kind` with nothing more to say.
     pub(crate) fn new(kind: ProblemKind) -> Self {
         Self::build(kind, None)

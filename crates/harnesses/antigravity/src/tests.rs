@@ -730,7 +730,11 @@ fn the_planner_call_survives_unreadable_tool_arguments() {
     let scry_count::Held::Model(call) = &lines[0].holds else {
         panic!("model")
     };
-    assert_eq!(call.tokens, Some(scry_count::Tokens([4, 0, 0, 0, 8, 0])));
+    assert_eq!(
+        call.tokens,
+        scry_count::Tokens::from_readings([Some(4), None, None, None, Some(8), None])
+            .expect("readings")
+    );
     assert_eq!(lines.len(), 3);
     assert_ne!(lines[1].holds, lines[2].holds);
 }

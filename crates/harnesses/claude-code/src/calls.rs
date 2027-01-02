@@ -34,7 +34,7 @@ pub(super) const STREAMS: &[CallStream] = &[
     },
     CallStream {
         stream: OTEL,
-        version: 1,
+        version: 2,
         read: telemetry,
     },
 ];

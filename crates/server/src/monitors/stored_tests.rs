@@ -14,7 +14,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use chrono::{DateTime, DurationRound as _, TimeDelta, Utc};
 use scry_pipeline::envelope::{COLLECTOR_DATA_TYPE, COLLECTOR_QUEUE_SIZE};
 use scry_query::{
-    Dimension, EmptyBucket, MetricDef, MetricUnit, MetricValue, PAGE_SIZE_MAX, Records, Registry,
+    Dimension, EmptyBucket, MetricDef, MetricUnit, MetricValue, PAGE_SIZE_MAX, Registry,
     tenant_and_range_sql,
 };
 use scry_schema::{DataClass, MonitorRunRow, ReadStats, TenantId};
@@ -58,7 +58,7 @@ fn calls_metric() -> MetricDef {
         description: "Model calls per model and stream.".into(),
         class: DataClass::Meta,
         dimensions: Box::new([dimension("model"), dimension("stream")]),
-        records: Records(
+        source: scry_query::MetricSource::Sql(
             "SELECT tenant_id, ts, event_id AS sample, \
              CAST(served_model AS Nullable(String)) AS model, \
              CAST(stream AS Nullable(String)) AS stream FROM core_llm_call"
@@ -81,8 +81,8 @@ fn count_value(sql: &str) -> MetricValue {
 }
 
 /// The records of `model`'s calls, with no dimension.
-fn calls_of(model: &str) -> Records {
-    Records(
+fn calls_of(model: &str) -> scry_query::MetricSource {
+    scry_query::MetricSource::Sql(
         format!(
             "SELECT tenant_id, ts, event_id AS sample FROM core_llm_call \
              WHERE served_model = '{model}'"
@@ -1119,6 +1119,121 @@ async fn a_snoozed_monitor_resolves_its_alerts_and_runs_again_once_the_snooze_en
     assert_eq!(drained_kinds(&mut events), ["firing", "resolved", "firing"]);
 }
 
+async fn enable_daily_spend(setup: &Setup) -> String {
+    setup
+        .app
+        .stores
+        .postgres
+        .install_tenant(setup.tenant)
+        .await
+        .expect("tenant");
+    crate::api::usage_cost::seed_prices(&setup.app.stores, setup.tenant)
+        .await
+        .expect("prices");
+    let (_, _, list) = send(&setup.app, Method::GET, "/api/v0/monitors", None).await;
+    let daily = list["monitors"]
+        .as_array()
+        .expect("monitors")
+        .iter()
+        .find(|monitor| monitor["name"] == "Daily spend")
+        .expect("built-in monitor")["id"]
+        .as_str()
+        .expect("id");
+    let (status, _, body) = send(
+        &setup.app,
+        Method::PATCH,
+        &format!("/api/v0/monitors/{daily}"),
+        Some(json!({ "is_enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    daily.to_owned()
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "ClickHouse binds the call fields"
+)]
+async fn a_token_monitor_and_its_chart_read_the_same_count() {
+    let setup = Setup::new().await;
+    let mut monitor = calls_monitor("Tokens", &setup.model);
+    monitor["query"]["metric_id"] = json!("scry.tokens");
+    monitor["group_by"] = json!(["harness"]);
+    let id = create(&setup.app, monitor).await;
+    let daily = enable_daily_spend(&setup).await;
+    let daily = daily.as_str();
+    let (live, _events) = broadcast::channel(16);
+    setup.run(&live, minutes(1)).await;
+    for monitor in [id.as_str(), daily] {
+        assert_eq!(runs(&setup.app, monitor).await, [] as [Value; 0]);
+        assert_eq!(listed(&setup.app, monitor).await[0].0, "ok");
+    }
+    let client = client_on(&setup.database);
+    client
+        .query(
+            "INSERT INTO core_llm_call (tenant_id, event_id, ts, stream, served_model, output) \
+        SELECT {tenant:UUID}, MD5(toString(number)), fromUnixTimestamp64Nano({at:Int64}, 'UTC'), \
+        'codex.rollout', {model:String}, 5 FROM numbers(2)",
+        )
+        .param("tenant", setup.tenant.to_string())
+        .param("at", start().timestamp_nanos_opt().expect("time"))
+        .param("model", setup.model.as_str())
+        .execute()
+        .await
+        .expect("calls");
+    // A priced call before the spend monitor's one-minute delay, above its $50 threshold.
+    client
+        .query(
+            "INSERT INTO core_llm_call (tenant_id, event_id, ts, stream, served_model, output) \
+             SELECT {tenant:UUID}, MD5('spend'), fromUnixTimestamp64Nano({at:Int64}, 'UTC'), \
+                    'claude-code.transcript', 'claude-opus-5-5', 3000000",
+        )
+        .param("tenant", setup.tenant.to_string())
+        .param("at", minutes(-1).timestamp_nanos_opt().expect("time"))
+        .execute()
+        .await
+        .expect("priced call");
+    crate::stored_tests::count_calls(&setup.app, &client, setup.tenant).await;
+    setup.run(&live, minutes(1)).await;
+    let spend = listed(&setup.app, daily).await;
+    assert_eq!(spend[0].0, "firing", "{spend:?}");
+    let alerts = listed(&setup.app, &id).await;
+    let uri = format!(
+        "/api/v0/metrics/scry.tokens?from={}&to={}&group_by=harness&filter=model:{}",
+        rfc3339(minutes(-9)),
+        rfc3339(minutes(1)),
+        setup.model
+    );
+    let (status, _, answer) = send(&setup.app, Method::GET, &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(alerts[0].0, "firing");
+    assert_eq!(alerts[0].2, json!(10.0));
+    assert_eq!(alerts[0].2, answer["series"][0]["points"][0]["values"][0]);
+    let pinned = format!("{uri}&table={}", answer["table"].as_str().expect("count"));
+    setup
+        .app
+        .counters
+        .get(setup.tenant)
+        .expect("counter")
+        .invalidate()
+        .await;
+    let (status, _, _) = send(&setup.app, Method::GET, &pinned, None).await;
+    assert_eq!(status, StatusCode::GONE);
+    setup.run(&live, minutes(6)).await;
+    assert_eq!(listed(&setup.app, &id).await, alerts);
+    assert_eq!(listed(&setup.app, daily).await, spend);
+    for monitor in [id.as_str(), daily] {
+        assert_eq!(runs(&setup.app, monitor).await.len(), 1);
+    }
+    crate::stored_tests::count_usage(&setup.app, setup.tenant).await;
+    setup.run(&live, minutes(6)).await;
+    for monitor in [id.as_str(), daily] {
+        assert_eq!(runs(&setup.app, monitor).await.len(), 2);
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_monitor_reads_the_range_that_ends_its_delay_before_the_run() {
@@ -1508,8 +1623,9 @@ async fn a_compiled_metric_query_reads_the_rows_the_metric_reads_over_the_same_r
 
 #[tokio::test]
 #[ignore = "needs the services"]
-async fn every_registered_metric_compiles_to_sql_the_reader_runs_with_the_metrics_columns() {
+async fn every_registered_metric_answers_a_monitor_and_only_sql_metrics_compile() {
     let setup = Setup::new().await;
+    crate::stored_tests::count_usage(&setup.app, setup.tenant).await;
     let (status, _, list) = send(&setup.app, Method::GET, "/api/v0/metrics", None).await;
     assert_eq!(status, StatusCode::OK, "{list}");
     let range = json!({
@@ -1548,7 +1664,23 @@ async fn every_registered_metric_compiles_to_sql_the_reader_runs_with_the_metric
             })),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{id}: {compiled}");
+        let definition = setup
+            .app
+            .registry
+            .get(&id.parse().expect("metric id"))
+            .expect("registered");
+        let counted = matches!(definition.source, scry_query::MetricSource::Counted(_));
+        if counted {
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{id}: {compiled}");
+            assert!(
+                compiled["errors"][0]["message"]
+                    .as_str()
+                    .expect("message")
+                    .contains("has no SQL")
+            );
+        } else {
+            assert_eq!(status, StatusCode::OK, "{id}: {compiled}");
+        }
         let read = |query: Value| {
             let mut body = range.clone();
             body["query"] = query;
@@ -1563,6 +1695,12 @@ async fn every_registered_metric_compiles_to_sql_the_reader_runs_with_the_metric
         }))
         .await;
         assert_eq!(status, StatusCode::OK, "{id}: {metric_rows}");
+        if counted {
+            let mut columns = group_by.clone();
+            columns.extend([json!("samples"), json!("value")]);
+            assert_eq!(metric_rows["columns"], json!(columns), "{id}");
+            continue;
+        }
         let (status, _, sql_rows) = read(sql_query(compiled)).await;
         assert_eq!(status, StatusCode::OK, "{id}: {sql_rows}");
         assert_eq!(sql_rows["columns"], metric_rows["columns"], "{id}");
@@ -1768,7 +1906,7 @@ async fn an_install_monitor_is_the_first_tenants_alone_and_fires_once_for_two_te
         description: "The test's calls, as free bytes.".into(),
         class: DataClass::Meta,
         dimensions: Box::new([]),
-        records: calls_of(&setup.model),
+        source: calls_of(&setup.model),
         values: Box::new([count_value("toFloat64(count())")]),
     };
     let registry = Registry::new([disk]).expect("unique ids");
@@ -2604,12 +2742,13 @@ async fn a_metric_query_past_its_timeout_is_given_up() {
         description: "Model calls, slowly.".into(),
         class: DataClass::Meta,
         dimensions: Box::new([]),
-        records: calls_of(&setup.model),
+        source: calls_of(&setup.model),
         values: Box::new([count_value("toFloat64(sum(sleepEachRow(1)) + count())")]),
     };
     setup.calls(CODEX, 1, start()).await;
     let range = scry_query::TimeRange::new(minutes(-1), minutes(1)).expect("a range");
     let source = Source::Metric(MetricSource {
+        usage: std::sync::OnceLock::new(),
         metric: &slow,
         value: &slow.values[0],
         filters: Box::new([]),

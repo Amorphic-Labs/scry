@@ -9,6 +9,7 @@ import {
 import { EditorView } from "@codemirror/view";
 import {
   getBacktestMonitorUrl,
+  getCompileMetricUrl,
   getRunQueryUrl,
   getUpdateMonitorUrl,
 } from "@scry/api/endpoints/monitors/monitors";
@@ -1564,6 +1565,27 @@ test(
     expect(screen.getByRole("textbox", { name: "SQL" }).textContent).toBe(COMPILED_SQL);
     expect(screen.getByRole("group", { name: "Query" })).toBeTruthy();
     expect(compiled).toHaveLength(1);
+  },
+);
+
+test(
+  "a refused Match conversion keeps the editable threshold and its metric",
+  RENDER_TIMEOUT,
+  async () => {
+    serveEditor([failing]);
+    const message = "This metric has no SQL.";
+    server.use(
+      http.post(`*${getCompileMetricUrl()}`, () =>
+        HttpResponse.json(refusal([{ field: "/query/metric_id", message }]), { status: 422 }),
+      ),
+    );
+    renderAt(`/monitors/${failing.id}/edit`);
+    fireEvent.click(await kindCard("Match"));
+    await screen.findByText(message);
+    expect((await kindCard("Threshold")).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Metric" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
   },
 );
 

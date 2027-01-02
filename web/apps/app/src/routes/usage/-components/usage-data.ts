@@ -484,6 +484,25 @@ export function basisAnswer(answer: UsageFigureOutput, basis: SpendBasis): Usage
   };
 }
 
+function tokenCount(count: number): string {
+  return `${count.toLocaleString("en-US")} ${count === 1 ? "token" : "tokens"}`;
+}
+
+/** All processed tokens, including cache reads, in totals but missing from charts over time. */
+export function undatedLine(tokens: UsageFigureOutput | undefined): string | null {
+  if (tokens === undefined) return null;
+  const count = (period: UsageFigurePeriodOutput) =>
+    period.buckets.series.reduce((sum, series) => sum + (series.undated?.values[0] ?? 0), 0);
+  const current = count(tokens.current);
+  const compared = tokens.compared === null ? 0 : count(tokens.compared);
+  const parts = [
+    current === 0 ? null : tokenCount(current),
+    compared === 0 ? null : `${tokenCount(compared)} of the comparison`,
+  ].filter((part) => part !== null);
+  if (parts.length === 0) return null;
+  return `Charts over time leave out ${parts.join(" and ")} whose time isn’t known. The totals include them.`;
+}
+
 /** `response` without its cache-read series: what `scry.tokens` counts as new tokens. */
 function withoutCacheReads(response: MetricResponseOutput): MetricResponseOutput {
   return {

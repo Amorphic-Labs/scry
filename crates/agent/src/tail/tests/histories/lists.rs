@@ -362,7 +362,7 @@ async fn storage_keeps_versions_and_ordered_iterations_across_retries() {
                     assert_eq!(row.source_offset, Some(offset));
                 }
                 assert_eq!(row.model, call.model);
-                assert_eq!(row.output, call.tokens.map(|t| u64::from(t.0[4])));
+                assert_eq!(row.output, call.tokens.and_then(|t| t.readings()[4]));
                 assert_eq!(row.output_reasoning, u64::from(call.reasoning));
                 assert_eq!(row.source, call.source);
                 match call.id {
@@ -384,7 +384,7 @@ async fn storage_keeps_versions_and_ordered_iterations_across_retries() {
                 {
                     assert_eq!(iteration.part, number);
                     assert_eq!(iteration.model, model);
-                    assert_eq!(iteration.output, Some(u64::from(tokens.0[4])));
+                    assert_eq!(iteration.output, tokens.readings()[4]);
                     parts += 1;
                 }
             }

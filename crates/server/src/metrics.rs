@@ -23,7 +23,11 @@ use thiserror::Error;
 use tracing::instrument;
 use utoipa::{IntoParams, ToSchema};
 
+pub(crate) mod counted;
+
 use crate::caller::Caller;
+use crate::counter::UsageRead;
+use crate::normalize::run_off_workers;
 use crate::problem::RangeNames;
 use crate::{App, Problem, ProblemKind};
 
@@ -33,6 +37,8 @@ use crate::{App, Problem, ProblemKind};
 #[derive(Clone, Debug, PartialEq, Eq, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct MetricParams {
+    /// Pin a counted metric to this decimal table identifier.
+    pub(crate) table: Option<String>,
     /// The range's start, RFC 3339 with an offset; included.
     pub(crate) from: DateTime<FixedOffset>,
     /// The range's end, RFC 3339 with an offset; excluded.
@@ -237,6 +243,9 @@ impl CalendarBucket {
 /// A metric's answer: one series per combination of the kept dimensions' values.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct MetricResponse {
+    /// Decimal table identifier for a counted metric. Pass it back on later pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) table: Option<String>,
     /// The metric's id.
     pub(crate) metric: String,
     /// The range's start.
@@ -264,6 +273,18 @@ pub(crate) struct MetricSeries {
     pub(crate) dimensions: Vec<Option<String>>,
     /// The points, by time: one per bucket of the range, or one for totals and tables.
     pub(crate) points: Vec<MetricPoint>,
+    /// Usage in the range whose local day is unknown. Excluded from the dated points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) undated: Option<UndatedUsage>,
+}
+
+/// The part of a counted series that cannot be assigned to a calendar bucket.
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub(crate) struct UndatedUsage {
+    /// Number of contributing samples.
+    pub(crate) samples: u64,
+    /// Values computed over the undated samples alone, in the metric's value order.
+    pub(crate) values: Vec<Option<f64>>,
 }
 
 /// One point.
@@ -397,17 +418,18 @@ pub(crate) async fn list_metrics(State(app): State<Arc<App>>) -> axum::Json<Metr
         (status = 200, description = "A page of the metric's series", body = MetricResponse),
         (status = 400, description = "A parameter doesn't parse or doesn't fit the metric", body = Problem, content_type = "application/problem+json"),
         (status = 404, description = "No metric has this id", body = Problem, content_type = "application/problem+json"),
+        (status = 410, description = "This count is gone. Read the latest and refresh the view.", body = Problem, content_type = "application/problem+json"),
         (status = 500, description = "The query failed", body = Problem, content_type = "application/problem+json"),
-        (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
+        (status = 503, description = "The count is loading or readers are busy. Retry after `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
     )
 )]
 pub(crate) async fn metric(
     State(app): State<Arc<App>>,
     caller: Caller,
     request: MetricRequest,
-) -> Result<axum::Json<MetricResponse>, Problem> {
+) -> Result<axum::response::Response, Problem> {
     let answer = answer(&app, caller, request, Interface::Api).await?;
-    Ok(axum::Json(answer.response))
+    counted::json(&app, answer.usage, answer.response).await
 }
 
 /// The interface a metric query arrives through, which names its parameters.
@@ -438,8 +460,8 @@ impl Interface {
 }
 
 /// A page of a metric's answer and what ClickHouse read for it.
-#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MetricPageAnswer {
+    pub(crate) usage: Option<UsageRead>,
     /// The page, as the metric route answers it.
     pub(crate) response: MetricResponse,
     /// What ClickHouse reported reading; `None` when it reported nothing.
@@ -455,25 +477,48 @@ pub(crate) async fn answer(
     request: MetricRequest,
     interface: Interface,
 ) -> Result<MetricPageAnswer, Problem> {
-    let MetricRequest { metric, query } = request;
+    let MetricRequest {
+        metric,
+        query,
+        table,
+    } = request;
     let def = app.registry.get(&metric).ok_or_else(|| {
         Problem::detailed(
             ProblemKind::NotFound,
             format!("no metric has the id `{metric}`"),
         )
     })?;
-    app.reader_tenant(caller).await?;
-    let compiled = def
-        .compile(&query)
-        .map_err(|err| compile_problem(&err, &query.shape, interface, RangeNames::RANGE))?;
-    let PageRead { page, read } = app
-        .stores
-        .clickhouse
-        .fetch_page(&compiled)
-        .await
-        .map_err(Problem::internal)?;
+    let tenant = app.reader_tenant(caller).await?;
+    let problem = |err| compile_problem(&err, &query.shape, interface, RangeNames::RANGE);
+    let (PageRead { page, read }, usage) = match def.source {
+        scry_query::MetricSource::Counted(_) => {
+            let limit = def.series_limit(&query).map_err(problem)?;
+            let (page, usage) = counted::metric(app, tenant, table, def, &query, limit).await?;
+            (page, Some(usage))
+        }
+        scry_query::MetricSource::Sql(_) => {
+            if table.is_some() {
+                return Err(invalid("only counted metrics take a table number".into()));
+            }
+            let compiled = def.compile(&query).map_err(problem)?;
+            (
+                app.stores
+                    .clickhouse
+                    .fetch_page(&compiled)
+                    .await
+                    .map_err(Problem::internal)?,
+                None,
+            )
+        }
+    };
+    let def = def.clone();
+    let response = run_off_workers(move || {
+        MetricResponse::new(&def, &query, page, usage.map(|read| read.number))
+    })
+    .await;
     Ok(MetricPageAnswer {
-        response: MetricResponse::new(def, &query, page),
+        usage,
+        response,
         read,
     })
 }
@@ -487,6 +532,7 @@ pub(crate) fn compile_problem(
     range: RangeNames,
 ) -> Problem {
     let detail = match err {
+        CompileError::NoSql => err.to_string(),
         CompileError::RangeOutsideCalendar { earliest, latest } => {
             let bucket = match shape {
                 QueryShape::Series { .. } => " for this `bucket`",
@@ -532,8 +578,18 @@ pub(crate) fn compile_problem(
 impl MetricResponse {
     /// The answer of `page`, a page of `query`'s answer: consecutive rows with equal dimensions
     /// form one series, and the page after it makes the token.
-    pub(crate) fn new(def: &MetricDef, query: &MetricQuery, page: MetricPage) -> Self {
-        let MetricPage { rows, next } = page;
+    pub(crate) fn new(
+        def: &MetricDef,
+        query: &MetricQuery,
+        page: MetricPage,
+        table: Option<u64>,
+    ) -> Self {
+        let MetricPage {
+            rows,
+            next,
+            undated,
+        } = page;
+        let mut undated = undated.into_iter().peekable();
         let mut series: Vec<MetricSeries> = Vec::new();
         for MetricRow {
             start,
@@ -550,13 +606,22 @@ impl MetricResponse {
             match series.last_mut() {
                 Some(last) if *last.dimensions == *dimensions => last.points.push(point),
                 _ => series.push(MetricSeries {
+                    undated: undated
+                        .next_if(|row| row.dimensions == dimensions)
+                        .map(|row| UndatedUsage {
+                            samples: row.samples,
+                            values: row.values.into_vec(),
+                        }),
                     dimensions: dimensions.into_vec(),
                     points: vec![point],
                 }),
             }
         }
-        let next_page_token =
-            next.map(|next| PageToken::new(&def.id, query, next.offset).to_string());
+        let next_page_token = next.map(|next| {
+            PageToken::new(&def.id, query, next.offset)
+                .with_table(table)
+                .to_string()
+        });
         let bucket = match &query.shape {
             QueryShape::Series { bucket, time_zone } => {
                 Some(CalendarBucket::new(*bucket, time_zone))
@@ -564,6 +629,7 @@ impl MetricResponse {
             QueryShape::Totals | QueryShape::Table(_) => None,
         };
         Self {
+            table: table.map(|n| n.to_string()),
             metric: def.id.to_string(),
             from: query.range.start(),
             to: query.range.end(),
@@ -579,14 +645,15 @@ impl MetricResponse {
     }
 }
 
-/// Where a page starts in its query's answer, and a hash of that query: 32 hex digits, the
-/// offset's 16 then the hash's, so the token travels in a URL unencoded.
+/// The offset and query hash, then the count number for a counted page. All
+/// three travel as hex digits so a page token needs no URL encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PageToken {
     /// How many series come before the page.
     offset: u64,
     /// The hash of the query it pages, [`query_hash`].
     query_hash: u64,
+    table: Option<u64>,
 }
 
 impl PageToken {
@@ -595,19 +662,29 @@ impl PageToken {
         Self {
             offset,
             query_hash: query_hash(metric, query),
+            table: None,
         }
+    }
+
+    const fn with_table(mut self, table: Option<u64>) -> Self {
+        self.table = table;
+        self
     }
 }
 
 impl fmt::Display for PageToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:016x}{:016x}", self.offset, self.query_hash)
+        write!(f, "{:016x}{:016x}", self.offset, self.query_hash)?;
+        if let Some(table) = self.table {
+            write!(f, "{table:016x}")?;
+        }
+        Ok(())
     }
 }
 
-/// A page token that isn't 32 hex digits.
+/// A page token with the wrong length or alphabet.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("a page token is 32 hex digits")]
+#[error("a page token is 32 or 48 hex digits")]
 pub(crate) struct InvalidPageTokenError;
 
 impl FromStr for PageToken {
@@ -615,14 +692,16 @@ impl FromStr for PageToken {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         // `u64::from_str_radix` takes a leading `+`, which a token doesn't.
-        if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !matches!(value.len(), 32 | 48) || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(InvalidPageTokenError);
         }
-        let (offset, query_hash) = value.split_at(16);
+        let (offset, rest) = value.split_at(16);
+        let (query_hash, table) = rest.split_at(16);
         let half = |digits| u64::from_str_radix(digits, 16).expect("16 hex digits fit a u64");
         Ok(Self {
             offset: half(offset),
             query_hash: half(query_hash),
+            table: (!table.is_empty()).then(|| half(table)),
         })
     }
 }
@@ -688,6 +767,8 @@ impl FromRef<Arc<App>> for ConfiguredTimeZones {
 /// rejection is an invalid-request [`Problem`] whose detail names the parameter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MetricRequest {
+    /// The requested count, or the latest when absent.
+    pub(crate) table: Option<u64>,
     /// The metric to answer.
     pub(crate) metric: MetricId,
     /// The question to it.
@@ -719,14 +800,29 @@ impl MetricRequest {
         if token.is_some_and(|token| token.query_hash != query_hash(&metric, &query)) {
             return Err(page_token_problem());
         }
-        Ok(Self { metric, query })
+        Ok(Self {
+            metric,
+            query,
+            table: token.and_then(|token| token.table),
+        })
+    }
+
+    /// A caller can repeat the table explicitly but cannot change it between pages.
+    pub(crate) fn with_table(mut self, table: Option<u64>) -> Result<Self, Problem> {
+        if self.table.is_some() && table.is_some() && table != self.table {
+            return Err(page_token_problem());
+        }
+        self.table = self.table.or(table);
+        Ok(self)
     }
 
     /// The `next_page_token` of this request's page cut to its first `kept` series: the token
     /// of the page that starts at the first series it dropped.
     pub(crate) fn next_page_token(&self, kept: usize) -> String {
         let kept = u64::try_from(kept).expect("a page's series count fits u64");
-        PageToken::new(&self.metric, &self.query, self.query.page.offset + kept).to_string()
+        PageToken::new(&self.metric, &self.query, self.query.page.offset + kept)
+            .with_table(self.table)
+            .to_string()
     }
 }
 
@@ -753,6 +849,7 @@ where
 /// A query parameter the metric route accepts: the one list of keys the parser reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QueryParam {
+    Table,
     From,
     To,
     Bucket,
@@ -766,7 +863,8 @@ enum QueryParam {
 }
 
 impl QueryParam {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
+        Self::Table,
         Self::From,
         Self::To,
         Self::Bucket,
@@ -781,6 +879,7 @@ impl QueryParam {
 
     const fn as_str(self) -> &'static str {
         match self {
+            Self::Table => "table",
             Self::From => "from",
             Self::To => "to",
             Self::Bucket => "bucket",
@@ -807,6 +906,7 @@ fn parse_request(
     pairs: Vec<(String, String)>,
     time_zones: &TimeZones,
 ) -> Result<MetricRequest, Problem> {
+    let mut number = None;
     let (mut from, mut to, mut bucket, mut time_zone) = (None, None, None, None);
     let (mut order, mut direction, mut limit, mut page_token) = (None, None, None, None);
     let (mut filters, mut group_by) = (Vec::new(), Vec::new());
@@ -816,6 +916,7 @@ fn parse_request(
         };
         let name = param.as_str();
         match param {
+            QueryParam::Table => set_once(&mut number, name, parse_table(&value)?)?,
             QueryParam::From => set_once(&mut from, name, parse_instant(name, &value)?)?,
             QueryParam::To => set_once(&mut to, name, parse_instant(name, &value)?)?,
             QueryParam::Bucket => set_once(&mut bucket, name, parse_bucket(&value)?)?,
@@ -837,7 +938,7 @@ fn parse_request(
     let to = to.ok_or_else(|| invalid("missing parameter `to`".to_owned()))?;
     let range = TimeRange::new(from, to)?;
     let table = table_order(order, direction)?;
-    MetricRequest::new(
+    let request = MetricRequest::new(
         metric,
         range,
         query_shape(bucket, time_zone, table, time_zones, Interface::Api)?,
@@ -845,7 +946,17 @@ fn parse_request(
         parse_group_by(&group_by)?,
         limit.unwrap_or_default(),
         page_token,
-    )
+    )?;
+    request.with_table(number)
+}
+
+pub(crate) fn parse_table(value: &str) -> Result<u64, Problem> {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid("invalid table number".into()));
+    }
+    value
+        .parse()
+        .map_err(|_| invalid("invalid table number".into()))
 }
 
 /// A query's shape from its parts: a series with a bucket, in the first of `time_zones` when no
@@ -1305,6 +1416,7 @@ mod tests {
         assert_eq!(
             parse_request(tokens_id(), pairs, &zones()),
             Ok(MetricRequest {
+                table: None,
                 metric: tokens_id(),
                 query: MetricQuery {
                     range: TimeRange::new(at("2025-12-31T22:00:00Z"), at("2026-01-02T00:00:00Z"))
@@ -1348,6 +1460,18 @@ mod tests {
             Some(Box::new([]) as Box<[ColumnName]>)
         );
         assert_eq!(group_by("bucket=1d"), None);
+    }
+
+    #[test]
+    fn a_page_cut_to_fit_the_response_budget_keeps_its_count() {
+        let first = request("table=18446744073709551615").expect("pinned");
+        let token = first.next_page_token(7);
+        let next = format!("page_token={token}");
+        let resumed = request(&next).expect("table from token");
+        assert_eq!(resumed.table, Some(u64::MAX));
+        assert_eq!(resumed.query.page.offset, 7);
+        assert_eq!(request(&format!("{next}&table={}", u64::MAX)), Ok(resumed));
+        assert!(request(&format!("{next}&table=1")).is_err());
     }
 
     #[test]
@@ -1505,7 +1629,7 @@ mod tests {
             description: "Calls.".into(),
             class: DataClass::Meta,
             dimensions: Box::new([dimension("model", false), dimension("billing", true)]),
-            records: scry_query::Records(
+            source: scry_query::MetricSource::Sql(
                 "SELECT tenant_id, ts, id AS sample, model, billing, ms FROM calls".into(),
             ),
             values: Box::new([
@@ -1534,7 +1658,7 @@ mod tests {
     /// The answer of `def` to `query` from the rows its compiled statement returned.
     fn response(def: &MetricDef, query: &MetricQuery, rows: Vec<MetricRow>) -> MetricResponse {
         let page = def.compile(query).expect("compiles").page(rows);
-        MetricResponse::new(def, query, page)
+        MetricResponse::new(def, query, page, None)
     }
 
     fn row(

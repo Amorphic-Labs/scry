@@ -114,9 +114,9 @@ pub struct MetricValue {
     pub description: Box<str>,
     /// What it counts, for display.
     pub unit: MetricUnit,
-    /// A ClickHouse aggregate expression over the records' columns, such as
+    /// Empty for a counted metric. For SQL, a ClickHouse aggregate expression over the records' columns, such as
     /// `toFloat64(sum(tokens))` or `quantileExactInclusiveOrNull(0.95)(duration_ms)`, which may
-    /// use the placeholders [`Records`] lists and no other. It returns the type `empty_bucket`
+    /// use the placeholders [`MetricSource::Sql`] lists and no other. It returns the type `empty_bucket`
     /// names, so an empty bucket fills with 0 or null.
     pub sql: Box<str>,
     /// Whether values add up across dimensions and buckets: true for sums and record counts,
@@ -137,22 +137,48 @@ pub enum EmptyBucket {
     Gap,
 }
 
-/// A metric's records: a whole ClickHouse `SELECT` returning one row per sample record, with the
-/// columns [`MetricDef`] lists.
-///
-/// The records take no parameters ([`MetricDef::check`] refuses a placeholder): each read in them
-/// limits itself to the tenant and the range through the settings [`TENANT_SQL`] and
-/// [`tenant_and_range_sql`] read, which the store sends with every query.
+/// Where to read the metric's samples.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Records(pub Box<str>);
+pub enum MetricSource {
+    /// One ClickHouse SELECT with the columns in [`MetricDef`]. It takes
+    /// no parameters. The store binds tenant and range through the settings
+    /// [`TENANT_SQL`] and [`tenant_and_range_sql`] read.
+    Sql(Box<str>),
+    /// An aggregate over a published call table.
+    Counted(CountedMetric),
+}
+
+/// The measure to read from a numbered count. Session spend is estimated
+/// cost with a different set of dimensions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CountedMetric {
+    /// Tokens in the selected buckets.
+    Tokens,
+    /// Distinct requests.
+    Calls,
+    /// Distinct owning sessions.
+    Sessions,
+    /// Known prices summed before rounding.
+    Cost,
+    /// Requests by price status, plus aborted requests.
+    Coverage,
+    /// Tokens in lines without a price.
+    UnpricedTokens,
+    /// Cache reads divided by total prompt tokens.
+    CacheReadShare,
+    /// Requests after a gap longer than the previous cache lifetime.
+    CacheMisses,
+    /// Cache writes after such a gap.
+    CacheRebuildCost,
+}
 
 /// A metric, defined once: charts, alerts, the API and MCP all read this definition.
 ///
-/// Its records limit each read to the tenant and the range themselves ([`Records`]), and output
+/// SQL records limit each read to the tenant and range and output
 /// `tenant_id`, `ts` (`DateTime64(9, 'UTC')`, the sample's start, which places a record in its
 /// bucket), `sample` (the id of the thing a value is over, such as the call, counted by
-/// `uniqExact`), one column per dimension, and every column a value reads. The store runs every
-/// metric as the site's feature reader, whose row policies keep any read to the site's tenant.
+/// `uniqExact`), one column per dimension, and every column a value reads. The store runs SQL as the site's feature reader. A counted metric
+/// reads the table of that same tenant.
 /// Owned strings, because extensions will load definitions from their spec files;
 /// [`MetricDef::check`] holds the rules a definition keeps, which [`Registry::new`] checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +192,7 @@ pub struct MetricDef {
     /// The dimensions, in output order.
     pub dimensions: Box<[Dimension]>,
     /// Where its records come from.
-    pub records: Records,
+    pub source: MetricSource,
     /// The values, in output order.
     pub values: Box<[MetricValue]>,
 }
@@ -293,7 +319,7 @@ impl MetricDef {
             description: description.into(),
             class: DataClass::Meta,
             dimensions: dimensions.into_boxed_slice(),
-            records: Records(records.into()),
+            source: MetricSource::Sql(records.into()),
             values: values.into_boxed_slice(),
         }
     }
@@ -316,6 +342,21 @@ pub struct MetricQuery {
     pub group_by: Option<Box<[ColumnName]>>,
     /// The run of series to answer.
     pub page: Page,
+}
+
+impl DimensionFilter {
+    /// Match any selected value of a dimension and require a match on every
+    /// filtered dimension, even those dropped by the grouping.
+    pub fn by_dimension(filters: &[Self]) -> BTreeMap<&str, BTreeSet<&str>> {
+        let mut values: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for filter in filters {
+            values
+                .entry(filter.dimension.as_str())
+                .or_default()
+                .insert(filter.value.as_str());
+        }
+        values
+    }
 }
 
 /// Whether a query grouped by `group_by` keeps the dimension `name`: every one when `group_by`
@@ -586,7 +627,11 @@ impl CompiledMetric {
             size: self.page.size,
         });
         rows.truncate(len);
-        MetricPage { rows, next }
+        MetricPage {
+            rows,
+            next,
+            undated: Vec::new(),
+        }
     }
 }
 
@@ -595,6 +640,8 @@ impl CompiledMetric {
 pub struct MetricPage {
     /// The page's rows, in the statement's order, each series' rows consecutive.
     pub rows: Vec<MetricRow>,
+    /// Per-series range totals with no known local day, in the same order as the series.
+    pub undated: Vec<MetricRow>,
     /// The page after it, of the same size; `None` on the last.
     pub next: Option<Page>,
 }
@@ -663,6 +710,9 @@ pub struct MetricRow {
 /// A query the definition can't answer.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CompileError {
+    /// A count has no equivalent statement over stored lines.
+    #[error("this figure comes from scry's own count and has no SQL. Use a metric query instead")]
+    NoSql,
     /// The range reaches outside what ClickHouse's calendar functions compute without
     /// wrapping.
     #[error("the range must start at or after {earliest} and end at or before {latest}")]
@@ -745,7 +795,7 @@ pub enum InvalidMetricError {
         /// The value.
         value: ColumnName,
     },
-    /// The records or a value name a placeholder: they take no parameters ([`Records`]).
+    /// The records or a value name a placeholder: they take no parameters ([`MetricSource::Sql`]).
     #[error(
         "metric {metric} names the placeholder `{placeholder}`, but records take no parameters"
     )]
@@ -824,10 +874,13 @@ pub fn ts_in_range_sql() -> String {
     format!("ts >= {RANGE_START_SQL} AND ts < {RANGE_END_SQL}")
 }
 
-impl Records {
-    /// The table expression the records read as: the `SELECT` in parentheses.
-    fn source_sql(&self) -> String {
-        format!("({})", self.0)
+impl MetricSource {
+    /// The records query, if this measure is computed in SQL.
+    pub fn sql(&self) -> Result<&str, CompileError> {
+        match self {
+            Self::Sql(sql) => Ok(sql),
+            Self::Counted(_) => Err(CompileError::NoSql),
+        }
     }
 }
 
@@ -859,7 +912,7 @@ const CALENDAR_LATEST: DateTime<Utc> =
 impl MetricDef {
     /// Checks the rules every definition keeps: dimension names and value names each unique,
     /// at least one value, no additive value null in an empty bucket, and no placeholder in the
-    /// records or a value ([`Records`]). Compile writes a definition that breaks one into SQL
+    /// records or a value ([`MetricSource::Sql`]). Compile writes a definition that breaks one into SQL
     /// ClickHouse refuses, or a sum that a page stacks across a gap.
     pub fn check(&self) -> Result<(), InvalidMetricError> {
         let metric = || self.id.clone();
@@ -888,7 +941,10 @@ impl MetricDef {
                 value: value.name.clone(),
             });
         }
-        let placeholder = std::iter::once(&*self.records.0)
+        let placeholder = self
+            .source
+            .sql()
+            .into_iter()
             .chain(self.values.iter().map(|v| &*v.sql))
             .find_map(first_placeholder);
         match placeholder {
@@ -900,8 +956,21 @@ impl MetricDef {
         }
     }
 
+    /// Check a question against either source. Returns the number of groups
+    /// that fit on this page, including the limit on total points.
+    pub fn series_limit(&self, query: &MetricQuery) -> Result<u32, CompileError> {
+        self.check_group_by(query.group_by.as_deref())?;
+        let bound = query.shape.bucket_bound(query.range)?;
+        self.check_filters(&query.filters)?;
+        if let QueryShape::Table(order) = &query.shape {
+            self.value(&order.value)?;
+        }
+        let size = query.page.size.get();
+        Ok(bound.map_or(size, |count| size.min(POINTS_MAX / count)))
+    }
+
     /// Compiles `query` into one statement over its range, every value bound as a parameter. The
-    /// statement names no tenant: the records limit each read to the reading tenant ([`Records`]).
+    /// statement names no tenant: the records limit each read to the reading tenant ([`MetricSource::Sql`]).
     ///
     /// Rows come ordered by the kept dimensions, then start, or for a table by the ordered value
     /// with the dimensions breaking ties. A series has a row for every bucket of each group; with
@@ -914,9 +983,8 @@ impl MetricDef {
     /// text backquoted: they are identifiers the definition checked.
     pub fn compile(&self, query: &MetricQuery) -> Result<CompiledMetric, CompileError> {
         let group_by = query.group_by.as_deref();
-        self.check_group_by(group_by)?;
-        let bucket_bound = query.shape.bucket_bound(query.range)?;
-        let Filtered { conditions, values } = self.filtered(&query.filters)?;
+        let series_max = self.series_limit(query)?;
+        let Filtered { conditions, values } = Self::filtered(&query.filters);
         let mut params: Vec<Param> = values
             .into_iter()
             .map(|v| Param::new(&v.name, ParamValue::Text(v.value)))
@@ -932,16 +1000,10 @@ impl MetricDef {
             write!(columns, ", ({}) AS `value.{}`", v.sql, v.name).expect("writing to a String");
         }
         let from = format!(
-            "FROM {} WHERE {}",
-            self.records.source_sql(),
+            "FROM ({}) WHERE {}",
+            self.source.sql()?,
             conditions.join(" AND ")
         );
-
-        // The page's series, at most its size and for a series no more than the points hold
-        // over the range's buckets; each shape reads one series past them.
-        let series_max = bucket_bound.map_or(query.page.size.get(), |bucket_bound| {
-            query.page.size.get().min(POINTS_MAX / bucket_bound)
-        });
 
         // Each shape's rows, the start each reports, and whether they page: a merged series is
         // one group, which no page passes.
@@ -1019,7 +1081,8 @@ impl MetricDef {
         let group_by = Some(group_by);
         self.check_group_by(group_by)?;
         let value = self.value(value_name)?;
-        let Filtered { conditions, values } = self.filtered(filters)?;
+        self.check_filters(filters)?;
+        let Filtered { conditions, values } = Self::filtered(filters);
         let parameters = values
             .into_iter()
             .map(|v| MonitorParameter {
@@ -1049,12 +1112,12 @@ impl MetricDef {
             .join(",\n");
         let sql = format!(
             "SELECT\n{kept}\nFROM (\n    SELECT\n        tuple({}) AS `metric.dimensions`,\n        \
-             uniqExact(sample) AS `metric.samples`,\n        ({}) AS `value.{}`\n    FROM {}\n    \
+             uniqExact(sample) AS `metric.samples`,\n        ({}) AS `value.{}`\n    FROM ({})\n    \
              WHERE {}\n    GROUP BY `metric.dimensions`\n    ORDER BY `metric.dimensions`\n)",
             self.kept_sql(group_by),
             value.sql,
             value.name,
-            self.records.source_sql(),
+            self.source.sql()?,
             conditions.join("\n      AND ")
         );
         Ok(MonitorStatement { sql, parameters })
@@ -1113,10 +1176,10 @@ impl MetricDef {
     /// The `WHERE` conditions of a read of `filters` over the range, and the values they bind:
     /// one `IN` per filtered dimension, which may be a dropped one, and one parameter per
     /// distinct value, since a dimension matches any of its values and every dimension must match.
-    fn filtered(&self, filters: &[DimensionFilter]) -> Result<Filtered, CompileError> {
+    fn filtered(filters: &[DimensionFilter]) -> Filtered {
         let mut conditions = vec![ts_in_range_sql()];
         let mut bound = Vec::new();
-        for (dimension, values) in self.filter_values(filters)? {
+        for (dimension, values) in DimensionFilter::by_dimension(filters) {
             let mut placeholders = Vec::with_capacity(values.len());
             for value in values {
                 let name = format!("filter_{}", bound.len());
@@ -1128,10 +1191,10 @@ impl MetricDef {
             }
             conditions.push(format!("`{dimension}` IN ({})", placeholders.join(", ")));
         }
-        Ok(Filtered {
+        Filtered {
             conditions,
             values: bound,
-        })
+        }
     }
 
     /// The dimension named `name`.
@@ -1139,13 +1202,7 @@ impl MetricDef {
         self.dimensions.iter().find(|d| d.name == *name)
     }
 
-    /// The distinct values `filters` name for each dimension, by name; refuses a filter naming
-    /// no dimension.
-    fn filter_values<'q>(
-        &self,
-        filters: &'q [DimensionFilter],
-    ) -> Result<BTreeMap<&'q ColumnName, BTreeSet<&'q str>>, CompileError> {
-        let mut values_by_dimension: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    fn check_filters(&self, filters: &[DimensionFilter]) -> Result<(), CompileError> {
         for filter in filters {
             if self.dimension(&filter.dimension).is_none() {
                 return Err(CompileError::UnknownFilterDimension {
@@ -1153,12 +1210,8 @@ impl MetricDef {
                     dimension: filter.dimension.clone(),
                 });
             }
-            values_by_dimension
-                .entry(&filter.dimension)
-                .or_default()
-                .insert(&*filter.value);
         }
-        Ok(values_by_dimension)
+        Ok(())
     }
 
     /// The value named `name`.
@@ -1491,7 +1544,7 @@ mod tests {
 
     /// A test metric with an optional and a required dimension, an additive and a
     /// non-additive value.
-    fn def(id: &str, records: Records) -> MetricDef {
+    fn def(id: &str, records: MetricSource) -> MetricDef {
         let dimension = |n: &str, is_required| Dimension {
             name: name(n),
             description: "d".into(),
@@ -1511,7 +1564,7 @@ mod tests {
             description: "Calls".into(),
             class: DataClass::Meta,
             dimensions: Box::new([dimension("model", false), dimension("billing", true)]),
-            records,
+            source: records,
             values: Box::new([
                 value("calls", "toFloat64(count())", true, EmptyBucket::Zero),
                 value(
@@ -1527,7 +1580,7 @@ mod tests {
     fn calls() -> MetricDef {
         def(
             "test.calls",
-            Records(
+            MetricSource::Sql(
                 "SELECT tenant_id, ts, event_id AS sample, CAST(served_model AS Nullable(String)) \
                  AS model, CAST(service_tier AS Nullable(String)) AS billing, \
                  toFloat64(output) AS ms FROM core_llm_call"
@@ -1971,6 +2024,7 @@ mod tests {
                 compiled.page(rows(&["a", "b", "c"])),
                 MetricPage {
                     rows: rows(&["a", "b"]),
+                    undated: Vec::new(),
                     next: Some(Page {
                         offset: offset + 2,
                         size: PageSize::new(2).expect("a valid size"),
@@ -1982,6 +2036,7 @@ mod tests {
                 compiled.page(rows(&["a", "b"])),
                 MetricPage {
                     rows: rows(&["a", "b"]),
+                    undated: Vec::new(),
                     next: None,
                 },
                 "{offset}"
@@ -2112,7 +2167,7 @@ mod tests {
     fn records_and_values_may_name_no_placeholder() {
         let metric: MetricId = "test.calls".parse().expect("valid id");
         let select = |condition: &str| {
-            Records(
+            MetricSource::Sql(
                 format!(
                     "SELECT tenant_id, ts, event_id AS sample, served_model AS model, \
                      service_tier AS billing, toFloat64(output) AS ms FROM core_llm_call \

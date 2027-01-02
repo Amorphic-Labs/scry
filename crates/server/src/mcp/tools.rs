@@ -22,6 +22,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use scry_query::{Registry, TimeZones};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 use utoipa::{PartialSchema as _, ToSchema};
 
 use super::answer::{Answer, AnswerFields, app_base};
@@ -36,7 +37,9 @@ use super::usage::{GET_USAGE_FIGURES, LIST_COSTLIEST_SESSIONS};
 use super::{changes, error_groups, metrics, monitors, route_hint, sessions, sql, usage};
 use crate::api::{ListRange, RangeParams};
 use crate::caller::Caller;
+use crate::counter::UsageRead;
 use crate::metrics::invalid;
+use crate::normalize::run_off_workers;
 use crate::{App, Problem, ProblemKind};
 
 /// What the server tells a client's model first. Its first 512 characters stand alone, since
@@ -83,10 +86,13 @@ async fn serve(State(app): State<Arc<App>>, caller: Caller, request: Request) ->
         .disable_allowed_hosts()
         .enforce_origin_validation();
     let base = app_base(request.headers());
+    let (encoding, mut ready) = mpsc::channel(1);
+    let state = Arc::clone(&app);
     let service = StreamableHttpService::new(
         move || {
             Ok(CallerTools {
-                app: Arc::clone(&app),
+                app: Arc::clone(&state),
+                encoding: encoding.clone(),
                 caller,
                 base: base.clone(),
             })
@@ -94,7 +100,20 @@ async fn serve(State(app): State<Arc<App>>, caller: Caller, request: Request) ->
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    service.handle(request).await.into_response()
+    // rmcp writes the JSON envelope in handle(). Move just that part off the
+    // async worker, without tying up a blocking thread waiting on a client.
+    let mut handling = Box::pin(async move { service.handle(request).await.into_response() });
+    tokio::select! {
+        response = &mut handling => response,
+        Some((usage, resume)) = ready.recv() => {
+            let response = run_off_workers(move || {
+                let _ = resume.send(());
+                tokio::runtime::Handle::current().block_on(handling)
+            }).await;
+            crate::metrics::counted::complete(&app, Some(usage), response).await
+                .unwrap_or_else(axum::response::IntoResponse::into_response)
+        }
+    }
 }
 
 /// A tool: its name, its definition, which may name the registry's metrics and the install's
@@ -246,6 +265,7 @@ struct CallerTools {
     app: Arc<App>,
     caller: Caller,
     base: Option<String>,
+    encoding: mpsc::Sender<(UsageRead, oneshot::Sender<()>)>,
 }
 
 impl ServerHandler for CallerTools {
@@ -288,11 +308,26 @@ impl ServerHandler for CallerTools {
             reason = "an answer's cost is the time its tool took"
         )]
         let started = Instant::now();
-        let result = (named.call)(&self.app, self.caller, arguments.unwrap_or_default())
-            .await
-            .and_then(|answer| answer.into_result(self.base.as_deref(), started.elapsed()))
-            .unwrap_or_else(|problem| problem_result(&problem));
-        Ok(result.into())
+        let answer = (named.call)(&self.app, self.caller, arguments.unwrap_or_default()).await;
+        let result = match answer {
+            Ok(answer) if answer.usage.is_some() => {
+                let usage = answer.usage.expect("counted answer");
+                let base = self.base.clone();
+                let elapsed = started.elapsed();
+                let result =
+                    run_off_workers(move || answer.into_result(base.as_deref(), elapsed)).await;
+                let (resume, wait) = oneshot::channel();
+                if self.encoding.send((usage, resume)).await.is_ok() {
+                    let _ = wait.await;
+                }
+                result
+            }
+            Ok(answer) => answer.into_result(self.base.as_deref(), started.elapsed()),
+            Err(problem) => Err(problem),
+        };
+        Ok(result
+            .unwrap_or_else(|problem| problem_result(&problem))
+            .into())
     }
 }
 
@@ -652,10 +687,10 @@ pub(super) mod tests {
     /// Two `core_llm_call` rows of `tenant` and `model` in the first hours of 2026-01-01.
     pub(in crate::mcp) async fn insert_calls(tenant: Uuid, model: &str, output: u32) {
         let sql = format!(
-            "INSERT INTO core_llm_call (tenant_id, event_id, ts, stream, served_model, output) \
+            "INSERT INTO core_llm_call (tenant_id, event_id, ts, stream, session_id, served_model, output) \
              VALUES ('{tenant}', unhex('{:032x}'), '2026-01-01 00:10:00', 'codex.rollout', \
-             '{model}', {output}), ('{tenant}', unhex('{:032x}'), '2026-01-01 01:10:00', \
-             'claude-code.transcript', '{model}', {output})",
+             unhex(repeat('01', 16)), '{model}', {output}), ('{tenant}', unhex('{:032x}'), '2026-01-01 01:10:00', \
+             'claude-code.transcript', unhex(repeat('02', 16)), '{model}', {output})",
             random(),
             random()
         );

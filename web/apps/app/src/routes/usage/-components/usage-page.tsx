@@ -102,6 +102,7 @@ import {
   groupingsOf,
   tokenMix,
   unpricedLine,
+  undatedLine,
   overallValues,
   wholeSeries,
 } from "./usage-data";
@@ -801,6 +802,7 @@ export function UsagePage() {
   const figuresData = figuresQuery.data?.data;
   const allTokensAnswer =
     figuresData === undefined ? undefined : figureAnswer(figuresData, "tokens");
+  const undated = undatedLine(allTokensAnswer);
   const answerOf = (id: FigureId) => {
     if (figuresData === undefined) return undefined;
     const answer = figureAnswer(figuresData, id);
@@ -984,6 +986,9 @@ export function UsagePage() {
             size="hero"
           />
         </ChartTitleRow>
+        {undated !== null && (
+          <p className="pt-3 text-xs text-muted-foreground tabular-nums">{undated}</p>
+        )}
         {/* The tokens' mix shows under the Tokens figure's chart only. */}
         {selectedId === "tokens" && (
           <TokenMixRow

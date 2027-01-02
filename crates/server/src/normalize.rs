@@ -662,7 +662,7 @@ mod tests {
         assert!(!makes_writers(CoreTable::CallCopy));
         // Another server can already be counting a tenant this one has yet to discover.
         let counters = crate::counter::Counters::new(Vec::new());
-        assert_eq!(counters.copies(&scan.tables).len(), 2);
+        assert_eq!(counters.input(&scan.tables).copies.len(), 2);
         let mut counts = NormalizerCounts::new();
         let copies = map_records(
             &normalizers,

@@ -10,8 +10,12 @@ import * as zod from 'zod';
 
 export const usageFigureGroupingBucketsSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureGroupingBucketsSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureGroupingTotalSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureGroupingTotalSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const UsageFigureGrouping = zod.object({
@@ -31,8 +35,13 @@ export const UsageFigureGrouping = zod.object({
   "samples": zod.int().min(usageFigureGroupingBucketsSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureGroupingBucketsSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -58,8 +67,13 @@ export const UsageFigureGrouping = zod.object({
   "samples": zod.int().min(usageFigureGroupingTotalSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureGroupingTotalSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),

@@ -23,6 +23,7 @@ afterAll(() => {
 /** A page of `scry.tokens` holding one series per model, and the next page's token. */
 function tokensPage(models: readonly string[], nextPageToken: string | null): MetricResponse {
   return {
+    table: "9007199254740993",
     bucket: null,
     dimensions: ["model"],
     from: "2026-11-02T00:00:00Z",
@@ -70,7 +71,8 @@ test("reads every page and answers their series in order", async () => {
         groupBy.length === 2 &&
         groupBy[0] === "model" &&
         groupBy[1] === "kind" &&
-        query.get("limit") === "2";
+        query.get("limit") === "2" &&
+        query.get("table") === (query.has("page_token") ? "9007199254740993" : null);
       const page = isTheQuery ? pages.get(query.get("page_token")) : undefined;
       return page ?? tokensPage([], null);
     }),
@@ -87,6 +89,7 @@ test("reads every page and answers their series in order", async () => {
     "m-e",
   ]);
   expect(answer.data.next_page_token).toBeNull();
+  expect(answer.data.table).toBe("9007199254740993");
 });
 
 test("fails the read when a later page fails", async () => {
