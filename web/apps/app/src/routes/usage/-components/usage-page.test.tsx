@@ -583,6 +583,7 @@ function isPreviousPeriod(request: Request): boolean {
 /** The range's one session, billed partly to an API key and partly under a plan. */
 const SESSION = {
   session_id: "ses-1",
+  is_deleted: false,
   harness: "claude-code",
   title: "Fix the flaky retry test",
   first_prompt: null,
@@ -597,6 +598,45 @@ const SESSION = {
   unpriced_line_count: 0,
   tree: null,
 } satisfies SessionCost;
+
+test("a deleted session's kept usage opens no page", RENDER_TIMEOUT, async () => {
+  serveMetrics(USAGE);
+  const deleted = { ...SESSION, is_deleted: true, title: null, cwd: null, turn_count: 0 };
+  server.use(getCostliestSessionsMockHandler(ranked([deleted])));
+  renderUsagePage("/usage");
+
+  const row = (await screen.findByText("Deleted session")).closest("tr");
+  if (row === null) throw new Error("the session has no row");
+  expect(within(row).queryByRole("link")).toBeNull();
+  expect(row.textContent).toContain("3,000");
+});
+
+test.each([
+  ["Fix the flaky retry test", 1],
+  ["Deleted session", 0],
+] as const)(
+  "the spend map links a session to its page unless it was deleted: %s",
+  RENDER_TIMEOUT,
+  async (name, linkCount) => {
+    serveMetrics(USAGE);
+    const deleted = { ...SESSION, session_id: "ses-2", is_deleted: true, title: null };
+    server.use(getCostliestSessionsMockHandler(ranked([SESSION, deleted])));
+    // The map needs a measured panel to lay out its tiles; happy-dom reports zero width.
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, 800, 300));
+    try {
+      renderUsagePage("/usage");
+      const tile = { name: new RegExp(`^${name}, `, "u") };
+      fireEvent.click(await screen.findByRole("button", tile));
+      const zoom = within(await screen.findByRole("navigation", { name: "Spend map zoom" }));
+      await zoom.findByText(name);
+      expect(zoom.queryAllByRole("link")).toHaveLength(linkCount);
+    } finally {
+      bounds.mockRestore();
+    }
+  },
+);
 
 test("token flow keeps the same model's tokens separate by harness", RENDER_TIMEOUT, async () => {
   serveMetrics({
@@ -720,6 +760,7 @@ test(
         ranked([
           {
             session_id: "ses-2",
+            is_deleted: false,
             harness: "claude-code",
             title: "Trace the quota gap",
             first_prompt: null,

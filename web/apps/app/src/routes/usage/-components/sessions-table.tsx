@@ -90,16 +90,23 @@ export function SessionsTable({ rows, isPending, inRange }: SessionsTableProps) 
               <TableRow key={session.id}>
                 <TableCell>
                   {/* The harness's logo leads the title, its name the link's for screen readers. */}
-                  <Link
-                    to="/sessions/$sessionId"
-                    params={{ sessionId: session.id }}
-                    className={cn(ROW_LINK, "flex min-w-0 items-center gap-2")}
-                  >
-                    <HarnessMark harness={session.harness} />
-                    <TruncatedText>
-                      <SessionName isPrompt={session.isPrompt}>{session.title}</SessionName>
-                    </TruncatedText>
-                  </Link>
+                  {session.isDeleted ? (
+                    <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+                      <HarnessMark harness={session.harness} />
+                      <TruncatedText>{session.title}</TruncatedText>
+                    </span>
+                  ) : (
+                    <Link
+                      to="/sessions/$sessionId"
+                      params={{ sessionId: session.id }}
+                      className={cn(ROW_LINK, "flex min-w-0 items-center gap-2")}
+                    >
+                      <HarnessMark harness={session.harness} />
+                      <TruncatedText>
+                        <SessionName isPrompt={session.isPrompt}>{session.title}</SessionName>
+                      </TruncatedText>
+                    </Link>
+                  )}
                 </TableCell>
                 <ColumnCell columns={SESSION_COLUMNS} column="model">
                   {/* Raised over the row's link, so its title shows on hover. */}
@@ -118,7 +125,7 @@ export function SessionsTable({ rows, isPending, inRange }: SessionsTableProps) 
                   )}
                 </ColumnCell>
                 <ColumnCell columns={SESSION_COLUMNS} column="turns" variant="numeric">
-                  {formatValue(session.turns, "count")}
+                  {session.isDeleted ? NO_VALUE : formatValue(session.turns, "count")}
                 </ColumnCell>
                 <ColumnCell columns={SESSION_COLUMNS} column="tokens" variant="numeric">
                   {formatValue(session.tokens, "count")}

@@ -1539,6 +1539,7 @@ function costliestSessions({ world, url }: RouteInput): { body: unknown } {
       const rebuild = sumCosts([own?.rebuild ?? ZERO_COST, descendants?.rebuild ?? ZERO_COST]);
       return {
         session_id: record.summary.id,
+        is_deleted: false,
         title: record.summary.title,
         first_prompt: record.summary.first_prompt,
         harness: record.summary.harness,

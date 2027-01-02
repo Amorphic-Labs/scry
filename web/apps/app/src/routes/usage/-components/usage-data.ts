@@ -26,7 +26,7 @@ import {
 import type { BillingAmounts, SpendBasis } from "#/lib/billing";
 import { harnessName } from "#/lib/harness";
 import { modelName } from "#/lib/model-name";
-import { givenName } from "#/lib/session-name";
+import { rankedName } from "#/lib/session-name";
 import { dimensionOf } from "#/lib/metric-pages";
 import {
   bucketedTimes,
@@ -624,9 +624,12 @@ export function modelRows(totals: ModelTotals): ModelRow[] {
 export interface SessionRow {
   readonly id: string;
   /**
-   * Its title, else its first prompt's line, else its harness and the first 8 hex digits of its id.
+   * Its title, else its first prompt's line, else its harness and the first 8 hex digits of its id;
+   * "Deleted session" for a deleted one.
    */
   readonly title: string;
+  /** Whether only its usage was kept, so it has no page to open. */
+  readonly isDeleted: boolean;
   /** Whether the title is its first prompt's line. */
   readonly isPrompt: boolean;
   readonly harness: string;
@@ -651,7 +654,8 @@ export function sessionRows(sessions: CostliestSessionsOutput, basis: SpendBasis
     const shortId = session.session_id.replaceAll(/[^0-9a-f]/giu, "").slice(0, 8);
     return {
       id: session.session_id,
-      title: givenName(session) ?? `${harnessName(session.harness)} ${shortId}`,
+      title: rankedName(session) ?? `${harnessName(session.harness)} ${shortId}`,
+      isDeleted: session.is_deleted,
       isPrompt: session.first_prompt !== null,
       harness: session.harness,
       // The costliest sessions' API sends an unknown model as the empty string.

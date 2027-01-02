@@ -1303,3 +1303,109 @@ async fn what_a_running_total_holds_past_the_listed_calls_stays_the_same_through
         assert_eq!(counted().await, [70, kept + 3], "the session goes on");
     }
 }
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_pending_deletion_hides_a_ranked_sessions_text_and_folder() {
+    let database = DedicatedDatabase::new("deletions-cost-text");
+    let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
+    let app = app_reading((*database).clone(), tenant).await;
+    let client = client_on(&database);
+    write_ranked_sessions(&app, &client, tenant).await;
+    let [session, untitled, message] = [23, 24, 37].map(|id| id_literal_for(tenant, id));
+    let row = format!("'{tenant}', {message}, '2026-11-01 10:15:00', 'codex.rollout', {untitled}");
+    for insert in [
+        format!(
+            "INSERT INTO core_session_fact (tenant_id, session_id, root_session_id, harness, \
+             start, title, cwd, turn_count) VALUES ('{tenant}', {session}, {session}, 'codex', \
+             '2026-11-01 10:10:00', 'example title', '/example/project', 7)"
+        ),
+        format!(
+            "INSERT INTO core_message (tenant_id, event_id, ts, stream, session_id, role, \
+             is_injected) VALUES ({row}, 'user', false)"
+        ),
+        format!(
+            "INSERT INTO core_content_messages (tenant_id, event_id, ts, stream, session_id, \
+             blocks, text) VALUES ({row}, '[]', 'example prompt')"
+        ),
+    ] {
+        client.query(&insert).execute().await.expect("inserts");
+    }
+    count_calls(&app, &client, tenant).await;
+    let [named, unnamed] = [23, 24].map(|id| hex_id_for(tenant, id));
+    let (list, deletions) = following();
+    let mut app = Arc::into_inner(app).expect("the only reference");
+    app.deletions = deletions;
+    let app = Arc::new(app);
+    for visible in [true, false] {
+        if !visible {
+            for id in [&named, &unnamed] {
+                list.add(DeletedSession {
+                    session_id: id.parse().expect("a valid id"),
+                    ..deleted("a", true)
+                })
+                .expect("lists");
+            }
+        }
+        for tree in ["", "&tree=true"] {
+            let path = format!(
+                "/api/v0/usage/sessions?from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z{tree}"
+            );
+            let (status, _, page) = send(&app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let items = page["items"].as_array().expect("a list");
+            let ranked = |id: &str| {
+                items
+                    .iter()
+                    .find(|item| item["session_id"] == id)
+                    .expect("ranked")
+            };
+            let item = ranked(&named);
+            assert_eq!(item["title"].is_string(), visible, "{item}");
+            assert_eq!(item["cwd"].is_string(), visible, "{item}");
+            assert_eq!(item["turn_count"], if visible { 7 } else { 0 });
+            assert_eq!(item["token_count"], 1_000_000);
+            assert_eq!(
+                ranked(&unnamed)["first_prompt"].is_string(),
+                visible,
+                "{page}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn the_costliest_sessions_say_which_one_was_deleted() {
+    let database = DedicatedDatabase::new("deletions-costliest");
+    let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
+    let app = app_reading((*database).clone(), tenant).await;
+    write_ranked_sessions(&app, &client_on(&database), tenant).await;
+    count_calls(&app, &client_on(&database), tenant).await;
+    let (list, deletions) = following();
+    let gone = hex_id_for(tenant, 23);
+    list.add(DeletedSession {
+        session_id: gone.parse().expect("a valid id"),
+        ..deleted("a", true)
+    })
+    .expect("lists");
+    let mut app = Arc::into_inner(app).expect("the only reference");
+    app.deletions = deletions;
+    let app = Arc::new(app);
+    for tree in ["", "&tree=true"] {
+        let path = format!(
+            "/api/v0/usage/sessions?from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z{tree}"
+        );
+        let (status, _, page) = send(&app, "GET", &path, None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let items = page["items"].as_array().expect("a list");
+        assert!(items.len() > 1, "{page}");
+        for item in items {
+            assert_eq!(
+                item["is_deleted"],
+                item["session_id"] == gone.as_str(),
+                "{item}"
+            );
+        }
+    }
+}

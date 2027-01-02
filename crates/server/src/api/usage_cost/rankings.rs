@@ -297,6 +297,7 @@ impl Ranking {
                     .and_then(|(model, _)| model);
                 Ok(SessionCost {
                     session_id: id.to_string(),
+                    is_deleted: false,
                     harness: counted
                         .harnesses
                         .get(&id)
@@ -345,12 +346,20 @@ pub(super) async fn sessions(
     })
     .await?;
     let mut page = page?;
-    if !page.items.is_empty() {
-        let ids = page.items.iter().map(|s| s.session_id.clone()).collect();
+    // A purge can leave facts in the store after the deletion is listed.
+    let mut ids = Vec::new();
+    for item in &mut page.items {
+        let id = item.session_id.parse().map_err(Problem::internal)?;
+        item.is_deleted = app.deletions.get(id).is_some();
+        if !item.is_deleted {
+            ids.push(item.session_id.clone());
+        }
+    }
+    if !ids.is_empty() {
         let facts = app
             .stores
             .clickhouse
-            .fetch(&usage_cost::ranked_facts(ids))
+            .fetch(&usage_cost::ranked_facts(ids.into_boxed_slice()))
             .await
             .map_err(Problem::internal)?;
         for fact in facts {

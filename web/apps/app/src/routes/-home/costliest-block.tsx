@@ -7,6 +7,7 @@ import { useState } from "react";
 import ChevronRightIcon from "lucide-react/icons/chevron-right";
 import { Link } from "@tanstack/react-router";
 import { NO_VALUE, formatShare } from "#/components/charts/format";
+import { cn } from "cn";
 import { HarnessMark } from "#/components/ui/harness-mark";
 import { MoneyFigure } from "#/components/ui/money-cell";
 import { Panel } from "#/components/ui/panel";
@@ -26,7 +27,7 @@ import { queryPanelState } from "#/lib/query-panel-state";
 import type { TimeWindow } from "#/lib/time-range";
 import { SessionName } from "#/components/session-name";
 import { SpendAmount } from "#/components/spend-amount";
-import { givenName } from "#/lib/session-name";
+import { rankedName } from "#/lib/session-name";
 import { Swatch } from "#/components/ui/swatch";
 import {
   figureAnswer,
@@ -146,7 +147,7 @@ function CostliestRow({
   const wholeAmount = basisAmount(whole, basis);
   const own =
     tree === null ? null : basisAmount(dollarAmounts(tree.own_cost_estimated_nano_usd), basis);
-  const given = givenName(row);
+  const given = rankedName(row);
   const title = given ?? (row.cwd === null ? modelName(row.model) : folderName(row.cwd));
   const name = <SessionName isPrompt={row.first_prompt !== null}>{title}</SessionName>;
   // The tree's facts as the shared hover card's rows (web/DESIGN.md "Hover cards"): its money per
@@ -197,7 +198,10 @@ function CostliestRow({
       {/* The stretched link and its hover target end at the summary, above the details. */}
       {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- the link handles keyboard navigation */}
       <div
-        className="relative flex h-8 cursor-pointer items-center gap-2 px-5 hover:bg-accent pointer-coarse:h-11"
+        className={cn(
+          "relative flex h-8 items-center gap-2 px-5 pointer-coarse:h-11",
+          !row.is_deleted && "cursor-pointer hover:bg-accent",
+        )}
         // The bar's cell sits above the link, so a click on it passes on to the link.
         onClick={(event) => {
           if (event.target instanceof Element && event.target.closest("a,button") === null) {
@@ -220,16 +224,20 @@ function CostliestRow({
           </button>
         )}
         <HarnessMark harness={row.harness} />
-        <TruncatedText
-          render={
-            <Link from="/" to="/sessions/$sessionId" params={{ sessionId: row.session_id }} />
-          }
-          variant="row-link"
-          className="flex-1 shrink"
-          {...(given === null ? { tip: row.session_id } : {})}
-        >
-          {name}
-        </TruncatedText>
+        {row.is_deleted ? (
+          <TruncatedText className="flex-1 shrink text-muted-foreground">{name}</TruncatedText>
+        ) : (
+          <TruncatedText
+            render={
+              <Link from="/" to="/sessions/$sessionId" params={{ sessionId: row.session_id }} />
+            }
+            variant="row-link"
+            className="flex-1 shrink"
+            {...(given === null ? { tip: row.session_id } : {})}
+          >
+            {name}
+          </TruncatedText>
+        )}
         {!isOpen && facts !== false && <div className="sr-only">{facts}</div>}
         {/* The card opens beside the bar's cell, in the row's own line, so it covers no row below
           or above it. */}

@@ -840,6 +840,7 @@ describe("session rows", () => {
   const sessions: CostliestSessionsOutput = ranked([
     {
       session_id: "3f2a9c1e-77d0-4c1b-9a8e-0d5b2f6a4c11",
+      is_deleted: false,
       harness: "codex",
       title: null,
       first_prompt: null,
@@ -871,6 +872,7 @@ describe("session rows", () => {
       {
         id: "3f2a9c1e-77d0-4c1b-9a8e-0d5b2f6a4c11",
         title: "Codex 3f2a9c1e",
+        isDeleted: false,
         isPrompt: false,
         harness: "codex",
         model: "gpt-5-codex",

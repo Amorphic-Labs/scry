@@ -1,7 +1,7 @@
 import { exactDollars, ranked } from "../../../dev-data/rankings.ts";
 import { getCostliestSessionsMockHandler } from "@scry/api/endpoints/usage-cost/usage-cost.msw";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import { http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, expect, test } from "vite-plus/test";
@@ -60,6 +60,7 @@ test.each([
         ranked([
           {
             session_id: "ses-1",
+            is_deleted: false,
             harness: "claude-code",
             title: "Ship the release",
             first_prompt: null,
@@ -108,3 +109,42 @@ test.each([
     expect(reads).toEqual([["true", rankBy]]);
   },
 );
+
+test("a deleted session's kept usage keeps its rank and opens no page", async () => {
+  server.use(
+    getCostliestSessionsMockHandler(
+      ranked([
+        {
+          session_id: "ses-1",
+          is_deleted: true,
+          harness: "codex",
+          title: null,
+          first_prompt: null,
+          cwd: null,
+          model: "gpt-5-codex",
+          turn_count: 0,
+          llm_call_count: 4,
+          token_count: 900,
+          new_token_count: 300,
+          cost_estimated_nano_usd: { ...NO_COST, metered: 4e9 },
+          cost_usd: exactDollars({ ...NO_COST, metered: 4e9 }),
+          unpriced_line_count: 0,
+          tree: null,
+        },
+      ]),
+    ),
+  );
+  await renderInRouter(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <CostliestBlock timeZone={undefined} timeWindow={DEFAULT_WINDOW} nowMs={0} />
+    </QueryClientProvider>,
+    "/",
+  );
+
+  const row = (await screen.findByText("Deleted session")).closest("li");
+  if (row === null) throw new Error("the session has no row");
+  expect(within(row).queryByRole("link")).toBeNull();
+  expect(row.textContent).toContain("$4.00");
+});

@@ -1203,6 +1203,9 @@ pub(crate) struct CostByBillingKind {
 pub(crate) struct SessionCost {
     /// The session.
     pub(crate) session_id: String,
+    /// Whether it was deleted and only its usage was kept, so it has no page, and no title, folder
+    /// or turns.
+    pub(crate) is_deleted: bool,
     /// The harness that ran it, such as `claude-code`.
     pub(crate) harness: String,
     /// Its latest title; null when nothing named it or before its facts are stored.
@@ -1305,6 +1308,7 @@ pub(crate) async fn costliest_sessions(
     let names = sessions
         .items
         .iter()
+        .filter(|session| !session.is_deleted)
         .map(|session| (session.session_id.as_str(), session.title.as_deref()));
     let prompts = first_prompt_lines(&app, caller, ReaderPool::Shared, names).await?;
     for session in &mut sessions.items {
@@ -1741,6 +1745,7 @@ mod tests {
         };
         let row = SessionCost {
             session_id: "s".to_owned(),
+            is_deleted: false,
             harness: "claude-code".to_owned(),
             title: Some("t".to_owned()),
             first_prompt: None,
@@ -1776,6 +1781,7 @@ mod tests {
             serde_json::to_value(row).expect("serializes"),
             serde_json::json!({
                 "session_id": "s",
+                "is_deleted": false,
                 "harness": "claude-code",
                 "title": "t",
                 "first_prompt": null,

@@ -22,7 +22,7 @@ import { folderName } from "#/lib/folder-name";
 import { useHasShown } from "#/lib/has-shown";
 import { harnessName } from "#/lib/harness";
 import { queryPanelState } from "#/lib/query-panel-state";
-import { givenName } from "#/lib/session-name";
+import { rankedName } from "#/lib/session-name";
 import type { TimeWindow } from "#/lib/time-range";
 import { DiagramSkeleton } from "./diagram-skeleton";
 
@@ -52,7 +52,7 @@ function buildRoot(
     note: countOf(trees.length, "session"),
     children: trees.map((row) => ({
       id: `${SESSION}${row.session_id}`,
-      label: givenName(row) ?? row.session_id.slice(0, 12),
+      label: rankedName(row) ?? row.session_id.slice(0, 12),
       note: harnessName(row.harness),
       value: basisAmount(dollarAmounts(row.cost_estimated_nano_usd), basis),
     })),
@@ -95,7 +95,7 @@ function emptyMessageOf(
 
 /**
  * The range's money toward the top bar's basis by repository, then session tree. Clicking a
- * repository zooms into its sessions; clicking a session opens it. Its caller keys it by the basis,
+ * repository zooms into its sessions; clicking a session links to its page, unless it was deleted. Its caller keys it by the basis,
  * so a new basis opens on every repository.
  */
 export function SpendTreemap({ rankings, timeWindow, nowMs, rangeAmounts }: SpendTreemapProps) {
@@ -112,6 +112,7 @@ export function SpendTreemap({ rankings, timeWindow, nowMs, rangeAmounts }: Spen
       ? null
       : buildRoot(rows, basis, rangeAmounts === null ? null : basisAmount(rangeAmounts, basis));
   const focus = root === null ? null : nodeAt(root, path);
+  const focused = rows?.find((row) => focus?.id === `${SESSION}${row.session_id}`);
   const crumbs = root === null ? [] : nodesOnPath(root, path);
   // An empty map is the shared empty state, not a treemap drawing nothing.
   const emptyMessage = emptyMessageOf(
@@ -164,10 +165,10 @@ export function SpendTreemap({ rankings, timeWindow, nowMs, rangeAmounts }: Spen
                   </button>
                 </Fragment>
               ))}
-              {focus?.id.startsWith(SESSION) === true && (
+              {focused?.is_deleted === false && (
                 <Link
                   to="/sessions/$sessionId"
-                  params={{ sessionId: focus.id.slice(SESSION.length) }}
+                  params={{ sessionId: focused.session_id }}
                   className="ml-2 shrink-0 text-foreground underline decoration-fg-3 underline-offset-4 hover:decoration-current"
                 >
                   Open the session
