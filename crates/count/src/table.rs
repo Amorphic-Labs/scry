@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-use scry_schema::{InferenceGeo, ModelId, ServiceTier, SessionId, Speed, UsageSource};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use scry_schema::{EventId, InferenceGeo, ModelId, ServiceTier, SessionId, Speed, UsageSource};
 use serde::Serialize;
 
 use crate::belongs::{Decisions, owners};
 use crate::list::{Detail, Row};
 use crate::{CallKey, CallList, ClassId, Cost, LineOrigin, PriceBook, PricedCallKey, Tokens};
+
+mod readings;
 
 /// The counts whose ownership or usage depends on incomplete evidence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -62,6 +64,8 @@ pub struct CellView {
     pub session: SessionId,
     /// UTC quarter hours since the Unix epoch.
     pub quarter: i64,
+    /// Earlier observation for usage inferred between readings.
+    pub since: Option<DateTime<Utc>>,
     /// Iteration's model, else the call's.
     pub model: Option<ModelId>,
     /// Billing class from [`CallList::set_facts`], or zero if unknown.
@@ -74,6 +78,33 @@ pub struct CellView {
     pub service_tier: Option<ServiceTier>,
     /// Inference region.
     pub region: Option<InferenceGeo>,
+}
+
+impl CellView {
+    /// The day this usage belongs to in the selected zone. An unexplained balance or
+    /// a rise across local midnight has only an observation time.
+    pub fn day_in(&self, zone: &impl TimeZone) -> Option<NaiveDate> {
+        self.day_by(|quarter| {
+            Some(
+                DateTime::from_timestamp(quarter.checked_mul(900)?, 0)?
+                    .with_timezone(zone)
+                    .date_naive(),
+            )
+        })
+    }
+
+    /// The same rule for a calendar indexed by UTC quarter hours.
+    pub fn day_by<D: PartialEq>(&self, date: impl Fn(i64) -> Option<D>) -> Option<D> {
+        let day = date(self.quarter)?;
+        match self.source {
+            UsageSource::Recorded => Some(day),
+            UsageSource::WorkedOut => {
+                let earlier = date(self.since?.timestamp().div_euclid(900))?;
+                (earlier == day).then_some(day)
+            }
+            UsageSource::Unexplained | UsageSource::Unlisted => None,
+        }
+    }
 }
 
 /// A priced usage line. Only the first iteration of a call contributes to
@@ -90,6 +121,19 @@ pub struct CountedCall<'a> {
     pub sum: Sum,
 }
 
+/// One finished version of a reply whose copies disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct UsageVersion {
+    /// The shared reply.
+    pub id: CallKey,
+    /// Session holding this version.
+    pub holder: SessionId,
+    /// The six token buckets, summed over iterations.
+    pub tokens: [u64; 6],
+    /// Whether this version contributed to the count.
+    pub selected: bool,
+}
+
 /// An immutable count, ordered by session id.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CallTable(BTreeMap<SessionId, Arc<Session>>);
@@ -99,6 +143,7 @@ struct Session {
     list: Arc<CallList>,
     parent: Option<SessionId>,
     marks: Marks,
+    versions: Vec<UsageVersion>,
     tools: u64,
     cells: Vec<Cell>,
 }
@@ -175,10 +220,11 @@ impl Usage {
     fn new(row: &Row, detail: &Detail) -> Self {
         Self {
             id: row.id(detail),
-            at: row.at(),
+            at: row.at(detail),
             tokens: row.tokens(detail),
             reasoning: row.reasoning(detail),
-            first: true,
+            // A running total can include several replies without naming any of them.
+            first: detail.source == UsageSource::Recorded || row.total_offset(detail).is_none(),
         }
     }
 }
@@ -195,7 +241,7 @@ impl Cell {
         }
     }
 
-    fn lines<'a>(&'a self, list: &'a CallList) -> impl Iterator<Item = CountedCall<'a>> {
+    fn usages<'a>(&'a self, list: &'a CallList) -> impl Iterator<Item = Usage> + 'a {
         self.rows
             .iter()
             .map(|&i| {
@@ -203,12 +249,15 @@ impl Cell {
                 Usage::new(row, list.detail(row))
             })
             .chain(self.extra.iter().copied())
-            .map(|line| CountedCall {
-                id: line.id,
-                at: DateTime::from_timestamp_nanos(line.at),
-                cell: &self.view,
-                sum: self.contribution(line),
-            })
+    }
+
+    fn lines<'a>(&'a self, list: &'a CallList) -> impl Iterator<Item = CountedCall<'a>> {
+        self.usages(list).map(|line| CountedCall {
+            id: line.id,
+            at: DateTime::from_timestamp_nanos(line.at),
+            cell: &self.view,
+            sum: self.contribution(line),
+        })
     }
 }
 
@@ -216,6 +265,7 @@ struct Builder<'a> {
     prices: &'a PriceBook,
     session: SessionId,
     cells: Vec<Cell>,
+    readings: BTreeMap<(Option<EventId>, u64), i64>,
 }
 
 impl Builder<'_> {
@@ -249,9 +299,21 @@ impl Builder<'_> {
         slot: Option<usize>,
     ) {
         let quarter = usage.at.div_euclid(QUARTER);
+        let since = if let (UsageSource::WorkedOut, CallKey::RunningTotal { offset, .. }) =
+            (detail.source, usage.id)
+        {
+            let file = detail.file.map(|(file, _)| file);
+            self.readings
+                .range((file, 0)..(file, offset))
+                .next_back()
+                .map(|(_, &at)| DateTime::from_timestamp_nanos(at))
+        } else {
+            None
+        };
         let matches = |cell: &Cell| {
             let view = &cell.view;
             view.quarter == quarter
+                && view.since == since
                 && view.class == class
                 && view.source == detail.source
                 && view.speed == detail.speed
@@ -263,6 +325,7 @@ impl Builder<'_> {
             let view = CellView {
                 session: self.session,
                 quarter,
+                since,
                 model: model.cloned(),
                 class,
                 source: detail.source,
@@ -291,12 +354,31 @@ impl Builder<'_> {
 }
 
 fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -> Session {
+    let mut readings = BTreeMap::new();
+    if list
+        .details
+        .iter()
+        .any(|(d, _)| d.source == UsageSource::WorkedOut)
+    {
+        for row in &list.calls {
+            let detail = list.detail(row);
+            if let Some(offset) = row.total_offset(detail) {
+                let file = detail.file.map(|(file, _)| file);
+                readings.insert((file, offset), row.at(detail));
+            }
+        }
+        if let Some(&start) = list.own_times.first() {
+            // Only legacy rows without a file position can share this fallback.
+            readings.entry((None, 0)).or_insert(start);
+        }
+    }
     let mut builder = Builder {
         prices,
         session: list.session,
         // Most short sessions fit in one quarter. The default first allocation
         // reserves four full sets of prices and counters for each of them.
         cells: Vec::with_capacity(1),
+        readings,
     };
     let mut marks = decisions.marks;
     for (i, row) in list.calls.iter().enumerate() {
@@ -313,7 +395,7 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
             }
             let attribution = list.attribution(row);
             marks.disagree += u64::from(attribution.disagree);
-            builder.push(row, detail, attribution.class, row.at(), Some(i));
+            builder.push(row, detail, attribution.class, row.at(detail), Some(i));
         }
     }
     for winner in decisions.winners {
@@ -323,6 +405,7 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
         list: Arc::clone(list),
         parent: decisions.parent,
         marks,
+        versions: decisions.versions,
         tools: decisions.tools,
         cells: builder.cells,
     }
@@ -353,7 +436,7 @@ pub fn count(lists: &[Arc<CallList>], prices: &PriceBook) -> CallTable {
             .collect::<BTreeMap<_, _>>()
     };
     if sorted.len() < 2 {
-        return CallTable(sessions(&sorted, decisions));
+        return readings::reconcile(sessions(&sorted, decisions), prices);
     }
     let (first, second) = sorted.split_at(sorted.len() / 2);
     let tail = decisions.split_off(first.len());
@@ -361,7 +444,7 @@ pub fn count(lists: &[Arc<CallList>], prices: &PriceBook) -> CallTable {
         let other = threads.spawn(|| sessions(second, tail));
         let mut counted = sessions(first, decisions);
         counted.append(&mut other.join().expect("counting the other sessions"));
-        CallTable(counted)
+        readings::reconcile(counted, prices)
     })
 }
 
@@ -390,6 +473,11 @@ impl CallTable {
     /// Ownership and time ambiguities for one session.
     pub fn marks(&self, id: SessionId) -> Option<Marks> {
         self.0.get(&id).map(|s| s.marks)
+    }
+
+    /// Finished versions of disputed calls counted under this session.
+    pub fn disagreements(&self, id: SessionId) -> &[UsageVersion] {
+        self.0.get(&id).map_or(&[], |s| &s.versions)
     }
 
     /// Number of tool calls owned by this session.

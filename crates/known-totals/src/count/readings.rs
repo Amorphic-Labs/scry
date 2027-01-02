@@ -103,16 +103,29 @@ impl Reading {
 type Series = BTreeMap<(PathBuf, usize), Reading>;
 
 #[derive(Default)]
-pub(super) struct Readings(BTreeMap<(String, Option<String>), Series>);
+pub(super) struct Readings {
+    series: BTreeMap<(String, Option<String>), Series>,
+    pub(super) parents: BTreeMap<String, String>,
+}
 
 impl Readings {
+    pub(super) fn mark_initial(&mut self, session: &str, model: Option<&str>) {
+        if let Some(first) = self
+            .series
+            .get_mut(&(session.to_owned(), model.map(str::to_owned)))
+            .and_then(|series| series.values_mut().next())
+        {
+            first.is_carried = true;
+        }
+    }
+
     // A fork can copy several totals, with model output between them. They set
     // its baseline but all the increases belong to its ancestors.
     pub(super) fn mark_copies(&mut self, session: &str, ancestors: &HashSet<&str>) {
         if ancestors.is_empty() {
             return;
         }
-        if let Some(readings) = self.0.get_mut(&(session.to_owned(), None)) {
+        if let Some(readings) = self.series.get_mut(&(session.to_owned(), None)) {
             for reading in readings.values_mut() {
                 let total = reading.total.prompt() + reading.total.output;
                 if !ancestors.contains(total.to_string().as_str()) {
@@ -131,7 +144,7 @@ impl Readings {
         line: usize,
         reading: Reading,
     ) {
-        self.0
+        self.series
             .entry((session.to_owned(), counter))
             .or_default()
             .insert((path, line), reading);
@@ -140,10 +153,12 @@ impl Readings {
     pub(super) fn unlisted(self, calls: &[CountedCall]) -> Vec<Unlisted> {
         let mut by_session = BTreeMap::<_, Vec<_>>::new();
         for call in calls {
-            by_session.entry(&call.session).or_default().push(call);
+            // Claude's session balance includes its subagents' calls.
+            let session = self.parents.get(&call.session).unwrap_or(&call.session);
+            by_session.entry(session).or_default().push(call);
         }
         let mut unlisted = Vec::new();
-        for ((session, counter), readings) in self.0 {
+        for ((session, counter), readings) in self.series {
             let mut requests = by_session
                 .get(&session)
                 .into_iter()

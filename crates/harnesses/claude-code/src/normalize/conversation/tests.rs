@@ -1803,7 +1803,7 @@ fn every_conversation_normalizer_is_at_its_version() {
         .map(|normalizer| (normalizer.id().to_string(), normalizer.version()))
         .collect();
     let expected = [
-        ("transcript", 20),
+        ("transcript", 21),
         ("otel", 17),
         ("hook", 4),
         ("metric", 2),

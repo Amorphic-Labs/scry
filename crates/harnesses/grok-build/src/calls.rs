@@ -144,6 +144,7 @@ fn request(raw: &RawRecord) -> CallReading {
         at: crate::start_time(log.timestamp, number("duration_ms").ok().flatten())
             .unwrap_or(log.timestamp),
         holds: Held::Model(ModelCallLine {
+            position: None,
             id: CallKey::Request { call, message: 0 },
             model: log.attributes.get("model").and_then(|m| m.parse().ok()),
             tokens: call_tokens(tokens, write)?,

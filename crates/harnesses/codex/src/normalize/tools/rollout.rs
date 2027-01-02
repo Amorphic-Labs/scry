@@ -685,7 +685,7 @@ impl Normalizer for RolloutNormalizer {
     }
 
     fn version(&self) -> u32 {
-        15
+        16
     }
 
     fn inputs(&self) -> &[RawInput] {

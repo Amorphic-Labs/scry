@@ -64,10 +64,23 @@ pub struct CallList {
     pub(crate) copies_end: Option<i64>,
     pub(crate) copied_without_counts: bool,
     pub(crate) covered: Box<[LlmCallId]>,
+    pub(crate) totals: Box<[SessionTotal]>,
     pub(crate) calls: Box<[Row]>,
     pub(crate) details: Box<[(Detail, Attribution)]>,
     pub(crate) tools: Box<[Tool]>,
     pub(crate) copied_tools: Box<[EventId]>,
+}
+
+/// One model's cumulative reading. The series changes when its counter restarts.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SessionTotal {
+    pub offset: u64,
+    pub series: LlmCallId,
+    pub file: Option<EventId>,
+    pub at: i64,
+    pub observed: bool,
+    pub model: ModelId,
+    pub tokens: Tokens,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,8 +93,8 @@ pub(crate) struct Tool {
 pub(crate) struct Row {
     pub event: EventId,
     pub key: u32,
-    // Byte alignment saves four padding bytes on every row.
-    time: [u8; 8],
+    millis: i32,
+    offset: u32,
     pub detail: u32,
     read: u16,
     reasoning: u16,
@@ -90,6 +103,10 @@ pub(crate) struct Row {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Detail {
+    // File timestamps usually have millisecond precision. Keep the other
+    // nanoseconds and the common high part here so the offset fits in the row.
+    epoch: i64,
+    pub file: Option<(EventId, u32)>,
     pub has_request: bool,
     pub offset_high: Option<u32>,
     pub model: Option<ModelId>,
@@ -114,8 +131,13 @@ enum Reading {
 }
 
 impl Row {
-    pub(crate) fn at(&self) -> i64 {
-        i64::from_ne_bytes(self.time)
+    pub(crate) fn at(&self, detail: &Detail) -> i64 {
+        detail.epoch + i64::from(self.millis) * 1_000_000
+    }
+
+    pub(crate) fn position(&self, detail: &Detail) -> Option<(EventId, u64)> {
+        let (file, high) = detail.file?;
+        Some((file, (u64::from(high) << 32) | u64::from(self.offset)))
     }
 
     pub(crate) fn id(&self, detail: &Detail) -> CallKey {
@@ -161,6 +183,7 @@ impl Row {
 
     fn packed(at: i64, line: ModelCallLine) -> (Self, Detail) {
         let ModelCallLine {
+            position,
             id,
             model,
             tokens,
@@ -184,10 +207,14 @@ impl Row {
         };
         let [low, high, upper, top] = reasoning.to_le_bytes();
         let mut read_high = 0;
+        let millis = i32::try_from(at / 1_000_000 % (1 << 31)).expect("low milliseconds");
         let mut row = Self {
             event: id.event(),
             key,
-            time: at.to_ne_bytes(),
+            millis,
+            offset: position.map_or(0, |(_, offset)| {
+                u32::try_from(offset & u64::from(u32::MAX)).expect("low word")
+            }),
             detail: 0,
             read: 0,
             reasoning: u16::from_le_bytes([low, high]),
@@ -210,6 +237,9 @@ impl Row {
         (
             row,
             Detail {
+                epoch: at - i64::from(millis) * 1_000_000,
+                file: position
+                    .map(|(file, offset)| (file, u32::try_from(offset >> 32).expect("high word"))),
                 has_request,
                 offset_high,
                 model,
@@ -239,6 +269,7 @@ impl CallList {
             copies_end: None,
             copied_without_counts: false,
             covered: Box::default(),
+            totals: Box::default(),
             calls: Box::default(),
             details: Box::default(),
             tools: Box::default(),
@@ -254,6 +285,7 @@ impl CallList {
         let mut own_times = Vec::new();
         let mut copied = Vec::new();
         let mut covered = Vec::new();
+        let mut totals = Vec::new();
         let mut rows = Vec::new();
         let mut attributes = BTreeMap::new();
         for CallLine { session, at, holds } in lines {
@@ -262,6 +294,31 @@ impl CallList {
             }
             let at = at.timestamp_nanos_opt().ok_or(JoinError::Time)?;
             match holds {
+                Held::Model(ModelCallLine {
+                    id:
+                        CallKey::RunningTotal {
+                            call: series,
+                            offset,
+                        },
+                    source: UsageSource::Unlisted,
+                    position,
+                    is_finished,
+                    model,
+                    tokens,
+                    ..
+                }) => {
+                    if let (Some(model), Some(tokens)) = (model, tokens) {
+                        totals.push(SessionTotal {
+                            offset,
+                            series,
+                            file: position.map(|(file, _)| file),
+                            at,
+                            observed: is_finished,
+                            model,
+                            tokens,
+                        });
+                    }
+                }
                 Held::Model(call) => {
                     let (mut row, detail) = Row::packed(at, call);
                     let index = attributes.len();
@@ -294,6 +351,7 @@ impl CallList {
             .map(|d| (d, Attribution::default()))
             .collect();
         next.covered = covered.into();
+        next.totals = totals.into();
         next.tools = tools.into();
         next.own_times = own_times.into();
         next.copied_tools = copied.into();
@@ -371,6 +429,7 @@ impl CallList {
             next.details = merged.details;
         }
         next.covered = union(next.covered, std::mem::take(&mut self.covered)).into();
+        next.totals = union(next.totals, std::mem::take(&mut self.totals)).into();
         // All observations are copies only if even the latest unmarked one
         // precedes the directive. An explicit copy never needs its time.
         let mut tools = next.tools.into_vec();
@@ -401,7 +460,7 @@ impl CallList {
 
     pub(crate) fn is_copied(&self, row: &Row) -> bool {
         matches!(self.detail(row).origin, LineOrigin::Copied { .. })
-            || self.before_directive(row.at())
+            || self.before_directive(row.at(self.detail(row)))
     }
 
     pub(crate) fn before_directive(&self, at: i64) -> bool {

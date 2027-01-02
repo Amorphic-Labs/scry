@@ -316,6 +316,8 @@ test("keyboard inspection includes quiet buckets and Escape closes the readout",
   await page.keyboard.press("Escape");
   await expect(card).toHaveCount(0);
   await expect(plot).toBeFocused();
+  // A read the handler still fetches when the page closes would fail the test.
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 test.describe("tapping a scrolled chart", () => {
@@ -559,6 +561,8 @@ test("the selected model latency stays visible on a phone", async ({ page }) => 
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(models.getByRole("columnheader", { name: /Duration p95/u })).toBeVisible();
   await expect(models.getByRole("cell", { name: duration, exact: true }).first()).toBeVisible();
+  // A read the handler still fetches when the page closes would fail the test.
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 for (const route of ["/usage", "/latency"]) {

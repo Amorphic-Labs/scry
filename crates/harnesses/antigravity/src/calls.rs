@@ -55,6 +55,7 @@ fn read(raw: &RawRecord) -> CallReading {
         output: step.output_tokens,
     };
     let mut lines = vec![line(Held::Model(ModelCallLine {
+        position: None,
         id: CallKey::Request { call, message: 0 },
         model: step.model,
         tokens: call_tokens(tokens, None)?,

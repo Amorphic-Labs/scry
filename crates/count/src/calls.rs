@@ -49,6 +49,8 @@ pub enum Held {
 /// The observations for one version. Only the winning version supplies usage.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ModelCallLine {
+    /// Source file identity and byte offset. Positions order records only within one file.
+    pub position: Option<(EventId, u64)>,
     /// Evidence for matching this call across sessions.
     pub id: CallKey,
     /// Served model, falling back to the requested one.

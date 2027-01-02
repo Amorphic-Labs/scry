@@ -106,6 +106,12 @@ fn evidence(row: &mut CallCopyRow, parts: &mut [CallCopyRow]) -> Result<Held, Co
         .map(|part| Ok::<_, CopyError>((part.model.take(), tokens(part)?.ok_or_else(missing)?)))
         .collect::<Result<_, _>>()?;
     Ok(Held::Model(ModelCallLine {
+        position: row
+            .header
+            .attributes
+            .get("scry.call_file")
+            .and_then(|v| v.parse().ok())
+            .zip(row.source_offset),
         id,
         origin,
         parts,
