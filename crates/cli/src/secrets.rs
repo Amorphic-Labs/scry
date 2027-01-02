@@ -135,6 +135,20 @@ impl Secrets {
         Self::parse(&text).with_context(|| format!("cannot parse {}", path.display()))
     }
 
+    /// Writes the store credentials that a previous binary needs to restore a snapshot.
+    pub(crate) fn write_snapshot(path: &Path, mut snapshot: fs::File) -> anyhow::Result<()> {
+        let text =
+            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+        // Alpha.2 rejects a sign-in key even in the backup. Restoring in place keeps the
+        // install's own key, and the stores need only their passwords.
+        for (key, password) in entries(&text)? {
+            if key != SIGN_IN {
+                writeln!(snapshot, "{key}={}", password.expose())?;
+            }
+        }
+        Ok(())
+    }
+
     fn parse(text: &str) -> anyhow::Result<Self> {
         let mut values = entries(text)?;
         let mut take = |key: &str| {
@@ -290,6 +304,21 @@ mod tests {
         fn secrets_parse_never_panics(text in any::<String>()) {
             let _ = Secrets::parse(&text);
         }
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_store_passwords_without_the_sign_in_key() {
+        let dir = tempdir().expect("tempdir");
+        let live = dir.path().join("secrets.env");
+        let backup = dir.path().join("snapshot.env");
+        Secrets::create(&live).expect("created");
+        Secrets::write_snapshot(&live, fs::File::create(&backup).expect("file")).expect("snapshot");
+        let text = fs::read_to_string(&backup).expect("snapshot");
+        let snapshot = entries(&text).expect("passwords");
+        assert!(!snapshot.contains_key(SIGN_IN));
+        assert_eq!(snapshot.len(), KEYS.len() - 1);
+        assert!(Secrets::have_same_store_passwords(&live, &backup).expect("reads"));
+        Secrets::read(&live).expect("the live key stays");
     }
 
     #[test]

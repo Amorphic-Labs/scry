@@ -420,9 +420,15 @@ async fn write_backup(site: &Site, name: BackupName, folder: &Path) -> anyhow::R
     .context("cannot copy ClickHouse's data")?;
 
     let secrets_copy = folder.join(SECRETS);
-    fs::copy(site.secrets_path(), &secrets_copy)
-        .with_context(|| format!("cannot copy secrets.env to {}", secrets_copy.display()))?;
-    Ok(())
+    match name.kind {
+        Kind::Asked => fs::copy(site.secrets_path(), &secrets_copy)
+            .with_context(|| format!("cannot copy secrets.env to {}", secrets_copy.display()))
+            .map(drop),
+        Kind::PreMigration => {
+            Secrets::write_snapshot(&site.secrets_path(), create_private_file(&secrets_copy)?)
+                .context("cannot write the snapshot's store passwords")
+        }
+    }
 }
 
 /// Writes ClickHouse's data folder, without its snapshots, to a new tar archive at `path`.
