@@ -46,6 +46,7 @@ import {
   ToolContent,
   UncountedList,
   UsageFigures,
+  UsageTotal,
   WorkCosts,
 } from "@scry/api/model";
 import type { CostByBillingKindOutput } from "@scry/api/model";
@@ -147,6 +148,7 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
           ] as const,
         ]),
     [`/api/v0/search?q=fix&${week}`, SearchPage],
+    [`/api/v0/usage/total?${week}&time_zone=UTC&filter=harness:codex`, UsageTotal],
     [
       `/api/v0/usage/figures?${week}&bucket=4h&time_zone=UTC&compared_from=2026-10-29T09:30:00Z&compared_to=2026-11-05T09:30:00Z`,
       UsageFigures,
@@ -477,4 +479,16 @@ describe("a world", () => {
     expect(kinds("typical")).toEqual(new Set(["included", "overflow", "metered", "unknown"]));
     expect(kinds("new-install")).toEqual(new Set(["unknown"]));
   });
+});
+
+it("pins matching usage and keeps local days on the same table", () => {
+  const world = worldOf("typical");
+  const path =
+    "/api/v0/usage/total?filter=harness:codex&filter=harness:other&time_zone=America%2FLos_Angeles";
+  const { total, days, table } = UsageTotal.parse(read(world, path).body);
+  expect(total.calls).toBeGreaterThan(0);
+  expect(total.cost_usd).toMatch(/^\d+\.\d{15}$/);
+  expect(sumOf(days, (day) => day.total.calls)).toBe(total.calls);
+  expect(UsageTotal.parse(read(world, `${path}&table=${table}`).body).total).toEqual(total);
+  expect(read(world, `${path}&table=0`).status).toBe(410);
 });
