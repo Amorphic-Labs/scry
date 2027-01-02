@@ -1056,10 +1056,18 @@ impl LinkConsumer {
             .draw_days_settle_pass(entries)
             .await
             .map_err(StoreDaysError::DrawSettlePass)?;
+        let held = postgres
+            .share_settle_passes()
+            .await
+            .map_err(StoreDaysError::HoldSettlePasses)?;
         let stored = clickhouse
             .settle_days(settle_pass)
             .await
-            .map_err(StoreDaysError::Settle)?;
+            .map_err(StoreDaysError::Settle);
+        held.release()
+            .await
+            .map_err(StoreDaysError::HoldSettlePasses)?;
+        let stored = stored?;
         for day in stored {
             postgres
                 .dequeue_day(day)

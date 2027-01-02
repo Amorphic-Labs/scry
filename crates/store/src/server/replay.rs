@@ -2707,7 +2707,24 @@ impl Postgres {
     /// it. A replay calls it once its step is marked, so no pass links the session from rows the
     /// replay is rewriting.
     pub async fn wait_for_settle_passes(&self) -> Result<(), PostgresError> {
-        self.lock(&[LockKey::SettlePasses]).await?.release().await
+        self.exclude_settle_passes().await?.release().await
+    }
+
+    /// Holds the settle passes' lock alone while a mutation that removes rows is submitted: waits
+    /// for every statement that may delete superseded batches, and holds new ones off until
+    /// released, so each delete ends before the mutation or finds it pending
+    /// ([`ClickHouse::wait_for_row_removals`]).
+    pub async fn exclude_settle_passes(&self) -> Result<SettlePassesHold, PostgresError> {
+        Ok(SettlePassesHold {
+            lock: self.lock(&[LockKey::SettlePasses]).await?,
+        })
+    }
+
+    /// Holds the settle passes' lock shared while a statement of days settles.
+    pub async fn share_settle_passes(&self) -> Result<SettlePassesHold, PostgresError> {
+        Ok(SettlePassesHold {
+            lock: self.lock_shared(LockKey::SettlePasses).await?,
+        })
     }
 
     /// Holds the monitor runs' lock alone, for one swap: waits for every monitor run reading
@@ -3767,6 +3784,21 @@ impl BulkHold {
     }
 
     /// Ends the hold.
+    pub async fn release(self) -> Result<(), PostgresError> {
+        self.lock.release().await
+    }
+}
+
+/// A hold on the settle passes' lock, alone or shared. Dropped unreleased, it releases the lock on a
+/// task of its own.
+#[derive(Debug)]
+#[must_use = "the lock holds until released or dropped"]
+pub struct SettlePassesHold {
+    lock: AdvisoryLock,
+}
+
+impl SettlePassesHold {
+    /// Releases the lock.
     pub async fn release(self) -> Result<(), PostgresError> {
         self.lock.release().await
     }

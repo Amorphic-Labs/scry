@@ -975,12 +975,12 @@ impl Runner {
     /// purge whose last step is done, then compacts what ended replays left once no run is
     /// unfinished, or sweeps the superseded link batches once a day, then, once per process,
     /// rebuilds the session index of each stream not whole, then lists the steps of each run, or a
-    /// secret purge's once it has masked raw, then runs the next batch: a replay's, a secret
-    /// purge's replay or a session purge's delete. Idle when no step is left, when ClickHouse's
-    /// disk lacks the runner's disk headroom and no session purge is left, or when the next one
-    /// waits for its scan. On a
-    /// failure after the batch began, every step of it not done yet goes back behind every step
-    /// not held and every step held before it, as a held one does, and its run records the error.
+    /// secret purge's once it has masked raw, then, once no mutation that removes rows is pending,
+    /// runs the next batch: a replay's, a secret purge's replay or a session purge's delete. Idle
+    /// when no step is left, when ClickHouse's disk lacks the runner's disk headroom and no session
+    /// purge is left, or when the next one waits for its scan. On a failure after the batch began,
+    /// every step of it not done yet goes back behind every step not held and every step held
+    /// before it, as a held one does, and its run records the error.
     pub(crate) async fn pass(&self, stores: &Stores) -> Result<Progress, ReplayError> {
         // Whether or not a run is unfinished: a compaction's that failed after the step stopped
         // waiting for it would fail a purge's rewrite, which waits for every mutation, each pass.
@@ -1015,6 +1015,13 @@ impl Runner {
             self.record_low_disk_stalls(stores, disk).await?;
             BatchScope::SessionPurges
         };
+        // A rewrite the compaction stopped waiting for, or a stopped server left: waited for here,
+        // while no session is marked and no cursor is held, since the batch deletes rows.
+        stores
+            .clickhouse
+            .wait_for_row_removals(None)
+            .await
+            .map_err(ReplayError::WaitForRowRemovals)?;
         let Some(batch) = stores
             .postgres
             .begin_next_batch(self.batch_sessions, scope)
@@ -1074,11 +1081,18 @@ impl Runner {
     ) -> Result<(), ReplayError> {
         self.wait_for_headroom(stores).await?;
         let left = &purge.partitions - &*rewritten;
-        stores
-            .clickhouse
-            .rewrite_partitions(&left)
-            .await
-            .map_err(ReplayError::RewritePartitions)?;
+        for partition in &left {
+            for rewrite in PartitionRewrite::ALL {
+                submit_rewrite(stores, partition, rewrite)
+                    .await?
+                    .map_err(ReplayError::RewritePartitions)?;
+                stores
+                    .clickhouse
+                    .wait_for_mutations()
+                    .await
+                    .map_err(ReplayError::RewritePartitions)?;
+            }
+        }
         rewritten.extend(left);
         // The purge's deletes queued no day. Before the end, so a failure queues them again on the
         // next pass.
@@ -1098,10 +1112,11 @@ impl Runner {
     /// ended runs ([`Self::compact_ended_replays`]); otherwise applies the superseded batches'
     /// patch parts that are due ([`Self::apply_due_patches`]), then sweeps the superseded link
     /// batches once a day ([`Self::sweep_links`]). Each stops once a run has started, leaving a
-    /// pending mutation to finish on its own, so a new run doesn't wait for a rewrite; a later
-    /// pass rewrites the partitions left. A failure, a failed mutation's included, fails the pass,
-    /// as the replay loop's failing pass shows, and the next pass tries again, or the next day's
-    /// for a sweep. It runs only when no run is unfinished, so a failure leaves no step waiting.
+    /// pending mutation to finish on its own, so a new run waits for that one at most, and only if
+    /// it removes rows; a later pass rewrites the partitions left. A failure, a failed mutation's
+    /// included, fails the pass, as the replay loop's failing pass shows, and the next pass tries
+    /// again, or the next day's for a sweep. It runs only when no run is unfinished, so a failure
+    /// leaves no step waiting.
     async fn compact_replays(&self, stores: &Stores) -> Result<(), ReplayError> {
         if has_unfinished_replay(&stores.postgres).await? {
             return Ok(());
@@ -1230,10 +1245,8 @@ impl Runner {
             if self.wait_for_mutation(stores, is_pending).await?.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
-            stores
-                .clickhouse
-                .submit_rewrite(partition, rewrite)
-                .await
+            submit_rewrite(stores, partition, rewrite)
+                .await?
                 .map_err(compact_error)?;
             if self.wait_for_mutation(stores, is_pending).await?.is_break() {
                 return Ok(ControlFlow::Break(()));
@@ -2565,6 +2578,28 @@ async fn swap(
     rederive_sharing_sessions(stores, queued, tenant, &sharing).await
 }
 
+/// Submits `rewrite` of `partition` while no settle pass deletes superseded batches. Returns why
+/// ClickHouse refused it, if it did.
+async fn submit_rewrite(
+    Stores {
+        clickhouse,
+        postgres,
+    }: &Stores,
+    partition: &TablePartition,
+    rewrite: PartitionRewrite,
+) -> Result<Result<(), ClickHouseError>, ReplayError> {
+    let settles = postgres
+        .exclude_settle_passes()
+        .await
+        .map_err(ReplayError::WaitForSettlePasses)?;
+    let submitted = clickhouse.submit_rewrite(partition, rewrite).await;
+    settles
+        .release()
+        .await
+        .map_err(ReplayError::WaitForSettlePasses)?;
+    Ok(submitted)
+}
+
 /// Deletes the derived rows of `sessions`, `tenant`'s sessions sharing a call with a secret
 /// purge's session, adds the partitions holding them to those `queued`'s purge rewrites, and
 /// queues the sessions for each derived table's consumer, which stores them again from the masked
@@ -3404,6 +3439,9 @@ pub(crate) enum ReplayError {
     /// Swapping the step's record counts in failed.
     #[error("cannot swap the step's record counts in")]
     SwapCounts(#[source] ClickHouseError),
+    /// Waiting for a pending mutation that removes rows failed.
+    #[error("cannot wait for the mutations that remove rows")]
+    WaitForRowRemovals(#[source] ClickHouseError),
     /// Beginning the next step failed.
     #[error("cannot begin the next step")]
     BeginStep(#[source] PostgresError),

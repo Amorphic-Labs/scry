@@ -1137,6 +1137,7 @@ const MUTATION_POLLS_PER_LOG: u128 = Duration::from_mins(1).as_millis() / MUTATI
 struct PendingMutation {
     table: String,
     mutation_id: String,
+    command: String,
     parts_to_do: i64,
     latest_fail_reason: String,
 }
@@ -2538,6 +2539,9 @@ impl ClickHouse {
             .await
             .map_err(StoreSessionsError::QueueDays)?;
 
+        self.wait_for_row_removals(Some(table))
+            .await
+            .map_err(StoreSessionsError::DeleteSuperseded)?;
         // The sessions share one generation, so one bound covers them all; the set the rule read
         // lets the key pick their granules.
         let sql = format!(
@@ -2607,6 +2611,9 @@ impl ClickHouse {
         .await
         .map_err(SettleDaysError::Headers)?;
 
+        self.wait_for_row_removals(Some(PurgedTable::SlowThreshold))
+            .await
+            .map_err(SettleDaysError::DeleteSuperseded)?;
         let sql = format!(
             "DELETE FROM {SLOW_THRESHOLD_TABLE} WHERE tenant_id = {{tenant_id:UUID}} \
              AND day IN (SELECT arrayJoin({DAYS_PARAM_SQL})) \
@@ -3293,20 +3300,40 @@ impl ClickHouse {
             .execute()
             .await
             .map_err(|e| self.error(e))?;
-        self.wait_for_mutations_except(&earlier).await
+        self.wait_for_mutations_except(&earlier, |_| true).await
     }
 
     /// Waits until `system.mutations` reports none of the database's mutations pending. A
     /// failing mutation is an error.
-    pub(crate) async fn wait_for_mutations(&self) -> Result<(), ClickHouseError> {
-        self.wait_for_mutations_except(&[]).await
+    pub async fn wait_for_mutations(&self) -> Result<(), ClickHouseError> {
+        self.wait_for_mutations_except(&[], |_| true).await
     }
 
-    /// Waits until `system.mutations` reports none of the database's mutations pending besides
-    /// `earlier`, logging those still pending about once a minute. A failing one is an error.
+    /// Waits until no mutation that can remove rows is pending on `table`, or on any table when
+    /// `None`, as every lightweight delete must. One that reads a part such a mutation has yet to
+    /// rewrite names its rows by their places in it, and ClickHouse (26.3) then hides the rows
+    /// that moved up to those places in the rewritten part, which the delete never matched
+    /// (`MutateTask.cpp`: `getColumnsForNewDataPart` adds no `_block_offset` to a part written by
+    /// an insert). Applying patch parts only marks rows, so it moves none. A failing mutation is
+    /// an error.
+    pub async fn wait_for_row_removals(
+        &self,
+        table: Option<PurgedTable>,
+    ) -> Result<(), ClickHouseError> {
+        self.wait_for_mutations_except(&[], |pending| {
+            table.is_none_or(|table| pending.table == table.as_str())
+                && !pending.command.starts_with("(APPLY PATCHES ")
+        })
+        .await
+    }
+
+    /// Waits until `system.mutations` reports none of the database's mutations that `is_awaited`
+    /// picks pending besides `earlier`, logging those still pending about once a minute. A failing
+    /// one is an error.
     async fn wait_for_mutations_except(
         &self,
         earlier: &[PendingMutation],
+        is_awaited: impl Fn(&PendingMutation) -> bool,
     ) -> Result<(), ClickHouseError> {
         let mut polls: u128 = 0;
         loop {
@@ -3316,9 +3343,10 @@ impl ClickHouse {
                 .await?
                 .into_iter()
                 .filter(|pending| {
-                    !earlier
-                        .iter()
-                        .any(|e| e.table == pending.table && e.mutation_id == pending.mutation_id)
+                    is_awaited(pending)
+                        && !earlier.iter().any(|e| {
+                            e.table == pending.table && e.mutation_id == pending.mutation_id
+                        })
                 })
                 .collect();
             if awaited.is_empty() {
@@ -3364,7 +3392,8 @@ impl ClickHouse {
     async fn fetch_pending_mutations(&self) -> Result<Vec<PendingMutation>, ClickHouseError> {
         self.client
             .query(
-                "SELECT table, mutation_id, parts_to_do, latest_fail_reason FROM system.mutations \
+                "SELECT table, mutation_id, command, parts_to_do, latest_fail_reason \
+                 FROM system.mutations \
                  WHERE database = currentDatabase() AND NOT is_done ORDER BY table, mutation_id",
             )
             .fetch_all()
