@@ -53,6 +53,10 @@ pub(crate) const UNNAMED_CALL: &str = "unnamed";
 pub(crate) static INHERITED_BY: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.inherited_by"));
 
+/// A fork's own id, from its first line on: a usage record that names another thread is a copy,
+/// wherever [`INHERITED_BY`] ended.
+pub(crate) static FORK_THREAD: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.fork_thread"));
+
 /// A usage record appeared in an older rollout or before the header. From there the
 /// records write the calls, and a `token_count` repeats them.
 pub(crate) static HAS_USAGE_RECORDS: LazyLock<AttributeKey> =
@@ -820,6 +824,7 @@ fn apply_session_meta(meta: SessionMeta, first_line_thread: Option<String>, ctx:
     }
     if let Some(id) = meta.id {
         if is_fork {
+            ctx.set(FORK_THREAD.clone(), id.clone());
             ctx.set(INHERITED_BY.clone(), id);
         } else if !has_named_forks {
             ctx.set(FIRST_LINE_THREAD.clone(), id);

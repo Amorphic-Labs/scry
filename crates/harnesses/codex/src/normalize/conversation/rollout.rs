@@ -11,7 +11,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
     MapOutcome, MappedRows, Normalizer, RawInput, RawRecord, RawSignal, RowContext, RuleName,
-    SkipRule, SkippedRecord, envelope, message_template,
+    SkipRule, SkippedRecord, message_template,
 };
 use scry_schema::{
     CompactionRow, ContentMessageRow, CoreRow, CoreTable, Entrypoint, ErrorClass, ErrorRow,
@@ -28,9 +28,9 @@ use super::{
     speed_of, stamped, turn_id,
 };
 use crate::capture::{
-    COMPACTION_RESPONSE_ID, COPIED_FROM, Change, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW,
+    COMPACTION_RESPONSE_ID, Change, EFFORT, FORK_THREAD, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW,
     INHERITED_BY, INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID,
-    UNNAMED_CALL, USAGE_RECORDS, difference, ids, is_past_a_call, release_of, thread_of,
+    UNNAMED_CALL, USAGE_RECORDS, difference, ids, is_past_a_call, release_of,
 };
 use crate::normalize::inventory::{self, COPIED_HISTORY};
 use crate::normalize::{Identity, position};
@@ -614,15 +614,11 @@ impl Normalizer for RolloutNormalizer {
             (Item::EventMsg(Event::TokenCount { info, rate_limits }), _) => {
                 return line.token_count(thread, info, rate_limits);
             }
-            // A clock set back before a fork makes the copied turns look like its own, but their
-            // records still name the original, whose rollout may key the call on its total.
+            // A set-back clock or a moved line can end a fork's copy early, but a copied record still
+            // names the original, whose rollout may key the call on its total.
             (Item::TokenUsageRecord(record), _)
-                if stamped(raw, &COPIED_FROM).is_some()
-                    && log
-                        .attributes
-                        .get(envelope::FILE)
-                        .and_then(|path| thread_of(path))
-                        .is_some_and(|holder| holder != record.thread_id) =>
+                if stamped(raw, &FORK_THREAD)
+                    .is_some_and(|fork| fork != record.thread_id.as_str()) =>
             {
                 return MapOutcome::Skipped(COPIED_HISTORY);
             }

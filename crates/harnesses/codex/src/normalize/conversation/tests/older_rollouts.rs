@@ -1146,11 +1146,15 @@ fn tool_results_before_a_resumed_threads_first_total_are_not_new_output() {
 }
 
 fn first_record() -> String {
+    record_of(THREAD, "resp-1")
+}
+
+fn record_of(thread: &str, response: &str) -> String {
     line_at(
         6,
         "token_usage_record",
         &json!({
-            "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-1",
+            "thread_id": thread, "turn_id": TURN, "response_id": response,
             "usage": FIRST.usage(), "thread_token_usage": FIRST.usage()
         }),
     )
@@ -1207,6 +1211,35 @@ fn a_reordered_total_cannot_split_off_recorded_reasoning() {
         panic!("one call")
     };
     assert_eq!(Counts::of(call), FIRST);
+}
+
+#[test]
+fn a_copied_record_after_a_forks_own_settings_counts_once() {
+    let original = [
+        meta(0, "0.180.0", PARENT, None),
+        output(),
+        token_count(5, FIRST, FIRST),
+        record_of(PARENT, "resp-1"),
+    ];
+    // The fork's own settings were written again ahead of its copied lines.
+    let settings = json!({"type": "thread_settings_applied", "thread_id": THREAD,
+        "thread_settings": {"model": MODEL_NAME}});
+    let fork = [
+        meta(0, "0.180.0", THREAD, Some(PARENT)),
+        event(0, &settings),
+        meta(0, "0.180.0", PARENT, None),
+        record_of(PARENT, "resp-1"),
+        event(0, &settings),
+        record_of(THREAD, "resp-2"),
+    ];
+    let mut records = records(PARENT, &original);
+    records.extend(self::records(THREAD, &fork));
+    let mapped = normalize(&records);
+    let sessions: Vec<_> = calls(&mapped)
+        .iter()
+        .map(|call| call.step.session_id)
+        .collect();
+    assert_eq!(sessions, [PARENT, THREAD].map(|id| session_id(&native(id))));
 }
 
 #[test]
