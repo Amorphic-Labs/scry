@@ -6,7 +6,7 @@ use std::fmt;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::migrate::create_record;
+use crate::migrate::{create_record, is_table};
 use crate::{ClickHouse, ClickHouseError, MigrateError, Postgres, PostgresError};
 
 /// The id of one install, which both of its stores hold.
@@ -223,13 +223,10 @@ async fn clickhouse_install_id(
     create_record(clickhouse)
         .await
         .map_err(CheckInstallIdError::PrepareClickHouse)?;
-    let exists: u8 = clickhouse
-        .client
-        .query("EXISTS TABLE install")
-        .fetch_one()
+    let exists = is_table(clickhouse, "install")
         .await
-        .map_err(|e| CheckInstallIdError::ReadClickHouse(clickhouse.error(e)))?;
-    if exists == 0 {
+        .map_err(CheckInstallIdError::ReadClickHouse)?;
+    if !exists {
         return Ok(None);
     }
     let rows: Vec<Install> = clickhouse
@@ -245,5 +242,99 @@ async fn clickhouse_install_id(
         [] => Ok(None),
         [id] => Ok(Some(*id)),
         _ => Err(CheckInstallIdError::SeveralInClickHouse { ids: ids.into() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::net::TcpListener;
+
+    use super::*;
+    use crate::{ClickHouseConfig, DatabaseName, Password, Target};
+
+    const ID: Uuid = Uuid::from_u128(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+
+    /// A ClickHouse that still loads the tables `migrations` and `install`, as one does just after a
+    /// start: only a read finds them. Without `has_install` it holds no `install`.
+    fn loading(has_install: bool) -> ClickHouse {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+        let url = format!("http://{}", listener.local_addr().expect("an address"));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().expect("clones"));
+                let mut length = 0;
+                for line in reader.by_ref().lines() {
+                    let line = line.expect("a header").to_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(bytes) = line.strip_prefix("content-length: ") {
+                        length = bytes.parse().expect("a length");
+                    }
+                }
+                let mut sql = String::new();
+                let mut body = reader.take(length);
+                body.read_to_string(&mut sql).expect("a query");
+                let (status, answer) = answer(&sql, has_install);
+                let head = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    answer.len()
+                );
+                let reply = [head.as_bytes(), &answer].concat();
+                stream.write_all(&reply).expect("answers");
+            }
+        });
+        let password = || Password::new("synthetic");
+        let config = ClickHouseConfig {
+            url,
+            user: "scry".to_owned(),
+            password: password(),
+            reader_password: password(),
+            feature_password: password(),
+            postgres_host: "postgres".to_owned(),
+            postgres_port: 5432,
+        };
+        ClickHouse::new(&config, DatabaseName::for_target(&Target::Install))
+    }
+
+    /// One column `name` of type `kind`, and its `values`, as `RowBinaryWithNamesAndTypes` has them.
+    fn column(name: &str, kind: &str, values: &[u8]) -> Vec<u8> {
+        let text = |text: &str| {
+            let length = u8::try_from(text.len()).expect("a short text");
+            [&[length], text.as_bytes()].concat()
+        };
+        [&[1][..], &text(name), &text(kind), values].concat()
+    }
+
+    fn answer(sql: &str, has_install: bool) -> (&'static str, Vec<u8>) {
+        let refused = |text: &str| ("500 Internal Server Error", text.as_bytes().to_vec());
+        if sql.starts_with("CREATE DATABASE") {
+            return ("200 OK", Vec::new());
+        }
+        if sql.starts_with("CREATE TABLE") {
+            return refused("Code: 57. DB::Exception: synthetic. (TABLE_ALREADY_EXISTS)");
+        }
+        if sql.starts_with("EXISTS") {
+            return ("200 OK", column("result", "UInt8", &[0]));
+        }
+        if sql.contains("FROM install") && !has_install {
+            return refused("Code: 60. DB::Exception: synthetic. (UNKNOWN_TABLE)");
+        }
+        if sql.contains("install_id") {
+            // ClickHouse writes a UUID as two little-endian halves.
+            let (high, low) = ID.as_u64_pair();
+            let id = [high.to_le_bytes(), low.to_le_bytes()].concat();
+            return ("200 OK", column("install_id", "UUID", &id));
+        }
+        ("200 OK", column("1", "UInt8", &[]))
+    }
+
+    #[tokio::test]
+    async fn an_install_id_still_loading_is_waited_for_instead_of_read_as_missing() {
+        let read = clickhouse_install_id(&loading(true)).await.expect("reads");
+        assert_eq!(read, Some(InstallId::from_uuid(ID)));
+        let read = clickhouse_install_id(&loading(false)).await.expect("reads");
+        assert_eq!(read, None);
     }
 }
