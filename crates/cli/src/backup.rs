@@ -14,6 +14,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, ensure};
 use chrono::{DateTime, NaiveDateTime, SubsecRound, Utc};
+use scry_pipeline::DeletedSessions;
 use scry_schema::{RawTable, Sha256Hash};
 use scry_store::{ClickHouse, PendingMigration, SourceTable};
 use serde::{Deserialize, Serialize};
@@ -265,6 +266,8 @@ pub(crate) async fn backup(site: &Site) -> anyhow::Result<PathBuf> {
         site.worktree().is_none(),
         "a worktree's stores are the dev stores, which take no backup"
     );
+    // Taking the lock already writes.
+    DeletedSessions::check_format(&site.deleted_sessions_path())?;
     let lock = up::DownLock::take_stopped(site).await?;
     // Half-restored stores would make a backup that restores as a whole one.
     lock.refuse_unfinished_restore()?;

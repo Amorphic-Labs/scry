@@ -15,6 +15,10 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use tokio::sync::watch;
 
+use crate::NewerFormatError;
+
+const ENTRY_FORMAT: u64 = 1;
+
 /// A session to add to the list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeletedSession {
@@ -130,6 +134,9 @@ const RECOVERY: &str = "Restore copies of deleted-sessions.jsonl and deleted-ses
 /// The file of deleted sessions couldn't be used.
 #[derive(Debug, Error)]
 pub enum DeletedSessionsError {
+    /// A newer entry must never be mistaken for a torn append.
+    #[error(transparent)]
+    NewerFormat(#[from] NewerFormatError),
     /// A previously synced deletion is missing or changed.
     #[error("the list of deleted sessions {path} changed or lost entries. {RECOVERY}")]
     Damaged {
@@ -192,14 +199,40 @@ impl DeletedSessions {
         Ok(())
     }
 
+    /// Checks every entry before startup changes any files. The list itself must still be
+    /// loaded after any previous writer has stopped.
+    pub fn check_format(path: &Path) -> Result<(), DeletedSessionsError> {
+        Self::read(path).map(drop)
+    }
+
+    fn read(path: &Path) -> Result<String, DeletedSessionsError> {
+        // The next first append replaces a previous writer's interrupted first write.
+        Self::read_entries(&path.with_extension("jsonl.new"))?;
+        Self::read_entries(path)
+    }
+
+    fn read_entries(path: &Path) -> Result<String, DeletedSessionsError> {
+        let text = match fs::read_to_string(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
+            Err(source) => {
+                return Err(DeletedSessionsError::Read {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
+            Ok(text) => text,
+        };
+        // Include even an unterminated last entry, which append would otherwise truncate.
+        for line in text.lines() {
+            NewerFormatError::check(path, line.as_bytes(), ENTRY_FORMAT)?;
+        }
+        Ok(text)
+    }
+
     /// Reads the list at `path`, which the first deletion creates. A last line cut short by a
     /// crash is left out: its deletion never counted as done.
     pub fn load(path: PathBuf) -> Result<Self, DeletedSessionsError> {
-        let text = match fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-            Err(source) => return Err(DeletedSessionsError::Read { path, source }),
-            Ok(text) => text,
-        };
+        let text = Self::read(&path)?;
         let parse_list = |text: &str| {
             parse(text).map_err(|(line_number, source)| DeletedSessionsError::Parse {
                 path: path.clone(),
@@ -467,6 +500,36 @@ mod tests {
         #[test]
         fn parse_never_panics(text in any::<String>()) {
             drop(parse(&text));
+        }
+    }
+
+    #[test]
+    fn a_newer_first_write_survives_until_a_reader_understands_it() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("deleted-sessions.jsonl");
+        let pending = path.with_extension("jsonl.new");
+        let bytes = b"{\"format\":2}\n";
+        fs::write(&pending, bytes).unwrap();
+        assert!(matches!(
+            DeletedSessions::load(path),
+            Err(DeletedSessionsError::NewerFormat(_))
+        ));
+        assert_eq!(fs::read(pending).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_newer_entry_cannot_be_applied_or_truncated_even_when_the_change_is_known() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("deleted-sessions.jsonl");
+        let entry = br#"{"format":2,"number":1,"change":"taken_back","session_id":"00000000000000000000000000000001","taken_back_at":"2026-01-01T00:00:00Z"}"#;
+        for ending in [b"\n".as_slice(), b""] {
+            let bytes = [entry.as_slice(), ending].concat();
+            fs::write(&path, &bytes).expect("writes");
+            assert!(matches!(
+                DeletedSessions::load(path.clone()),
+                Err(DeletedSessionsError::NewerFormat(_))
+            ));
+            assert_eq!(fs::read(&path).expect("reads"), bytes);
         }
     }
 

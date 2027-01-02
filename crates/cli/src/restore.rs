@@ -11,6 +11,7 @@ use std::process::Stdio;
 
 use anyhow::{Context, bail, ensure};
 use chrono::{DateTime, Utc};
+use scry_pipeline::DeletedSessions;
 use scry_store::Postgres;
 use serde::Serialize;
 
@@ -217,6 +218,8 @@ pub(crate) async fn restore(
     name: BackupName,
     confirm: impl FnOnce(&RestorePlan) -> anyhow::Result<()> + Send,
 ) -> anyhow::Result<()> {
+    // Taking the lock already writes.
+    DeletedSessions::check_format(&site.deleted_sessions_path())?;
     let lock = up::DownLock::take_stopped(site).await?;
     let plan = RestorePlan::check(site, name).await?;
     confirm(&plan)?;
