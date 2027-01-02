@@ -235,7 +235,7 @@ function Shell() {
                   hasMoney={hasMoney}
                   onOpenPalette={() => setOverlay("palette")}
                 />
-                {typeof EventSource !== "undefined" && <ServerStatus openFeed={openLiveFeed} />}
+                <ServerStatus openFeed={openLiveFeed} />
                 {/* The skip link lands here, on whichever page's <main> is inside. */}
                 <div id="main" tabIndex={-1} className="scroll-mt-top-bar outline-none">
                   {/* A cached route can finish before React attaches to the static loading page.
