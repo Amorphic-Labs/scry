@@ -211,6 +211,8 @@ pub(crate) enum StoreDaysError {
 /// Why linking one due unit failed; it stays queued for the next pass.
 #[derive(Debug, Error)]
 pub(crate) enum LinkUnitError {
+    #[error("cannot record the stored usage")]
+    Usage(#[source] PostgresError),
     /// Reading the unit's rows failed.
     #[error("cannot read the unit's rows")]
     ReadUnit(#[source] ClickHouseError),

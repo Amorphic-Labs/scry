@@ -14,6 +14,7 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
     let mut reference: Option<Arc<crate::counter::Counted>> = None;
     for order in [["original", "fork"], ["fork", "original"]] {
         let mut r = Replaying::new("counted").await;
+        scry_store::test_util::add_tenant(&r.stores.postgres, tenant).await;
         r.tenant = *tenant.as_uuid();
         let mut app = app_on(Arc::clone(&r.stores), tenant);
         let mut inputs = Inputs::default();
@@ -117,6 +118,7 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
 async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown_facts() {
     let tenant = site_tenant();
     let mut r = Replaying::new("pending-calls").await;
+    scry_store::test_util::add_tenant(&r.stores.postgres, tenant).await;
     r.tenant = *tenant.as_uuid();
     let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
     let mut app = app_on(Arc::clone(&r.stores), tenant);
@@ -184,6 +186,7 @@ async fn in_flight_reads_lose_their_numbers_during_deletion() {
 
     let tenant = site_tenant();
     let r = Replaying::new("revoked-reads").await;
+    scry_store::test_util::add_tenant(&r.stores.postgres, tenant).await;
     let app = app_on(Arc::clone(&r.stores), tenant);
     let count = Inputs::default().tick(&app, tenant).await;
     let counter = app.counters.get(tenant).expect("one tenant");

@@ -4,7 +4,7 @@
 mod copies;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use scry_count::{
@@ -13,8 +13,8 @@ use scry_count::{
 };
 use scry_feature_usage_cost as usage;
 use scry_schema::{CallCopyRow, CoreRow, CoreTable, SessionId, TableRows, TenantId};
-use scry_store::server::counter::{CallClass, Holders};
-use scry_store::{ClickHouseError, IDS_PER_QUERY, PostgresError, PostgresQueryError};
+use scry_store::server::counter::{CallClass, Holders, UsageState};
+use scry_store::{ClickHouseError, IDS_PER_QUERY, Postgres, PostgresError, PostgresQueryError};
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -38,7 +38,7 @@ fn monotonic_now() -> Instant {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Counters(Arc<BTreeMap<TenantId, Arc<Counter>>>);
+pub(crate) struct Counters(Arc<RwLock<BTreeMap<TenantId, Arc<Counter>>>>);
 
 /// A count and the dimensions in force when it was made.
 #[derive(Debug)]
@@ -58,6 +58,9 @@ struct Tables {
     deletions: u64,
     changes: Changes,
     counting: bool,
+    state: Option<UsageState>,
+    // The last store revision for which this process received the changes in order.
+    joined: i64,
 }
 
 #[derive(Default)]
@@ -81,6 +84,7 @@ impl Changes {
 
 #[derive(Default)]
 pub(crate) struct Counter {
+    removed: CancellationToken,
     // Only blocking workers lock the batch. No store operation runs under either lock.
     batch: Mutex<Batch>,
     tables: Mutex<Tables>,
@@ -98,16 +102,41 @@ impl Counters {
     }
 
     pub(crate) fn new(tenants: Vec<TenantId>) -> Self {
-        Self(Arc::new(
+        Self(Arc::new(RwLock::new(
             tenants
                 .into_iter()
                 .map(|tenant| (tenant, Arc::default()))
                 .collect(),
-        ))
+        )))
     }
 
-    pub(crate) fn get(&self, tenant: TenantId) -> Option<&Arc<Counter>> {
-        self.0.get(&tenant)
+    pub(crate) fn get(&self, tenant: TenantId) -> Option<Arc<Counter>> {
+        self.0
+            .read()
+            .expect("tenant update panicked")
+            .get(&tenant)
+            .cloned()
+    }
+
+    fn reconcile(&self, tenants: Vec<TenantId>) -> Vec<(TenantId, Arc<Counter>)> {
+        let mut counters = self.0.write().expect("tenant update panicked");
+        let mut added = Vec::new();
+        let active: BTreeSet<_> = tenants.into_iter().collect();
+        counters.retain(|tenant, counter| {
+            if active.contains(tenant) {
+                return true;
+            }
+            counter.removed.cancel();
+            false
+        });
+        for tenant in active {
+            counters.entry(tenant).or_insert_with(|| {
+                let counter = Arc::default();
+                added.push((tenant, Arc::clone(&counter)));
+                counter
+            });
+        }
+        added
     }
 
     pub(crate) fn spawn(
@@ -117,26 +146,59 @@ impl Counters {
         tracker: &TaskTracker,
         cancel: &CancellationToken,
     ) {
-        for (&tenant, counter) in &*self.0 {
-            tracker.spawn(Arc::clone(counter).run(
-                tenant,
-                Arc::clone(stores),
-                feeds.subscribe(),
-                cancel.clone(),
-            ));
-        }
+        let counters = self.clone();
+        let stores = Arc::clone(stores);
+        let feeds = feeds.subscribe();
+        let workers = tracker.clone();
+        let cancel = cancel.clone();
+        tracker.spawn(async move {
+            let mut added: Vec<_> = counters
+                .0
+                .read()
+                .expect("tenant update panicked")
+                .iter()
+                .map(|(&id, counter)| (id, Arc::clone(counter)))
+                .collect();
+            loop {
+                for (tenant, counter) in added {
+                    workers.spawn(counter.run(
+                        tenant,
+                        Arc::clone(&stores),
+                        feeds.clone(),
+                        cancel.clone(),
+                    ));
+                }
+                let Some(tenants) = cancel
+                    .run_until_cancelled(async {
+                        tokio::time::sleep(Duration::from_secs(15)).await;
+                        stores.postgres.fetch_tenants().await
+                    })
+                    .await
+                else {
+                    break;
+                };
+                added = match tenants {
+                    Ok(tenants) => counters.reconcile(tenants),
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot update usage tenants");
+                        Vec::new()
+                    }
+                };
+            }
+        });
     }
 
     /// Set aside only the copies on the scan's mapping worker, before the insert takes the rows.
     pub(crate) fn copies(&self, tables: &[TableRows]) -> Vec<CallCopyRow> {
+        if self.0.read().expect("tenant update panicked").is_empty() {
+            return Vec::new();
+        }
         tables
             .iter()
             .filter(|rows| rows.table() == CoreTable::CallCopy)
             .flat_map(TableRows::rows)
             .filter_map(|row| match row {
-                CoreRow::CallCopy(copy) if self.get(copy.header.tenant_id).is_some() => {
-                    Some((**copy).clone())
-                }
+                CoreRow::CallCopy(copy) => Some((**copy).clone()),
                 _ => None,
             })
             .collect()
@@ -145,6 +207,7 @@ impl Counters {
     /// Join everything the pass stored, including rows that landed on a failed first try.
     pub(crate) async fn join(
         &self,
+        postgres: &Postgres,
         mut copies: Vec<CallCopyRow>,
         replaying: BTreeSet<(TenantId, SessionId)>,
     ) -> Result<(), CopyError> {
@@ -152,7 +215,8 @@ impl Counters {
             return Ok(());
         }
         let counters = self.clone();
-        run_off_workers(move || {
+        let changed = run_off_workers(move || {
+            let mut changed = Vec::new();
             copies.sort_unstable_by_key(|row| {
                 (
                     row.header.tenant_id,
@@ -164,7 +228,10 @@ impl Counters {
             let mut rows = copies.into_iter().peekable();
             while let Some(first) = rows.peek() {
                 let tenant = first.header.tenant_id;
-                let counter = &counters.0[&tenant];
+                let Some(counter) = counters.get(tenant) else {
+                    while rows.next_if(|row| row.header.tenant_id == tenant).is_some() {}
+                    continue;
+                };
                 let mut joined = Vec::new();
                 let mut batch = counter.batch.lock().expect("a scan worker panicked");
                 while let Some(first) = rows.peek().filter(|row| row.header.tenant_id == tenant) {
@@ -180,16 +247,41 @@ impl Counters {
                         joined.push(session);
                     }
                 }
-                counter.facts_changed(joined.into_iter());
-                drop(batch);
+                if !joined.is_empty() {
+                    counter.facts_changed(joined.into_iter());
+                    drop(batch);
+                    changed.push((tenant, counter));
+                }
             }
-            Ok(())
+            Ok::<_, CopyError>(changed)
         })
-        .await
+        .await?;
+        for (tenant, counter) in changed {
+            counter.advance(postgres, tenant).await?;
+        }
+        Ok(())
     }
 }
 
 impl Counter {
+    /// Call after a local change is queued, before acknowledging the write. A gap
+    /// means a peer wrote at least one batch that this counter must load.
+    pub(crate) async fn advance(
+        &self,
+        postgres: &Postgres,
+        tenant: TenantId,
+    ) -> Result<(), PostgresError> {
+        let Some(revision) = postgres.advance_usage(tenant).await? else {
+            return Ok(());
+        };
+        let mut tables = self.tables.lock().expect("counter panicked");
+        if revision == tables.joined + 1 {
+            tables.joined = revision;
+        }
+        drop(tables);
+        Ok(())
+    }
+
     /// Keep old readings out of the next table, even if they had more tokens.
     pub(crate) fn reload(&self, sessions: &[SessionId]) {
         self.tables
@@ -250,25 +342,36 @@ impl Counter {
                 )
             });
         };
-        let now = monotonic_now();
-        tables
-            .current
-            .iter()
-            .chain(
-                tables
-                    .recent
-                    .iter()
-                    .filter(|(until, _)| *until > now)
-                    .map(|(_, count)| count),
-            )
-            .find(|count| count.number == number)
-            .cloned()
-            .ok_or_else(|| Problem::new(ProblemKind::TableGone))
+        tables.at(number).cloned()
     }
 
     pub(crate) fn is_pending(&self) -> bool {
         let tables = self.tables.lock().expect("counter panicked");
         tables.counting || !tables.changes.is_empty()
+    }
+
+    /// Recheck the selected number after the read. Even a pinned read must observe
+    /// purges on other servers, and an old table must never claim to be caught up.
+    pub(crate) fn check_read(
+        &self,
+        number: u64,
+        pinned: bool,
+        state: Option<&UsageState>,
+    ) -> Result<bool, Problem> {
+        let tables = self.tables.lock().expect("counter panicked");
+        tables.at(number)?;
+        if !tables.can_serve(state) {
+            return Err(if pinned {
+                table_gone()
+            } else {
+                Problem::busy("Usage is reloading.".into(), Duration::from_secs(1))
+            });
+        }
+        Ok(tables
+            .current
+            .as_ref()
+            .is_none_or(|current| current.number != number)
+            || tables.state.as_ref() != state)
     }
 
     async fn run(
@@ -291,7 +394,8 @@ impl Counter {
                     &mut inputs,
                 ));
                 if let Err(error) = result {
-                    tracing::warn!(%tenant, ?error, "cannot count usage");
+                    tracing::warn!(%tenant, %error, "cannot count usage");
+                    counter.tables.lock().expect("counter panicked").counting = true;
                     // The stores include every drained batch. Start over on the next tick.
                     inputs = Inputs::default();
                 }
@@ -306,12 +410,13 @@ impl Counter {
                 };
                 tokio::select! {
                     () = cancel.cancelled() => break 'running,
+                    () = self.removed.cancelled() => break 'running,
                     changed = feeds.changed() => if changed.is_err() { break 'running },
                     () = tokio::time::sleep_until(started + Duration::from_secs(wait)) => break,
                 }
             }
         }
-        run_off_workers(move || drop(inputs)).await;
+        run_off_workers(move || drop((inputs, self))).await;
     }
 
     #[instrument(skip_all, fields(%tenant))]
@@ -321,8 +426,18 @@ impl Counter {
         tenant: TenantId,
         inputs: &mut Inputs,
     ) -> Result<(), CountError> {
+        let Some(state) = stores
+            .postgres
+            .usage_state(tenant)
+            .await?
+            .filter(|s| s.purge.is_some())
+        else {
+            self.invalidate().await;
+            *inputs = Inputs::default();
+            return Ok(());
+        };
         let mut expired = Vec::new();
-        let (batch, changes, previous, deletions) = {
+        let (batch, changes, previous, deletions, reload) = {
             let mut batch = self.batch.lock().expect("a scan worker panicked");
             let mut tables = self.tables.lock().expect("counter panicked");
             let now = monotonic_now();
@@ -331,21 +446,42 @@ impl Counter {
                 .front()
                 .is_some_and(|(until, _)| *until <= now)
             {
-                expired.push(tables.recent.pop_front());
+                if let Some((_, old)) = tables.recent.pop_front() {
+                    expired.push(old);
+                }
             }
-            if tables.current.is_some() && inputs.prices.is_some() && tables.changes.is_empty() {
+            if !tables.can_serve(Some(&state)) {
+                tables.deletions += 1;
+                expired.extend(tables.recent.drain(..).map(|(_, old)| old));
+                expired.extend(tables.current.take());
+                tables.joined = state.revision;
+            }
+            if tables.current.is_some()
+                && inputs.prices.is_some()
+                && tables.changes.is_empty()
+                && tables.state.as_ref() == Some(&state)
+            {
                 return Ok(());
             }
+            if let Some(old) = &tables.state {
+                let prices = old.prices != state.prices;
+                let identities = old.identities != state.identities;
+                tables.changes.prices |= prices;
+                tables.changes.identities |= identities;
+            }
+            let reload = state.revision > tables.joined;
+            tables.joined = tables.joined.max(state.revision);
             tables.counting = true;
             (
                 std::mem::take(&mut *batch),
                 std::mem::take(&mut tables.changes),
                 tables.current.clone(),
                 tables.deletions,
+                reload,
             )
         };
         drop(expired);
-        if previous.is_none() || inputs.prices.is_none() {
+        if reload || previous.is_none() || inputs.prices.is_none() {
             *inputs = Inputs::load(stores, tenant).await?;
         } else {
             inputs.update(stores, tenant, batch, changes).await?;
@@ -370,18 +506,59 @@ impl Counter {
             harnesses: Arc::clone(&inputs.harnesses),
             repositories: Arc::clone(&inputs.repositories),
         });
-        self.publish(counted, deletions);
+        let latest = stores.postgres.usage_state(tenant).await?;
+        if latest.as_ref().is_some_and(|s| same_lifetime(s, &state)) {
+            self.publish(counted, deletions, Some(state));
+        } else {
+            self.invalidate().await;
+        }
         Ok(())
     }
 
-    fn publish(&self, counted: Arc<Counted>, deletions: u64) {
+    fn publish(&self, counted: Arc<Counted>, deletions: u64, state: Option<UsageState>) {
         let mut tables = self.tables.lock().expect("counter panicked");
         if tables.deletions == deletions {
             if let Some(old) = tables.current.replace(counted) {
                 tables.recent.push_back((monotonic_now() + KEEP, old));
             }
             tables.counting = false;
+            tables.state = state;
         }
+    }
+}
+
+fn table_gone() -> Problem {
+    Problem::detailed(
+        ProblemKind::TableGone,
+        "Read the latest usage without `table`, then refresh the view with the returned number."
+            .into(),
+    )
+}
+
+fn same_lifetime(old: &UsageState, new: &UsageState) -> bool {
+    old.created_at == new.created_at && old.purge.is_some() && old.purge == new.purge
+}
+
+impl Tables {
+    fn at(&self, number: u64) -> Result<&Arc<Counted>, Problem> {
+        let now = monotonic_now();
+        self.current
+            .iter()
+            .chain(
+                self.recent
+                    .iter()
+                    .filter(|(until, _)| *until > now)
+                    .map(|(_, count)| count),
+            )
+            .find(|count| count.number == number)
+            .ok_or_else(table_gone)
+    }
+
+    fn can_serve(&self, state: Option<&UsageState>) -> bool {
+        self.state
+            .as_ref()
+            .zip(state)
+            .is_some_and(|(old, new)| same_lifetime(old, new))
     }
 }
 
@@ -393,7 +570,7 @@ enum CountError {
     Join(#[from] JoinError),
     #[error("cannot read prices")]
     Prices(#[from] PostgresQueryError),
-    #[error("cannot number the count")]
+    #[error("cannot read the usage state or number the count")]
     Number(#[from] PostgresError),
 }
 
@@ -584,6 +761,24 @@ async fn load_prices(stores: &Stores, tenant: TenantId) -> Result<PriceBook, Pos
 mod tests {
     use super::*;
 
+    #[test]
+    fn changing_tenants_retires_only_their_own_counter() {
+        let [a, b] = [1, 2].map(|id| TenantId::from_uuid(uuid::Uuid::from_u128(id)));
+        let counters = Counters::new(vec![a]);
+        let first = counters.get(a).expect("one tenant");
+        assert_eq!(counters.reconcile(vec![a, b]).len(), 1);
+        assert!(Arc::ptr_eq(
+            &first,
+            &counters.get(a).expect("still present")
+        ));
+        assert!(counters.reconcile(vec![b]).is_empty());
+        assert!(first.removed.is_cancelled());
+        assert!(counters.get(a).is_none());
+        let added = counters.reconcile(vec![a, b]);
+        assert_eq!(added.len(), 1);
+        assert!(!Arc::ptr_eq(&first, &added[0].1));
+    }
+
     fn counted(number: u64) -> Arc<Counted> {
         Arc::new(Counted {
             number,
@@ -597,9 +792,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn five_minutes_start_when_the_next_count_arrives() {
         let counter = Counter::default();
-        counter.publish(counted(1), 0);
+        counter.publish(counted(1), 0, None);
         tokio::time::advance(KEEP).await;
-        counter.publish(counted(2), 0);
+        counter.publish(counted(2), 0, None);
         tokio::time::advance(Duration::from_secs(299)).await;
         assert_eq!(counter.at(Some(1)).expect("still pinned").number, 1);
         tokio::time::advance(Duration::from_secs(1)).await;
@@ -610,15 +805,15 @@ mod tests {
     #[tokio::test]
     async fn a_deletion_also_revokes_the_count_being_built() {
         let counter = Counter::default();
-        counter.publish(counted(1), 0);
-        counter.publish(counted(2), 0);
+        counter.publish(counted(1), 0, None);
+        counter.publish(counted(2), 0, None);
         let reader = counter.at(None).expect("a request in progress");
         counter.invalidate().await;
-        counter.publish(counted(3), 0);
+        counter.publish(counted(3), 0, None);
         assert!(counter.at(None).is_err());
         assert!(counter.at(Some(reader.number)).is_err());
         assert!(counter.at(Some(1)).is_err());
-        counter.publish(counted(4), 1);
+        counter.publish(counted(4), 1, None);
         assert_eq!(counter.at(None).expect("the reloaded table").number, 4);
     }
 }

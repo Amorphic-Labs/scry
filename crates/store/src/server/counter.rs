@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use clickhouse::Row;
 use scry_query::{
     TenantCondition, TimeRange, TimeZone, project_params, project_sql, stored_call_lines_sql,
@@ -11,7 +12,55 @@ use serde::Deserialize;
 
 use crate::clickhouse::rows::{CallCopy, id};
 use crate::clickhouse::{BLOCK_RANGE, SESSIONS};
-use crate::{ClickHouse, ClickHouseError};
+use crate::{ClickHouse, ClickHouseError, Postgres, PostgresError};
+
+/// The inputs a server can change without waking another server's counter.
+#[derive(Clone, Debug, Eq, PartialEq, sqlx::FromRow)]
+pub struct UsageState {
+    /// The tenant's lifetime. Recreating an id must not revive its old tables.
+    pub created_at: DateTime<Utc>,
+    /// Number of committed updates to the stored lists and their facts.
+    pub revision: i64,
+    /// The last finished purge. No table is readable during a purge.
+    pub purge: Option<i64>,
+    /// The price and alias histories are append-only and install-wide.
+    pub prices: i64,
+    /// Each identity assignment is stamped when written. A deletion shortens the list.
+    pub identities: Vec<DateTime<Utc>>,
+}
+
+impl Postgres {
+    /// Records a batch of changes, returning none if the tenant was removed during the pass.
+    pub async fn advance_usage(&self, tenant: TenantId) -> Result<Option<i64>, PostgresError> {
+        sqlx::query_scalar(
+            "UPDATE tenants SET usage_revision = usage_revision + 1 \
+             WHERE tenant_id = $1 RETURNING usage_revision",
+        )
+        .bind(tenant.as_uuid())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| self.error(e))
+    }
+
+    /// One consistent read of the inputs and purge fence, or none for a removed tenant.
+    pub async fn usage_state(&self, tenant: TenantId) -> Result<Option<UsageState>, PostgresError> {
+        sqlx::query_as(
+            "SELECT created_at, usage_revision AS revision, \
+              (SELECT CASE WHEN count(*) = count(ended_fence_generation) \
+                      THEN coalesce(max(ended_fence_generation), 0) END \
+               FROM purges WHERE tenant_id = $1) AS purge, \
+              (SELECT count(*) FROM prices WHERE origin = 'user') + \
+              (SELECT count(*) FROM model_aliases) AS prices, \
+              ARRAY(SELECT updated_at FROM person_identities WHERE tenant_id = $1 \
+                    ORDER BY identity_kind, identity) AS identities \
+             FROM tenants WHERE tenant_id = $1",
+        )
+        .bind(tenant.as_uuid())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| self.error(e))
+    }
+}
 
 /// The dimensions a call line adds to its copy. Empty fields are unknown.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]

@@ -20,7 +20,7 @@ use crate::counter::Counted;
 use crate::metrics::{invalid, parse_filter, parse_time_zone, set_once};
 use crate::normalize::run_off_workers;
 use crate::pipeline::{HistoryImport, read_history_import};
-use crate::{App, Problem, ProblemKind};
+use crate::{App, Problem};
 
 /// A count and optional calendar breakdown from one numbered table.
 #[derive(Debug, Serialize, ToSchema)]
@@ -305,7 +305,8 @@ pub(crate) async fn usage_total(
     let counter = app
         .counters
         .get(tenant)
-        .ok_or_else(|| Problem::new(ProblemKind::Internal))?;
+        .ok_or_else(|| Problem::busy("Usage is loading.".into(), Duration::from_secs(1)))?;
+    let pinned = params.table.is_some();
     let counted = counter.at(params.table)?;
     let number = counted.number;
     let permit = Arc::clone(&app.usage_reads)
@@ -331,9 +332,14 @@ pub(crate) async fn usage_total(
         unread(&app, tenant)
     );
     let mut unread = unread?;
-    unread.pending = counter.is_pending();
-    // A deletion may have completed while the request was reading progress.
-    counter.at(Some(number))?;
+    let state = app
+        .stores
+        .postgres
+        .usage_state(tenant)
+        .await
+        .map_err(Problem::internal)?;
+    let pending = counter.is_pending();
+    unread.pending = counter.check_read(number, pinned, state.as_ref())? || pending;
     Ok(Json(UsageTotal {
         table: number.to_string(),
         total,

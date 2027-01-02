@@ -9,6 +9,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub(crate) enum CopyError {
+    #[error("cannot record the stored copies")]
+    Record(#[from] scry_store::PostgresError),
     #[error("missing call evidence for {0}")]
     Missing(Kind),
     #[error("a stored reading exceeds the call list's limits")]

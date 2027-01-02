@@ -312,7 +312,7 @@ impl Scan {
             .map_err(PassError::InsertCounts)?;
 
         self.counters
-            .join(copies, replaying)
+            .join(postgres, copies, replaying)
             .await
             .map_err(PassError::JoinCopies)?;
 

@@ -660,6 +660,7 @@ async fn a_deletion_keeps_copies_only_while_it_keeps_usage() {
 #[ignore = "needs the services"]
 async fn a_purge_revokes_every_number_even_when_it_keeps_the_usage() {
     let mut r = Replaying::new("purged-table").await;
+    scry_store::test_util::add_tenant(&r.stores.postgres, site_tenant()).await;
     r.tenant = *site_tenant().as_uuid();
     let harness = events_harness(1);
     let (_, deletions) = following();

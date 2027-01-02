@@ -749,13 +749,26 @@ impl Runner {
         }
     }
 
-    async fn replaced(&self, tenant: TenantId, sessions: &[SessionId], kind: SwapKind) {
+    async fn replaced(
+        &self,
+        stores: &Stores,
+        tenant: TenantId,
+        sessions: &[SessionId],
+        kind: SwapKind,
+    ) -> Result<(), ReplayError> {
         if let Some(counter) = self.counters.get(tenant) {
             match kind {
-                SwapKind::Replay => counter.reload(sessions),
+                SwapKind::Replay => {
+                    counter.reload(sessions);
+                    counter
+                        .advance(&stores.postgres, tenant)
+                        .await
+                        .map_err(ReplayError::Usage)?;
+                }
                 SwapKind::SecretPurge => counter.invalidate().await,
             }
         }
+        Ok(())
     }
 
     /// The runner, following `deletions` and adding to it each session it purges.
@@ -1637,7 +1650,7 @@ impl Runner {
             staged.keep_unread_copies(&counts);
         }
         swap(stores, queued, staged, rederived, &tail, swap_kind, counts).await?;
-        self.replaced(tenant, sessions, swap_kind).await;
+        self.replaced(stores, tenant, sessions, swap_kind).await?;
         let swap_time = stopwatch.lap();
 
         // A session the replay left with no rows, such as a purged one, has no units now.
@@ -1868,7 +1881,7 @@ impl Runner {
                 stores, queued, staged, rederived, &cursors, swap_kind, counts,
             )
             .await?;
-            self.replaced(tenant, &saved, swap_kind).await;
+            self.replaced(stores, tenant, &saved, swap_kind).await?;
             let purged: Vec<SessionId> = match &scope {
                 ReplayScope::ConnectorBlocks { purge_reach, .. } => linked
                     .keys()
@@ -3319,6 +3332,8 @@ impl<'s> RangeReads<'s> {
 /// next pass tries the batch again.
 #[derive(Debug, Error)]
 pub(crate) enum ReplayError {
+    #[error("cannot record the replaced usage")]
+    Usage(#[source] PostgresError),
     /// Reading the sessions whose stored rows a block step replaces failed.
     #[error("cannot read the block step's sessions")]
     ReadScopeSessions(#[source] ClickHouseError),

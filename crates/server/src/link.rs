@@ -742,11 +742,37 @@ impl LinkConsumer {
                 consumer: consumer.clone(),
                 source,
             })?;
-        Ok(clickhouse
+        let stored = clickhouse
             .store_sessions(&batch, &storage.rule(), async |days| {
                 queue_slow_threshold_days(postgres, tenant, days).await
             })
-            .await)
+            .await;
+        if stored.is_ok() {
+            self.usage_changed(postgres, tenant, sessions.iter().copied())
+                .await
+                .map_err(StoreBulkError::Usage)?;
+        }
+        Ok(stored)
+    }
+
+    async fn usage_changed(
+        &self,
+        postgres: &Postgres,
+        tenant: TenantId,
+        sessions: impl Iterator<Item = SessionId>,
+    ) -> Result<(), PostgresError> {
+        let (Self::CallLines(consumer) | Self::SessionFacts(consumer)) = self else {
+            return Ok(());
+        };
+        if let Some(counter) = consumer.counters.get(tenant) {
+            if matches!(self, Self::CallLines(_)) {
+                counter.facts_changed(sessions);
+            } else {
+                counter.repositories_changed();
+            }
+            counter.advance(postgres, tenant).await?;
+        }
+        Ok(())
     }
 
     /// The consumer's settle loop, as [`Failures`](crate::failures::Failures) and the lag name it.
@@ -1446,21 +1472,6 @@ impl LinkConsumer {
                 .await;
             let stored_entries = match (stored, held.entries()) {
                 (Ok(()), stored_entries) => {
-                    if let Some(counter) = stored_entries
-                        .first()
-                        .and_then(|entry| consumer.counters.get(entry.tenant_id()))
-                    {
-                        if matches!(self, Self::CallLines(_)) {
-                            counter.facts_changed(stored_entries.iter().filter_map(|entry| {
-                                match entry.unit() {
-                                    Unit::Session(session) => Some(session),
-                                    Unit::Turn { .. } => None,
-                                }
-                            }));
-                        } else {
-                            counter.repositories_changed();
-                        }
-                    }
                     isolated.remove(stored_entries);
                     stored_entries.to_vec()
                 }
@@ -1602,6 +1613,19 @@ impl LinkConsumer {
             })
             .await
             .map_err(LinkUnitError::StoreSessions)?;
+        // Even if a later enqueue or dequeue fails, the new class is already readable.
+        self.usage_changed(
+            postgres,
+            tenant,
+            priced_by_pass
+                .iter()
+                .filter_map(|(_, entry)| match entry.unit {
+                    Unit::Session(session) => Some(session),
+                    Unit::Turn { .. } => None,
+                }),
+        )
+        .await
+        .map_err(LinkUnitError::Usage)?;
         for pass in [CursorPass::Live, CursorPass::Backfill] {
             let of_pass: Vec<Enqueue> = priced_by_pass
                 .iter()
@@ -2294,6 +2318,9 @@ struct SessionBulk {
 /// variant names.
 #[derive(Debug, Error)]
 pub enum StoreBulkError {
+    /// Recording changes to the session's usage failed.
+    #[error("cannot record the stored usage")]
+    Usage(#[source] PostgresError),
     /// Reading the sessions the consumer stores in bulk failed.
     #[error("cannot read the sessions {consumer} stores in bulk")]
     ReadSessions {
