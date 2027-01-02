@@ -479,12 +479,9 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     let first_line_thread = ctx.get(&FIRST_LINE_THREAD).map(str::to_owned);
     ctx.remove(&FIRST_LINE_THREAD);
     end_copy_at_pause(line, ctx);
-    let written = || serde_json::from_slice::<Written>(line).ok();
-    // A line that isn't a JSON object with a `type` changes nothing else; raw keeps it anyway.
-    let Ok(line) = serde_json::from_slice::<ContextLine>(line) else {
+    let Some((line, written)) = context_line(line, ctx) else {
         return;
     };
-    track_copies(&line, written().map(|w| w.timestamp), ctx);
     let copied_by = ctx.get(&INHERITED_BY).map(str::to_owned);
     let is_copied = copied_by.is_some();
     match line {
@@ -521,7 +518,7 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
                 }
             } else {
                 // The thread's own totals go on from its parent's.
-                read_total(&total, None, written(), ctx);
+                read_total(&total, None, written, ctx);
             }
         }
         ContextLine::TurnContext { model, effort, .. } => {
@@ -556,7 +553,7 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
         }
         ContextLine::EventMsg(ContextEvent::TokenCount { info }) => {
             if let Some((total, last)) = info.and_then(TokenInfo::readings) {
-                read_total(&total, Some(&last), written(), ctx);
+                read_total(&total, Some(&last), written, ctx);
             }
             let pending = ctx.get(&PENDING_COMPACTION_RESPONSE_ID).map(str::to_owned);
             ctx.remove(&PENDING_COMPACTION_RESPONSE_ID);
@@ -574,6 +571,26 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
         ContextLine::EventMsg(ContextEvent::ExitedReviewMode) => ctx.remove(&IN_FORWARDED_REVIEW),
         ContextLine::EventMsg(ContextEvent::Other) | ContextLine::Other => {}
     }
+}
+
+fn context_line(
+    bytes: &[u8],
+    ctx: &mut FileContext,
+) -> Option<(ContextLine, Option<DateTime<Utc>>)> {
+    let at = serde_json::from_slice::<Written>(bytes)
+        .ok()
+        .map(|w| w.timestamp)
+        .filter(|at| at.timestamp_nanos_opt().is_some());
+    let line = serde_json::from_slice::<ContextLine>(bytes).ok();
+    // Even a malformed line needs the time of its predecessor for the uncounted list.
+    if ctx.harness_version().is_some()
+        || matches!(&line, Some(ContextLine::SessionMeta(meta)) if meta.id.is_some())
+    {
+        ctx.remember_time(at, &PRECEDING_TIME);
+    }
+    let line = line?;
+    track_copies(&line, at, ctx);
+    Some((line, at.or_else(|| ctx.get(&PRECEDING_TIME)?.parse().ok())))
 }
 
 pub(crate) static PRECEDING_TIME: LazyLock<AttributeKey> =
@@ -598,11 +615,6 @@ fn track_copies(line: &ContextLine, at: Option<DateTime<Utc>>, ctx: &mut FileCon
             &MODEL_TURN,
             turn_id.as_ref().and_then(Value::as_str).map(str::to_owned),
         );
-    }
-    if ctx.harness_version().is_some()
-        || matches!(line,ContextLine::SessionMeta(meta) if meta.id.is_some())
-    {
-        ctx.remember_time(at, &PRECEDING_TIME);
     }
     if let ContextLine::SessionMeta(meta) = line
         && ctx.harness_version().is_none()
@@ -705,7 +717,7 @@ fn apply_turn(model: Option<String>, effort: Option<String>, ctx: &mut FileConte
 fn read_total(
     total: &TotalTokens,
     last: Option<&TotalTokens>,
-    written: Option<Written>,
+    written: Option<DateTime<Utc>>,
     ctx: &mut FileContext,
 ) {
     let Some(mut previous) = ctx.get(&COUNTED_TOTAL).map(str::to_owned) else {
@@ -737,7 +749,6 @@ fn read_total(
         return;
     }
     let model = ctx.get(&MODEL).unwrap_or_default().to_owned();
-    let written = written.map(|Written { timestamp }| timestamp);
     let change = previous_reading.map(|previous| previous.change_to(counts, written, &model));
     let is_later_reading = match change {
         // The first total a file holds of another's responses has nothing it could be read against.

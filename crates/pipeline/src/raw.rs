@@ -67,9 +67,19 @@ impl RawRecord {
         }
     }
 
-    /// The record as the normalizers read it: a file line that JSON refuses for a bad byte, a control
-    /// character or half an emoji with those replaced ([`repaired_line`]), so that the rest of it
-    /// still counts, and every other record as it is.
+    pub(crate) fn preceding_time(&self) -> Option<DateTime<Utc>> {
+        let (harness, _) = self.stream.as_str().split_once('.')?;
+        let (_, text) = self
+            .resource
+            .iter()
+            .find(|(key, _)| key.strip_suffix(".preceding_time") == Some(harness))?;
+        text.parse()
+            .ok()
+            .filter(|t: &DateTime<Utc>| t.timestamp_nanos_opt().is_some())
+    }
+
+    /// A file line as normalizers read it, with bad bytes repaired ([`repaired_line`]) and
+    /// the preceding time filled in when the line has none. The stored record stays intact.
     pub fn readable(&self) -> Cow<'_, Self> {
         let RawSignal::Log(log) = &self.signal else {
             return Cow::Borrowed(self);
@@ -83,12 +93,26 @@ impl RawRecord {
             .then(|| STANDARD.decode(&log.body).ok())
             .flatten()
             .filter(|bytes| str::from_utf8(bytes).is_err());
-        let body = match bytes {
-            Some(bytes) => repaired_line(&bytes).into_owned(),
-            None => match repaired_line(log.body.as_bytes()) {
-                Cow::Borrowed(_) => return Cow::Borrowed(self),
-                Cow::Owned(body) => body,
-            },
+        let mut body = match bytes {
+            Some(bytes) => Cow::Owned(repaired_line(&bytes).into_owned()),
+            None => repaired_line(log.body.as_bytes()),
+        };
+        let timestamp = if let Some(at) = self.preceding_time()
+            && let Ok(fields) =
+                serde_json::from_str::<BTreeMap<String, Option<serde::de::IgnoredAny>>>(&body)
+            && !fields.contains_key("timestamp")
+            && let Some(end) = body.rfind('}')
+        {
+            // Append so the byte offsets of tagged secrets still name the same text.
+            let comma = if fields.is_empty() { "" } else { "," };
+            body.to_mut()
+                .insert_str(end, &format!(r#"{comma}"timestamp":"{}""#, at.to_rfc3339()));
+            at
+        } else {
+            log.timestamp
+        };
+        let Cow::Owned(body) = body else {
+            return Cow::Borrowed(self);
         };
         // Cloning either the record or the log here would copy the entire damaged line again.
         Cow::Owned(Self {
@@ -100,7 +124,7 @@ impl RawRecord {
             host: self.host,
             harness_version: self.harness_version.clone(),
             signal: RawSignal::Log(RawLog {
-                timestamp: log.timestamp,
+                timestamp,
                 event_name: log.event_name.clone(),
                 body,
                 attributes: log.attributes.clone(),

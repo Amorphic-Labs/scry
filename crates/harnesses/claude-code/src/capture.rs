@@ -298,6 +298,7 @@ pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileCont
 
 pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     let Ok(line) = serde_json::from_slice::<LineContext>(line) else {
+        ctx.remember_time(None, &crate::calls::PRECEDING_TIME);
         return;
     };
     ctx.remember_time(

@@ -38,7 +38,7 @@ impl RowContext<'_> {
                 log.attributes
                     .get(envelope::LINE)
                     .and_then(|line| line.parse().ok()),
-                written_at(log),
+                written_at(log).or_else(|| raw.preceding_time()),
             ),
             RawSignal::Span(_) | RawSignal::Metric(_) => (None, None, None),
         };
@@ -161,6 +161,37 @@ mod tests {
         assert_eq!(damaged(&line("0", text)).header.ts, day(1));
         let nested = r#"{"payload":{"timestamp":"2026-01-03T00:00:00Z"}}"#;
         assert_eq!(damaged(&line("0", nested)).header.ts, day(2));
+    }
+
+    #[test]
+    fn an_undated_record_keeps_the_preceding_time_even_when_json_is_cut() {
+        for harness in ["claude-code", "codex"] {
+            for body in [
+                "{",
+                r#"{"type":"new","payload":{"timestamp":"2026-01-03T00:00:00Z"}}"#,
+            ] {
+                let mut record = line("80", body);
+                record.stream = format!("{harness}.lines").parse().expect("stream");
+                record
+                    .resource
+                    .insert(format!("{harness}.preceding_time"), day(1).to_rfc3339());
+                let row = damaged(&record);
+                assert_eq!(row.header.ts, day(1));
+                let replay = record.readable().into_owned();
+                assert_eq!(damaged(&replay).header.ts, day(1));
+                assert_eq!(replay.readable().as_ref(), &replay);
+                let RawSignal::Log(log) = &replay.signal else {
+                    unreachable!()
+                };
+                if body == "{" {
+                    assert_eq!(log.body, body);
+                } else {
+                    assert_eq!(written_at(log), Some(day(1)));
+                    assert_eq!(log.timestamp, day(1));
+                }
+                assert_eq!(record.time(), day(2));
+            }
+        }
     }
 
     #[test]
