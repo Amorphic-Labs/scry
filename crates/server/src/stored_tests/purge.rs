@@ -1294,6 +1294,49 @@ async fn a_purge_keeps_the_raw_position_of_each_surviving_log() {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_restart_cancels_a_pending_rewrite_that_would_move_raw_positions() {
+    let r = Replaying::new("purge-restart-positions").await;
+    let v1 = events_harness(1);
+    delete_first_log(&r, &v1, &fake_secret()).await;
+    let before = physical_logs(&r).await;
+    let client = client_on(&r.database);
+    client
+        .query("ALTER TABLE raw_otel_logs APPLY PATCHES IN PARTITION ID '20260102'")
+        .with_setting("mutations_sync", "1")
+        .execute()
+        .await
+        .expect("writes the mask");
+    let tables = ["raw_otel_logs"];
+    super::compaction::set_merges(&r, "STOP", &tables).await;
+    client
+        .query("ALTER TABLE raw_otel_logs APPLY DELETED MASK IN PARTITION ID '20260102'")
+        .execute()
+        .await
+        .expect("leaves the old rewrite pending");
+    let pending = async || {
+        client
+            .query(
+                "SELECT count() FROM system.mutations WHERE database = currentDatabase() \
+                 AND table = 'raw_otel_logs' AND NOT is_done",
+            )
+            .fetch_one::<u64>()
+            .await
+            .expect("counts pending mutations")
+    };
+    assert_eq!(pending().await, 1);
+    r.stores
+        .clickhouse
+        .cancel_unsafe_raw_rewrites()
+        .await
+        .expect("cancels the old rewrite");
+    assert_eq!(pending().await, 0);
+    super::compaction::set_merges(&r, "START", &tables).await;
+    r.replay(&runner(&v1)).await;
+    assert_eq!(physical_logs(&r).await, before[1..]);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_secret_purge_masks_only_the_log_it_found_before_a_rewrite() {
     let r = Replaying::new("purge-before-rewrite").await;
     let v1 = events_harness(1);

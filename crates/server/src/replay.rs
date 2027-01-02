@@ -2604,6 +2604,11 @@ async fn submit_rewrite(
     partition: &TablePartition,
     rewrite: PartitionRewrite,
 ) -> Result<Result<(), ClickHouseError>, ReplayError> {
+    // Only the replay pass deletes or masks raw. A synchronous merge must let the settle
+    // passes keep storing live sessions.
+    if matches!(partition.table, PurgedTable::Raw(_)) {
+        return Ok(clickhouse.submit_rewrite(partition, rewrite).await);
+    }
     let settles = postgres
         .exclude_settle_passes()
         .await

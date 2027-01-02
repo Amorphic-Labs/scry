@@ -490,6 +490,9 @@ fn replay_batch_limit<'de, D: serde::Deserializer<'de>>(
 /// The server couldn't start, or its listener failed.
 #[derive(Debug, Error)]
 pub enum ServerError {
+    /// A pending rewrite from an earlier version could change raw positions.
+    #[error("cannot cancel pending rewrites that could change raw positions")]
+    CancelRawRewrites(#[source] ClickHouseError),
     /// Could not start a counter for every tenant.
     #[error("cannot list tenants for usage counting")]
     CountTenants(#[source] scry_store::server::monitors::FetchTenantsError),
@@ -704,6 +707,11 @@ pub async fn run(
     // Ours, so a failed listener stops the loops without cancelling the caller's other tasks.
     let cancel = cancel.child_token();
     let stores = Arc::new(stores);
+    stores
+        .clickhouse
+        .cancel_unsafe_raw_rewrites()
+        .await
+        .map_err(ServerError::CancelRawRewrites)?;
     let registry = registry().map_err(ServerError::Registry)?;
     let time_zones = read_time_zones(&stores, &config).await?;
     let config = Arc::new(config);
