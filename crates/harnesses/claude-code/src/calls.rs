@@ -72,7 +72,8 @@ struct Reply<'a> {
     id: Option<NativeId>,
     #[serde(default, deserialize_with = "lenient")]
     model: Option<ModelId>,
-    stop_reason: Option<serde::de::IgnoredAny>,
+    #[serde(default, deserialize_with = "lenient")]
+    stop_reason: Option<String>,
     #[serde(borrow)]
     content: Option<&'a RawValue>,
     usage: Option<Usage>,
@@ -142,10 +143,11 @@ fn transcript(raw: &RawRecord) -> CallReading {
     let reply: Reply = serde_json::from_str(message.get()).map_err(|_| Damaged)?;
     if let Some(blocks) = reply
         .content
-        .and_then(|v| serde_json::from_str::<Vec<Block>>(v.get()).ok())
+        .and_then(|v| serde_json::from_str::<Vec<&RawValue>>(v.get()).ok())
     {
         for block in blocks {
-            if block.kind == "tool_use"
+            if let Ok(block) = serde_json::from_str::<Block>(block.get())
+                && block.kind == "tool_use"
                 && let Some(tool) = block.id
             {
                 push(Held::Tool {

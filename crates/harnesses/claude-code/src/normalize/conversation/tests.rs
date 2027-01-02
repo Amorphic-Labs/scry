@@ -361,6 +361,26 @@ fn each_response_line_names_the_call_it_writes_and_no_other_message_names_one() 
 }
 
 #[test]
+fn a_bad_stop_reason_leaves_the_placeholder_unfinished_and_valid_tools_intact() {
+    let mut block: Value =
+        serde_json::from_str(&answer("u", "req", None, &usage(3, 1, 0, 0, 0))).expect("a reply");
+    block["message"]["stop_reason"] = json!(false);
+    block["message"]["content"] = json!([null, {"type":"tool_use","id":"one"}]);
+    let records = transcript(&[block.to_string()]);
+    let lines = (crate::calls::STREAMS[0].read)(&records[0]).expect("a reply");
+    assert!(
+        lines
+            .iter()
+            .any(|line| matches!(&line.holds, scry_count::Held::Model(call) if !call.is_finished))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| matches!(line.holds, scry_count::Held::Tool { .. }))
+    );
+}
+
+#[test]
 fn a_streamed_response_is_one_call_whose_output_comes_from_its_stop_line() {
     // The thinking line, a tool result of a parallel call between them, then the stop line
     // (agentsview #1972); the run splits across two ranges.
