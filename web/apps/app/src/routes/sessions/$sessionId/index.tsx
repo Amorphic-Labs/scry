@@ -1,6 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { SessionPage } from "./-components/session-page";
 import {
+  fetchNamedSessionId,
   prefetchSession,
   prefetchSessionHeader,
   sessionSearchSchema,
@@ -12,6 +13,13 @@ export const Route = createFileRoute("/sessions/$sessionId/")({
   staticData: { time: "none", hasMoney: true },
   // The tab chooses the first page size. All tabs share the same complete histories and keys.
   loaderDeps: ({ search }) => ({ tab: search.tab }),
+  beforeLoad: async ({ context: { queryClient }, params, search }) => {
+    const sessionId = await fetchNamedSessionId(queryClient, params.sessionId);
+    if (sessionId !== params.sessionId) {
+      // oxlint-disable-next-line typescript/only-throw-error -- Router's notFound() and redirect() are control flow
+      throw redirect({ to: "/sessions/$sessionId", params: { sessionId }, search, replace: true });
+    }
+  },
   loader: ({ context: { queryClient }, params, preload, deps }) => {
     if (preload) {
       prefetchSessionHeader(queryClient, params.sessionId);

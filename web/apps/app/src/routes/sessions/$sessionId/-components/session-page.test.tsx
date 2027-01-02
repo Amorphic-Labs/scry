@@ -273,6 +273,17 @@ async function openFirstStep() {
 }
 
 test(
+  "an address with the start of an id opens the session under its whole id",
+  RENDER_TIMEOUT,
+  async () => {
+    const router = renderPage("/sessions/0197c0de?tab=timeline");
+    await screen.findByRole("tree", { name: "Steps" });
+    expect(router.state.location.pathname).toBe(`/sessions/${SESSION_ID}`);
+    expect(router.state.location.search).toMatchObject({ tab: "timeline" });
+  },
+);
+
+test(
   "the trace inspector navigates filtered rows, copies identity and closes with focus",
   RENDER_TIMEOUT,
   async () => {

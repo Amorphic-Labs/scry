@@ -405,6 +405,21 @@ export function turnCostsState(query: TurnCostsQuery): PanelState {
   }
 }
 
+/** A session's whole id, as the API sends it and every link of the app's holds it. */
+const WHOLE_ID = /^[\da-f]{32}$/;
+
+/**
+ * The whole id of the session an address names by its agent's own id or by the start of either, so
+ * the page's reads, links and live feed go by one id. An id that names no session, or several,
+ * comes back as it is: the page's own read says why.
+ */
+export async function fetchNamedSessionId(queryClient: QueryClient, name: string): Promise<string> {
+  if (WHOLE_ID.test(name)) return name;
+  const options = { ...getGetSessionQueryOptions(name), staleTime: "static" as const };
+  const detail = await queryClient.query(options).catch(() => null);
+  return detail?.data.session.id ?? name;
+}
+
 /**
  * Starts the session page's header read, which holds its tree, without awaiting it: what a hover
  * on a link to the page prefetches. The timeline and messages are the page's costliest reads,

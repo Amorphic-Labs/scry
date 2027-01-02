@@ -1209,8 +1209,14 @@ function treeRanTool(world: World, root: SessionRecord, filter: string): boolean
   );
 }
 
+/** The one session whose id starts with `start`, as an address may name it. */
+function sessionStarting(world: World, start: string): SessionRecord | undefined {
+  const named = [...world.sessions.values()].filter(({ summary }) => summary.id.startsWith(start));
+  return named.length === 1 ? named[0] : undefined;
+}
+
 function sessionDetail({ world, params, url }: RouteInput): HandlerResult {
-  const record = world.sessions.get(params[0] ?? "");
+  const record = world.sessions.get(params[0] ?? "") ?? sessionStarting(world, params[0] ?? "");
   if (record === undefined) return NOT_FOUND;
   const isCodex = record.summary.harness === "codex";
   const includeTree = url.searchParams.get("include_tree") === "true";
