@@ -49,6 +49,7 @@ crates/store/tests/store.rs | poll the database session until the deadline. | to
 crates/store/tests/store.rs | poll both mutation failures for at most a minute. | tokio::time::sleep(Duration::from_millis(50)).await;
 crates/store/tests/store.rs | poll lock contention until the deadline. | tokio::time::sleep(Duration::from_millis(20)).await;
 web/apps/app/browser/scroll.browser.ts | hold the response past the router's pending threshold. | await new Promise((resolve) => setTimeout(resolve, 1_500));
+web/apps/app/browser/staleness.browser.ts | after the silence deadline, tabs without a connection must have received a tick. | await new Promise((resolve) => setTimeout(resolve, 5000));
 web/apps/app/src/router.test.tsx | observe a window without a duplicate request. | setTimeout(resolve, 100);
 web/apps/app/src/routes/-home/surface.test.ts | observe that a disabled query never dispatches. | setTimeout(resolve, 20);
 web/apps/app/src/routes/latency/-components/latency-page.test.tsx | measure a quiet interval without another read. | await new Promise((resolve) => setTimeout(resolve, 300));

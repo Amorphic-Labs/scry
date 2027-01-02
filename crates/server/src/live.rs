@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::State;
 use axum::http::HeaderMap;
+use axum::response::IntoResponse;
 use axum::response::sse::{Event, Sse};
 use scry_schema::{SessionId, TenantId};
 use serde::{Deserialize, Serialize};
@@ -444,7 +445,7 @@ pub(crate) async fn live(
     caller: Caller,
     Params(query): Params<LiveQuery>,
     headers: HeaderMap,
-) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, Problem> {
+) -> Result<impl IntoResponse, Problem> {
     let tenant = app.tenant(caller).await?;
     let last = last_event_id(&headers, query.last_event_id)?;
     let feed = Arc::clone(&app.live);
@@ -479,7 +480,9 @@ pub(crate) async fn live(
             }
             sse.json_data(&*event)
         });
-    Ok(Sse::new(with_ticks(events)))
+    // nginx collects a response before it passes it on unless this header says not to, which
+    // would hold the ticks back and make every page report an outage.
+    Ok(([("x-accel-buffering", "no")], Sse::new(with_ticks(events))))
 }
 
 fn with_ticks(
@@ -528,7 +531,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn ticks_have_no_id_and_end_with_the_feed() {
-        use axum::response::IntoResponse as _;
         let (sender, receiver) = tokio::sync::mpsc::channel(1);
         let stream = tokio_stream::wrappers::ReceiverStream::new(receiver);
         let mut body = Sse::new(with_ticks(stream))

@@ -5114,6 +5114,7 @@ async fn responses_are_compressed_as_the_request_accepts_and_the_live_feed_strea
         "text/event-stream"
     );
     assert_eq!(response.headers().get(header::CONTENT_ENCODING), None);
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
     live.send(LiveEvent::NormalizerProgress(NormalizerProgress {
         normalizer: "test.n".to_owned(),
         raw_table: "raw_otel_logs".to_owned(),
