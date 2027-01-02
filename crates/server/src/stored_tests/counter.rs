@@ -57,20 +57,7 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
         if let Some(first) = &reference {
             assert_eq!(previous.table, first.table);
         }
-        let path = format!(
-            "{RANGE}&filter=harness:claude-code&filter=model:claude-opus-5-5&filter=model:other&time_zone=America%2FLos_Angeles"
-        );
-        let (status, _, answer) = send(&app, "GET", &path, None).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["total"]["calls"], 1);
-        assert_eq!(answer["total"]["input_uncached"], 8);
-        assert_eq!(answer["total"]["output"], 5);
-        assert_eq!(answer["total"]["cost_usd"], "0.000132000000000");
-        assert_eq!(answer["days"][0]["day"], "2026-01-01");
-        assert_eq!(answer["days"][0]["total"], answer["total"]);
-        let (_, _, excluded) =
-            send(&app, "GET", &format!("{RANGE}&filter=harness:codex"), None).await;
-        assert_eq!(excluded["total"]["calls"], 0);
+        let answer = filtered_total(&app).await;
 
         let id = SessionId::derive(
             Owner::Harness(&harness.def().kind),
@@ -181,4 +168,21 @@ async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown
             .await
             .table
     );
+}
+
+async fn filtered_total(app: &Arc<App>) -> serde_json::Value {
+    let path = format!(
+        "{RANGE}&filter=harness:claude-code&filter=model:claude-opus-5-5&filter=model:other&time_zone=America%2FLos_Angeles"
+    );
+    let (status, _, answer) = send(app, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["total"]["calls"], 1);
+    assert_eq!(answer["total"]["input_uncached"], 8);
+    assert_eq!(answer["total"]["output"], 5);
+    assert_eq!(answer["total"]["cost_usd"], "0.000132000000000");
+    assert_eq!(answer["days"][0]["day"], "2026-01-01");
+    assert_eq!(answer["days"][0]["total"], answer["total"]);
+    let (_, _, excluded) = send(app, "GET", &format!("{RANGE}&filter=harness:codex"), None).await;
+    assert_eq!(excluded["total"]["calls"], 0);
+    answer
 }
