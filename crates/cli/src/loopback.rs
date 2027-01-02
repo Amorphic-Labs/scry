@@ -170,6 +170,31 @@ pub(crate) async fn fetch(
     Ok(body.to_owned())
 }
 
+/// Why a read for a person's prompt or a script has no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// Nothing listens on the server's port.
+    Down,
+    /// The server is starting, loading, busy or slow.
+    NotReady,
+}
+
+/// The answer to `GET path` on loopback `port`, asked with the sign-in `key`.
+pub(crate) async fn read<T: serde::de::DeserializeOwned>(
+    port: u16,
+    path: &str,
+    key: &SignInKey,
+) -> Result<T, Unread> {
+    let request = get(path, Some(key));
+    let response = exchange(port, request.as_bytes())
+        .await
+        .map_err(|_| Unread::Down)?;
+    parse_response(&response)
+        .filter(|(status, _)| *status == 200)
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .ok_or(Unread::NotReady)
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;

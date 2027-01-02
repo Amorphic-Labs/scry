@@ -16,6 +16,7 @@ crates/agent/src/tests.rs | observe the refusal across a full spool scan interva
 crates/cli/src/hook.rs | keep the pipe open past the hook deadline. | std::thread::sleep(Duration::from_secs(3));
 crates/cli/src/purge.rs | simulate a slow server response for the request deadline. | tokio::time::sleep(delay).await;
 crates/cli/src/status.rs | simulate the listener latency measured by the probe. | tokio::time::sleep(delay).await;
+crates/cli/src/wait.rs | observe that nothing is read and nothing returns without an event. | tokio::time::sleep(Duration::from_millis(300)).await;
 crates/cli/tests/down.rs | verify the process stays alive while up holds its lock. | thread::sleep(Duration::from_millis(300));
 crates/cli/tests/e2e.rs | poll readiness until the two-minute deadline. | sleep(Duration::from_millis(500));
 crates/cli/tests/hook.rs | spread the payload over longer than a hook may wait for scry. | std::thread::sleep(Duration::from_millis(40));

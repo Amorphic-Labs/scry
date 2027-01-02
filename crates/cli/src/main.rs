@@ -20,6 +20,7 @@ mod restore;
 mod secrets;
 mod service;
 mod site;
+mod states;
 mod status;
 mod stdin;
 mod terminal;
@@ -27,6 +28,7 @@ mod uncounted;
 mod up;
 mod upkeep;
 mod verify;
+mod wait;
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal};
@@ -51,6 +53,7 @@ use crate::secrets::Secrets;
 use crate::site::Site;
 use crate::terminal::{AtPath as _, Failure, Next, report};
 pub(crate) use crate::terminal::{eprint, print};
+use crate::wait::WaitArgs;
 
 /// glibc keeps the memory a replay or a backfill freed until the process ends: 450 MiB after a
 /// replay of 100,000 lines, against 36 MiB with jemalloc and the settings in
@@ -149,6 +152,9 @@ enum Command {
         #[arg(long)]
         server_url: bool,
     },
+    /// Wait until an agent needs you or ends its turn, and say which by the exit code.
+    #[command(after_help = wait::EXIT_CODES)]
+    Wait(WaitArgs),
     /// Sign a browser in to the web app: prints a link for this machine and one for each address
     /// Tailscale Serve gives scry, and opens the first when there is a desktop.
     Open {
@@ -509,6 +515,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             manage_service(action, &state_home, &config_home, config_file.as_deref()).await?;
         }
         Command::Hook(_) | Command::Report(_) => unreachable!("handled before the config is read"),
+        Command::Wait(args) => return wait::wait(args, port, &sign_in_key()?).await,
         Command::Replay(args) => {
             let admin_port = site.config().server.admin_port;
             replay::replay(admin_port, &sign_in_key()?, &args.request()).await?;

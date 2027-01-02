@@ -254,6 +254,23 @@ impl SessionState {
         }
     }
 
+    /// When the session entered this state; `None` when no end is recorded.
+    pub const fn since(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::NeedsApproval { since, .. }
+            | Self::AskedQuestion { since, .. }
+            | Self::HitLimit { since, .. }
+            | Self::WentOn { since }
+            | Self::Failed { since }
+            | Self::Cancelled { since }
+            | Self::Stopped { since }
+            | Self::Working { since, .. }
+            | Self::OwnWork { since, .. }
+            | Self::Finished { since } => Some(*since),
+            Self::Unknown => None,
+        }
+    }
+
     /// Whether a person has an outstanding decision or missed a question.
     pub const fn needs_person(&self) -> bool {
         matches!(self.words().tone, StateTone::YourTurn)
