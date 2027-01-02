@@ -444,6 +444,7 @@ function MonitorEditor({ monitor, initial, monitors, metrics, nowMs }: MonitorEd
             sqlAnswer={sqlAnswer}
           />
           <MonitorBacktest
+            requiresWorking={monitor?.requires_state === "working"}
             everySeconds={draft.everySeconds}
             draftKey={JSON.stringify(draft)}
             prepareRequest={() => {

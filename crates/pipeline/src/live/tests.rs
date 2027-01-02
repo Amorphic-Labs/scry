@@ -38,7 +38,7 @@ fn replay(lines: &[Line]) -> TurnFold {
             Line::Retry => file.start(at(9000), Some(TurnStarter::Person)),
             Line::Reply(ms) => file.reply(at(ms), &id("next")),
             Line::Stream => file.reply(at(3300), &id("first")),
-            Line::Question(ask) => file.ask(at(3000), id("q"), ask),
+            Line::Question(ask) => file.ask(at(3000), id("q"), ask, None),
             Line::Answer(answer) => file.answer(
                 at(if answer == Answer::Given {
                     40000
@@ -67,6 +67,7 @@ fn ask() -> HookFact {
         EventId::from_bytes([1; 16]),
         at(3000),
         Some(id("call")),
+        None,
         None,
     )
 }
@@ -154,6 +155,7 @@ fn cases(order: &[usize], restart: usize) {
                 EventId::from_bytes([2; 16]),
                 at(3200),
                 Some(id("second")),
+                None,
                 None,
             ),
             answered(),
@@ -333,6 +335,7 @@ fn a_late_duplicate_cannot_reopen_an_answered_wait() {
         at(500),
         Some(id("call")),
         None,
+        None,
     ));
     hooks.join(HookFact::Prompt(at(1000)));
     assert_eq!(hooks.wait(&TurnFold::default(), None, at(5000)), None);
@@ -345,7 +348,13 @@ fn completed_turns_do_not_accumulate_calls_or_waits() {
     for turn in 0..5000 {
         let call = id(&format!("call-{turn}"));
         let wait = EventId::from_bytes(u128::try_from(turn).unwrap().to_be_bytes());
-        hooks.join(HookFact::Ask(wait, at(turn), Some(call.clone()), None));
+        hooks.join(HookFact::Ask(
+            wait,
+            at(turn),
+            Some(call.clone()),
+            None,
+            None,
+        ));
         hooks.join(HookFact::Done(call.clone(), at(turn)));
         hooks.join(HookFact::Done(id(&format!("unpaired-{turn}")), at(turn)));
         file.answer(at(turn), &call, Answer::Given);
@@ -364,6 +373,7 @@ fn the_earliest_wait_time_survives_a_seed_and_a_process_report() {
     hooks.join(HookFact::Ask(
         EventId::from_bytes([1; 16]),
         at(3000),
+        None,
         None,
         None,
     ));

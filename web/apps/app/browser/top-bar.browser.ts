@@ -62,13 +62,38 @@ test("the palette still opens keyboard shortcuts without the Settings menu", asy
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
 });
 
+test("closing a seen wait returns focus to Notifications after its row disappears", async ({
+  page,
+}) => {
+  // Keep the dev server's shared inbox intact for other pages.
+  await page.route("**/api/v0/sessions/*/looked?**", async (route) => {
+    await page.route("**/api/v0/attention/inbox?**", (read) =>
+      read.fulfill({ json: { items: [] } }),
+    );
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto("/?dataset=typical");
+  const bell = page.getByRole("button", { name: "Notifications", exact: true });
+  await expect(bell).toHaveAccessibleDescription("5 items need action");
+  await bell.press("Enter");
+  const panel = page.getByRole("dialog", { name: "Notifications" });
+  await expect(panel).toBeFocused();
+  await panel.getByRole("button", { name: /Asked a question/u }).press("Enter");
+  await expect(page.getByLabel("Open session").first()).toBeVisible();
+  await expect(page.getByText("No alerts firing", { exact: true })).toBeAttached();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(bell).toBeFocused();
+});
+
 test("the phone bell picks up alerts outside Home without opening Pages", async ({ page }) => {
   await page.clock.install();
   await page.goto("/usage?dataset=typical");
   await page.getByRole("tab", { selected: true }).waitFor();
   const bell = page.getByRole("button", { name: "Notifications", exact: true });
   await page.clock.fastForward(30_000);
-  await expect(bell).toHaveAccessibleDescription("1 alert firing");
+  await expect(bell).toHaveAccessibleDescription("5 items need action");
 });
 
 test("the bell opens alerts and their actions without taking up space on Home", async ({
@@ -78,7 +103,7 @@ test("the bell opens alerts and their actions without taking up space on Home", 
   const bell = page.getByRole("button", { name: "Notifications", exact: true });
   // The static shell shows a disabled bell before the alert count can load.
   await bell.tap({ trial: true });
-  await expect(bell).toHaveAccessibleDescription("1 alert firing");
+  await expect(bell).toHaveAccessibleDescription("5 items need action");
   await expect(page.getByRole("main").getByText("Needs action")).toHaveCount(0);
   await bell.tap();
   const notifications = page.getByRole("dialog", { name: "Notifications" });

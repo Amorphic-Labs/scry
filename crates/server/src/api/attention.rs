@@ -11,17 +11,18 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use scry_feature_attention::{self as attention, OpenWaitRow};
+use scry_feature_attention as attention;
 use scry_query::{CompiledQuery, Param, ParamValue, Statement};
 use scry_schema::{
-    InboxFingerprint, InvalidSubjectRefError, SessionId, SubjectKind, SubjectRef, TenantId,
+    CoreTable, EventId, InboxFingerprint, InboxProducer, InvalidSubjectRefError, Owner, SessionId,
+    SessionState, SubjectKind, SubjectRef, TenantId,
 };
 use scry_store::ReaderPool;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::sessions::{ToolKind, WaitKind, first_prompt_lines};
-use super::{JsonBody, ListRange, Params, RangeParams};
+use super::sessions::{SessionPath, ToolKind, first_prompt_lines};
+use super::{JsonBody, ListRange, Params, PathParams, RangeParams};
 use crate::caller::Caller;
 use crate::monitors::{self, Alert};
 use crate::problem::FieldError;
@@ -36,7 +37,9 @@ pub(crate) struct InboxWait {
     /// The harness, such as `claude-code`.
     pub(crate) harness: String,
     /// What the person is waited on for.
-    pub(crate) wait_kind: WaitKind,
+    pub(crate) wait_kind: InboxWaitKind,
+    /// First question, when available and readable.
+    pub(crate) question: Option<String>,
     /// The tool call it waits for, by the name tool semantics gives it; null when unpaired.
     #[schema(required = true)]
     pub(crate) tool: Option<String>,
@@ -48,17 +51,169 @@ pub(crate) struct InboxWait {
     pub(crate) mcp_server: Option<String>,
 }
 
-impl From<OpenWaitRow> for InboxWait {
-    fn from(row: OpenWaitRow) -> Self {
-        Self {
-            turn_id: row.turn_id.map(|turn| turn.to_string()),
-            harness: row.harness.to_string(),
-            wait_kind: row.kind.into(),
-            tool: row.tool,
-            tool_kind: row.tool_kind.map(ToolKind::from),
-            mcp_server: row.mcp_server,
+/// Why a session asks for attention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InboxWaitKind {
+    Permission,
+    UserInput,
+    HitLimit,
+    WentOn,
+}
+
+/// A wait observed locally, independent of whether its session has reached storage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub(crate) struct LiveWait {
+    /// Identifies this occurrence even when two calls start together.
+    #[schema(value_type = String)]
+    id: EventId,
+    #[schema(value_type = String)]
+    session_id: SessionId,
+    #[schema(value_type = String)]
+    harness: scry_schema::HarnessKind,
+    since: DateTime<Utc>,
+    wait_kind: InboxWaitKind,
+    label: String,
+    /// Tool or question. Absent without permission or when the source gives only a state.
+    #[schema(required = true)]
+    detail: Option<String>,
+}
+
+impl LiveWait {
+    fn from_session(
+        id: SessionId,
+        session: &scry_agent::LiveSession,
+        caller: Caller,
+    ) -> Option<Self> {
+        use SessionState::{AskedQuestion, HitLimit, NeedsApproval, WentOn};
+        if !session.state.needs_person() {
+            return None;
         }
+        // The root mirrors its descendant. Only the session actually waiting owns an item.
+        let (since, wait_kind) = match session.state {
+            NeedsApproval {
+                since,
+                in_subagent: None,
+            } => (since, InboxWaitKind::Permission),
+            AskedQuestion {
+                since,
+                in_subagent: None,
+            } => (since, InboxWaitKind::UserInput),
+            HitLimit { since, .. } => (since, InboxWaitKind::HitLimit),
+            WentOn { since } => (since, InboxWaitKind::WentOn),
+            _ => return None,
+        };
+        let episode = session.wait_id.unwrap_or_else(|| {
+            let key = format!("{id}:{}", since.to_rfc3339())
+                .parse()
+                .expect("hex and RFC 3339 form a native id");
+            EventId::derive_in(CoreTable::Wait, Owner::Harness(&session.harness), &[&key])
+        });
+        Some(Self {
+            id: episode,
+            session_id: id,
+            harness: session.harness.clone(),
+            since,
+            wait_kind,
+            label: session.state.words().label.into(),
+            detail: caller
+                .require_content_permission()
+                .ok()
+                .and_then(|()| session.wait_detail.as_deref().map(str::to_owned)),
+        })
     }
+
+    fn fingerprint(&self) -> InboxFingerprint {
+        InboxFingerprint::new(InboxProducer::AttentionWait, self.session_id.to_string())
+            .expect("a session id is never empty")
+    }
+
+    // A click is about one occurrence. The agent's clock can be ahead of the server's
+    // or behind it, and two writes to Postgres can complete in either order.
+    fn seen_key(&self) -> InboxFingerprint {
+        let key = match self.wait_kind {
+            // The agent needs the exact timeout time when it folds the file again on restart.
+            InboxWaitKind::WentOn => {
+                format!("{}:went_on:{}", self.session_id, self.since.to_rfc3339())
+            }
+            _ => format!("{}:{}", self.session_id, self.id),
+        };
+        InboxFingerprint::new(InboxProducer::AttentionWait, key)
+            .expect("a session id is never empty")
+    }
+
+    fn into_item(self) -> (scry_schema::InboxItem, InboxDetail) {
+        let fingerprint = self.fingerprint();
+        let (tool, question) = match self.wait_kind {
+            InboxWaitKind::Permission => (self.detail, None),
+            InboxWaitKind::UserInput | InboxWaitKind::WentOn => (None, self.detail),
+            InboxWaitKind::HitLimit => (None, None),
+        };
+        let subject = tool.as_deref().and_then(|name| {
+            SubjectRef::new(SubjectKind::Tool, &format!("{}/{name}", self.harness)).ok()
+        });
+        let item = scry_schema::InboxItem {
+            id: self.id.into(),
+            fingerprint,
+            other_subjects: subject.into_iter().collect(),
+            session_id: Some(self.session_id),
+            title: self.label.into(),
+            is_urgent: true,
+            opened_at: self.since,
+            resolved_at: None,
+        };
+        (
+            item,
+            InboxDetail::Wait(InboxWait {
+                turn_id: None,
+                harness: self.harness.to_string(),
+                wait_kind: self.wait_kind,
+                question,
+                tool,
+                tool_kind: None,
+                mcp_server: None,
+            }),
+        )
+    }
+}
+
+pub(crate) struct Attention {
+    pub(crate) waits: Vec<LiveWait>,
+    pub(crate) coverage: String,
+    acknowledgements: BTreeMap<InboxFingerprint, DateTime<Utc>>,
+}
+
+pub(crate) async fn live_waits(
+    app: &App,
+    tenant: TenantId,
+    caller: Caller,
+) -> Result<Attention, Problem> {
+    let table = app.state_table(tenant);
+    let coverage = if tenant != app.states.tenant {
+        "Live waits are unavailable for this tenant."
+    } else if table.number == 0 {
+        "Scry is starting. Live waits are still loading."
+    } else {
+        "Only waits visible on this machine are listed. Without hooks, some approvals are invisible. For other machines, recent shared file activity counts as live for 60 seconds."
+    };
+    let mut waits: Vec<_> = table
+        .sessions
+        .iter()
+        .filter_map(|(&id, session)| LiveWait::from_session(id, session, caller))
+        .collect();
+    let acknowledgements = fetch_acknowledgements(app, tenant, &waits).await?;
+    waits.retain(|wait| {
+        !acknowledgements.contains_key(&wait.seen_key())
+            && acknowledgements
+                .get(&wait.fingerprint())
+                .is_none_or(|at| *at < wait.since)
+    });
+    waits.sort_by_key(|wait| (std::cmp::Reverse(wait.since), wait.session_id));
+    Ok(Attention {
+        waits,
+        coverage: coverage.into(),
+        acknowledgements,
+    })
 }
 
 /// The producer that put an item in the inbox, with that producer's detail; `kind` names it.
@@ -242,6 +397,8 @@ const _: () = assert!(monitors::INBOX_RESOLVED_ALERTS_MAX == 200);
 pub(crate) struct Inbox {
     /// Open items first, then by opening time, newest first.
     pub(crate) items: Vec<InboxItem>,
+    /// Which waits this server can see. An empty list does not imply every agent is free.
+    pub(crate) wait_coverage: Option<String>,
 }
 
 /// Lists the inbox: each wait open now, each alert of a monitor shown in Attention that fired and
@@ -263,26 +420,25 @@ pub(crate) async fn inbox(
     caller: Caller,
     ListRange(range): ListRange,
 ) -> Result<Json<Inbox>, Problem> {
-    let tenant = app.reader_tenant(caller).await?;
+    let tenant = app.tenant(caller).await?;
     let now = clock();
 
-    // Both producers' items, and the person's acknowledgements and mutes, read at once.
-    let open_waits = attention::open_waits(tenant, now).map_err(Problem::internal)?;
-    let (waits, alerts, acknowledgements, mutes) = tokio::try_join!(
-        async {
-            app.stores
-                .clickhouse
-                .fetch(&open_waits)
-                .await
-                .map_err(Problem::internal)
+    let (
+        alerts,
+        Attention {
+            waits,
+            coverage,
+            acknowledgements,
         },
+        mutes,
+    ) = tokio::try_join!(
         monitors::fetch_inbox_alerts(&app, tenant, range),
-        fetch_acknowledgements(&app, tenant),
-        fetch_mutes(&app, tenant, now),
+        live_waits(&app, tenant, caller),
+        fetch_mutes(&app, tenant, now, caller.require_content_permission()),
     )?;
     let produced: Vec<(scry_schema::InboxItem, InboxDetail)> = waits
         .into_iter()
-        .map(|row| (row.to_inbox_item(), InboxDetail::Wait(row.into())))
+        .map(LiveWait::into_item)
         .chain(alerts.into_iter().filter_map(|alert| {
             let item = alert.to_inbox_item()?;
             Some((item, InboxDetail::Alert { alert }))
@@ -291,6 +447,8 @@ pub(crate) async fn inbox(
 
     let session_ids: Vec<SessionId> = produced
         .iter()
+        // Reuse labels fetched for alerts, but a wait can precede its first stored record.
+        .filter(|(_, detail)| matches!(detail, InboxDetail::Alert { .. }))
         .filter_map(|(item, _)| item.session_id)
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -307,7 +465,10 @@ pub(crate) async fn inbox(
             session: item.session_id.map(|id| {
                 sessions.get(&id).cloned().unwrap_or_else(|| InboxSession {
                     id: id.to_string(),
-                    harness: None,
+                    harness: match &detail {
+                        InboxDetail::Wait(wait) => Some(wait.harness.clone()),
+                        InboxDetail::Alert { .. } => None,
+                    },
                     title: None,
                     first_prompt: None,
                     cwd: None,
@@ -348,7 +509,10 @@ pub(crate) async fn inbox(
                 &b.id,
             ))
     });
-    Ok(Json(Inbox { items }))
+    Ok(Json(Inbox {
+        items,
+        wait_coverage: Some(coverage),
+    }))
 }
 
 /// The labels of the sessions `ids` name, by id, in one read of what names them and one of the
@@ -362,6 +526,11 @@ async fn fetch_sessions(
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
+    app.stores
+        .clickhouse
+        .check_reader_tenant(tenant)
+        .await
+        .map_err(Problem::internal)?;
     let mut sessions: BTreeMap<SessionId, InboxSession> = app
         .stores
         .clickhouse
@@ -407,6 +576,7 @@ fn was_open_at(
 async fn fetch_acknowledgements(
     app: &App,
     tenant: TenantId,
+    waits: &[LiveWait],
 ) -> Result<BTreeMap<InboxFingerprint, DateTime<Utc>>, Problem> {
     #[derive(Deserialize)]
     struct Row {
@@ -420,8 +590,18 @@ async fn fetch_acknowledgements(
             tenant,
             &CompiledQuery::new(
                 "SELECT fingerprint, acknowledged_at FROM inbox_acknowledgements \
-                 ORDER BY fingerprint",
-                vec![],
+                 WHERE fingerprint LIKE 'monitors:%' OR fingerprint = ANY($1) ORDER BY fingerprint",
+                vec![Param::new(
+                    "waits",
+                    ParamValue::TextList(
+                        waits
+                            .iter()
+                            .flat_map(|wait| {
+                                [wait.seen_key().to_string(), wait.fingerprint().to_string()]
+                            })
+                            .collect(),
+                    ),
+                )],
             ),
         )
         .await
@@ -437,6 +617,7 @@ async fn fetch_mutes(
     app: &App,
     tenant: TenantId,
     now: DateTime<Utc>,
+    content: Result<(), Problem>,
 ) -> Result<BTreeMap<SubjectRef, InboxMute>, Problem> {
     #[derive(Deserialize)]
     struct Row {
@@ -457,8 +638,10 @@ async fn fetch_mutes(
         )
         .await
         .map_err(Problem::internal)?;
+    // A tool mute can repeat the name from a permission prompt in its subject.
     Ok(rows
         .into_iter()
+        .filter(|row| content.is_ok() || row.subject.kind() != SubjectKind::Tool)
         .map(|row| {
             let mute = InboxMute {
                 subject: InboxSubject::from(&row.subject),
@@ -497,6 +680,72 @@ pub(crate) async fn acknowledge(
     JsonBody(NewAcknowledgement { fingerprint }): JsonBody<NewAcknowledgement>,
 ) -> Result<StatusCode, Problem> {
     let tenant = app.tenant(caller).await?;
+    save_acknowledgement(&app, caller, tenant, &fingerprint, clock()).await
+}
+
+/// Record the wait a reader saw. A delayed click must not clear the next prompt.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LookedParams {
+    /// The item's id, to distinguish calls with the same opening time.
+    #[param(value_type = Option<String>)]
+    episode: Option<EventId>,
+    /// The opening time displayed by the client, when known.
+    since: Option<DateTime<Utc>>,
+}
+
+/// Takes the current live wait off the inbox without answering the agent.
+#[utoipa::path(
+    post,
+    path = "/api/v0/sessions/{session_id}/looked",
+    tag = "attention",
+    params(("session_id" = String, Path, description = "The session's id"), LookedParams),
+    responses(
+        (status = 204, description = "The wait is no longer listed"),
+        (status = 400, description = "Invalid session or opening time", body = Problem, content_type = "application/problem+json"),
+        (status = 503, description = "Live waits are still loading", body = Problem, content_type = "application/problem+json"),
+        (status = 500, description = "The write failed", body = Problem, content_type = "application/problem+json"),
+    )
+)]
+pub(crate) async fn looked(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    PathParams(SessionPath { session_id }): PathParams<SessionPath>,
+    Params(params): Params<LookedParams>,
+) -> Result<StatusCode, Problem> {
+    let tenant = app.tenant(caller).await?;
+    let table = app.state_table(tenant);
+    // Before the first snapshot an empty table cannot tell us a wait has ended.
+    if tenant == app.states.tenant && table.number == 0 {
+        return Err(Problem::busy(
+            "Live waits are still loading.".into(),
+            std::time::Duration::from_secs(1),
+        ));
+    }
+    let Some(wait) = table
+        .sessions
+        .get(&session_id)
+        .and_then(|session| LiveWait::from_session(session_id, session, caller))
+        .filter(|wait| params.episode.is_none_or(|id| id == wait.id))
+        .filter(|wait| params.since.is_none_or(|since| since == wait.since))
+    else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    save_acknowledgement(&app, caller, tenant, &wait.seen_key(), clock()).await?;
+    if wait.wait_kind == InboxWaitKind::WentOn {
+        app.states.agent.looked(session_id, wait.since);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn save_acknowledgement(
+    app: &App,
+    caller: Caller,
+    tenant: TenantId,
+    fingerprint: &InboxFingerprint,
+    at: DateTime<Utc>,
+) -> Result<StatusCode, Problem> {
     let statement = Statement::new(
         "INSERT INTO inbox_acknowledgements (tenant_id, fingerprint, acknowledged_at, actor) \
          VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, fingerprint) \
@@ -504,7 +753,7 @@ pub(crate) async fn acknowledge(
         vec![
             Param::new("tenant_id", ParamValue::Tenant(tenant)),
             Param::new("fingerprint", ParamValue::Text(fingerprint.to_string())),
-            Param::new("acknowledged_at", ParamValue::Instant(clock())),
+            Param::new("acknowledged_at", ParamValue::Instant(at)),
             Param::new("actor", ParamValue::Text(caller.actor().to_owned())),
         ],
     );
@@ -683,16 +932,16 @@ pub(crate) async fn list_mutes(
     caller: Caller,
 ) -> Result<Json<InboxMuteList>, Problem> {
     let tenant = app.tenant(caller).await?;
-    let mutes = fetch_mutes(&app, tenant, clock()).await?;
+    let mutes = fetch_mutes(&app, tenant, clock(), caller.require_content_permission()).await?;
     Ok(Json(InboxMuteList {
         mutes: mutes.into_values().collect(),
     }))
 }
 
-/// The inbox's clock: which waits are recent, and when a person acknowledged or muted.
+/// The time a person acknowledged or muted an item.
 #[expect(
     clippy::disallowed_methods,
-    reason = "an open wait's backstop and a person's action are both measured from now"
+    reason = "a person's action takes effect at the current time"
 )]
 fn clock() -> DateTime<Utc> {
     Utc::now()

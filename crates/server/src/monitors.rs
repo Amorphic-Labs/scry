@@ -406,11 +406,21 @@ pub(crate) struct SqlParameter {
     pub(crate) default: String,
 }
 
+/// The live state a built-in monitor requires of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RequiredState {
+    Working,
+}
+
 /// A monitor: a query, the groups it fires per, when a group or row is crossing, and when it runs
 /// and fires, after Axiom's monitor fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Monitor {
+    /// Only live runs require the session to be in this state. Backtests ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) requires_state: Option<RequiredState>,
     /// The monitor's id.
     pub(crate) id: Uuid,
     /// Its name, for a person; unique among the tenant's monitors.
@@ -1015,6 +1025,11 @@ pub(crate) struct MonitorChangeList {
 /// monitor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AlertList {
+    /// Open waits reported by the local agent, separate from monitor episodes.
+    #[serde(default)]
+    pub(crate) waits: Vec<crate::api::attention::LiveWait>,
+    /// Which waits this agent can observe.
+    pub(crate) wait_coverage: Option<String>,
     /// Firing first, then pending, resolved, ok, waiting, snoozed and disabled, each by monitor
     /// name and group.
     pub alerts: Vec<Alert>,
@@ -1427,7 +1442,10 @@ pub(crate) async fn list_alerts(
         .fetch(tenant, &latest_alerts_query())
         .await
         .map_err(Problem::internal)?;
+    let attention = crate::api::attention::live_waits(&app, tenant, caller).await?;
     Ok(Json(AlertList {
+        waits: attention.waits,
+        wait_coverage: Some(attention.coverage),
         alerts: alerts(&monitors, stored, &app.registry, runner::now()),
     }))
 }
@@ -3053,6 +3071,7 @@ impl From<Monitor> for NewMonitor {
     fn from(monitor: Monitor) -> Self {
         let Monitor {
             id: _,
+            requires_state: _,
             name,
             condition,
             query,
@@ -3115,6 +3134,7 @@ impl Monitor {
         } = new;
         Self {
             id,
+            requires_state: None,
             name,
             condition,
             query,
@@ -3255,7 +3275,7 @@ async fn fetch_monitor(
 }
 
 /// Each monitor as a [`Monitor`] beside its last change.
-const MONITORS_SQL: &str = "SELECT jsonb_build_object('id', monitor_id, 'name', name, \
+const MONITORS_SQL: &str = "SELECT jsonb_build_object('id', monitor_id, 'name', name, 'requires_state', requires_state, \
     'condition', CASE kind WHEN 'threshold' \
     THEN jsonb_build_object('kind', kind, 'comparison', comparison, 'thresholds', thresholds, \
     'min_count', min_count) \
@@ -4596,6 +4616,8 @@ pub(crate) mod tests {
             AlertState::Disabled { since: at(1) },
         ];
         let list = AlertList {
+            waits: vec![],
+            wait_coverage: None,
             alerts: states
                 .into_iter()
                 .map(|state| Alert::of(&monitor, state))

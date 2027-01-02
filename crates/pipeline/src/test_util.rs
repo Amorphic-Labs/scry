@@ -67,7 +67,9 @@ pub fn check_live_hooks(harness: &dyn Harness) {
         Owner::Harness(&harness.def().kind),
         &[&"hook".parse().expect("a native id")],
     );
-    assert!(matches!(&ask,HookFact::Ask(wait,_,None,Some(_)) if *wait==id));
+    assert!(
+        matches!(&ask,HookFact::Ask(wait,_,None,Some(_),Some(tool)) if *wait==id && tool.as_ref()=="Bash")
+    );
     let mut hooks = HookFold::default();
     hooks.join(ask);
     let state = |hooks: &HookFold| {

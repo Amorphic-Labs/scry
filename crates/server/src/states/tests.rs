@@ -12,6 +12,8 @@ fn working() -> StateTable {
         sessions: BTreeMap::from([(
             session,
             scry_agent::LiveSession {
+                wait_id: None,
+                wait_detail: None,
                 harness: HarnessKind::Codex,
                 native_id: "one".parse().unwrap(),
                 root: session,
@@ -58,7 +60,7 @@ async fn a_deleted_command_cannot_reach_a_snapshot_or_a_reconnecting_feed() {
     drop(events);
     record.await;
     Arc::get_mut(&mut app).unwrap().live = feed;
-    Arc::get_mut(&mut app).unwrap().states.1 = watch::Sender::new(Arc::new(table)).subscribe();
+    Arc::get_mut(&mut app).unwrap().states.tables = watch::Sender::new(Arc::new(table)).subscribe();
     app.deletions
         .add(
             session_id,
@@ -92,7 +94,8 @@ async fn a_deleted_command_cannot_reach_a_snapshot_or_a_reconnecting_feed() {
 #[ignore = "needs the services"]
 async fn the_states_endpoint_returns_the_number_and_the_live_state_with_its_words() {
     let mut app = app(site_tenant()).await;
-    Arc::get_mut(&mut app).unwrap().states.1 = watch::Sender::new(Arc::new(working())).subscribe();
+    Arc::get_mut(&mut app).unwrap().states.tables =
+        watch::Sender::new(Arc::new(working())).subscribe();
     let (status, _, body) = send(&app, "GET", "/api/v0/sessions/states", None).await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(

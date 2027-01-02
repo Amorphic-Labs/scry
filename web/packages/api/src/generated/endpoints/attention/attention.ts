@@ -30,6 +30,7 @@ import {
 } from '../../model';
 import type {
   InboxParams,
+  LookedParams,
   NewAcknowledgement,
   NewMute,
   Problem,
@@ -752,4 +753,113 @@ export const useUnmute = <TError = ErrorType<Problem>,
         TContext
       > => {
       return useMutation(getUnmuteMutationOptions(options), queryClient);
+    }
+    export type lookedResponse204 = {
+  data: void
+  status: 204
+}
+
+export type lookedResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type lookedResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type lookedResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type lookedResponseSuccess = (lookedResponse204) & {
+  headers: Headers;
+};
+export type lookedResponseError = (lookedResponse400 | lookedResponse500 | lookedResponse503) & {
+  headers: Headers;
+};
+
+export const getLookedUrl = (sessionId: string,
+    params?: LookedParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/sessions/${sessionId}/looked?${stringifiedParams}` : `/api/v0/sessions/${sessionId}/looked`
+}
+
+/**
+ * @summary Takes the current live wait off the inbox without answering the agent.
+ */
+export const looked = async (sessionId: string,
+    params?: LookedParams, options?: Parameters<typeof apiFetch>[1]): Promise<lookedResponseSuccess> => {
+
+  return apiFetch<lookedResponseSuccess>(getLookedUrl(sessionId,params),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getLookedMutationKey = () => ['looked'] as const;
+
+export const getLookedMutationOptions = <TError = ErrorType<Problem>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof looked>>, TError,LookedMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof looked>>, TError,LookedMutationVariables, TContext> => {
+
+const mutationKey = getLookedMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof looked>>, LookedMutationVariables> = (props) => {
+          const {sessionId,params} = props ?? {};
+
+          return  looked(sessionId,params,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type LookedMutationResult = NonNullable<Awaited<ReturnType<typeof looked>>>
+
+    export type LookedMutationError = ErrorType<Problem>
+    export type LookedMutationVariables = {sessionId: string;params?: LookedParams}
+
+    /**
+ * @summary Takes the current live wait off the inbox without answering the agent.
+ */
+export const useLooked = <TError = ErrorType<Problem>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof looked>>, TError,LookedMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof looked>>,
+        TError,
+        LookedMutationVariables,
+        TContext
+      > => {
+      return useMutation(getLookedMutationOptions(options), queryClient);
     }

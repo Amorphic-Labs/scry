@@ -13,10 +13,11 @@ export const Inbox = zod.object({
   "detail": zod.union([zod.object({
   "harness": zod.string().describe('The harness, such as `claude-code`.'),
   "mcp_server": zod.string().nullable().describe('That call\'s MCP server; null for a call to no MCP server.'),
+  "question": zod.string().nullish().describe('First question, when available and readable.'),
   "tool": zod.string().nullable().describe('The tool call it waits for, by the name tool semantics gives it; null when unpaired.'),
   "tool_kind": zod.union([zod.enum(['builtin', 'mcp', 'skill', 'subagent']).describe('That call\'s kind; null when unpaired.'),zod.null()]),
   "turn_id": zod.string().nullable().describe('The turn it waits in; null when its harness keys it on the session alone (Codex).'),
-  "wait_kind": zod.enum(['permission', 'user_input']).describe('What the person is waited on for.')
+  "wait_kind": zod.enum(['permission', 'user_input', 'hit_limit', 'went_on']).describe('What the person is waited on for.')
 }).describe('A session waiting on a person.').and(zod.object({
   "kind": zod.enum(['wait'])
 })).describe('A session waiting on a person.'),zod.object({
@@ -124,7 +125,8 @@ export const Inbox = zod.object({
   "kind": zod.enum(['session', 'turn', 'call', 'tool', 'mcp_server', 'skill', 'monitor', 'harness', 'hook']).describe('Its kind.')
 }).describe('What an inbox item is about: a kind and its id within the kind, as a mute names it.')).describe('What it is about, each a subject a mute can name: an alert\'s monitor or a wait\'s tool,\nthen the session it happened in, if any.'),
   "title": zod.string().describe('A line naming it, from metadata only.')
-}).describe('One thing in the inbox.')).describe('Open items first, then by opening time, newest first.')
+}).describe('One thing in the inbox.')).describe('Open items first, then by opening time, newest first.'),
+  "wait_coverage": zod.string().nullish().describe('Which waits this server can see. An empty list does not imply every agent is free.')
 }).describe('The inbox: the waits open now and the alerts that fired, every open one and at most the 200\nthat resolved in the range most recently.')
 
 export type Inbox = zod.input<typeof Inbox>;

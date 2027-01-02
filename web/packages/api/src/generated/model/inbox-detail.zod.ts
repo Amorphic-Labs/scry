@@ -10,10 +10,11 @@ import * as zod from 'zod';
 export const InboxDetail = zod.union([zod.object({
   "harness": zod.string().describe('The harness, such as `claude-code`.'),
   "mcp_server": zod.string().nullable().describe('That call\'s MCP server; null for a call to no MCP server.'),
+  "question": zod.string().nullish().describe('First question, when available and readable.'),
   "tool": zod.string().nullable().describe('The tool call it waits for, by the name tool semantics gives it; null when unpaired.'),
   "tool_kind": zod.union([zod.enum(['builtin', 'mcp', 'skill', 'subagent']).describe('That call\'s kind; null when unpaired.'),zod.null()]),
   "turn_id": zod.string().nullable().describe('The turn it waits in; null when its harness keys it on the session alone (Codex).'),
-  "wait_kind": zod.enum(['permission', 'user_input']).describe('What the person is waited on for.')
+  "wait_kind": zod.enum(['permission', 'user_input', 'hit_limit', 'went_on']).describe('What the person is waited on for.')
 }).describe('A session waiting on a person.').and(zod.object({
   "kind": zod.enum(['wait'])
 })).describe('A session waiting on a person.'),zod.object({

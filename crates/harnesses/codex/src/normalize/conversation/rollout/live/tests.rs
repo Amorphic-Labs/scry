@@ -84,8 +84,15 @@ fn only_an_asynchronous_question_outlasts_the_turn() {
     for name in ["request_user_input", "request_user_input_async"] {
         feed(
             &mut file,
-            json!({"type":"response_item","payload":{"type":"function_call","name":name,"call_id":"call"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","name":name,"call_id":"call",
+                "arguments":json!({"questions":[{"question":"Which file?"}]}).to_string()}}),
         );
+        if name == "request_user_input" {
+            assert_eq!(
+                file.question(&state_after_write(&file)),
+                Some("Which file?")
+            );
+        }
         assert_eq!(
             matches!(state_after_write(&file), SessionState::AskedQuestion { .. }),
             name == "request_user_input"
