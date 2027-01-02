@@ -18,7 +18,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::{ListRange, Params, RangeParams};
 use crate::caller::Caller;
-use crate::counter::Counted;
+use crate::counter::{Counted, UsageRead};
 use crate::metrics::{
     Interface, compile_problem, invalid, parse_filter, parse_time_zone, set_once,
 };
@@ -129,12 +129,10 @@ impl UsageTotalParams {
         for (name, value) in pairs {
             match name.as_str() {
                 "from" | "to" => (), // Parsed by ListRange.
-                "table" if value.bytes().all(|byte| byte.is_ascii_digit()) => set_once(
+                "table" => set_once(
                     &mut params.table,
                     &name,
-                    value
-                        .parse()
-                        .map_err(|_| invalid("invalid table number".into()))?,
+                    crate::metrics::parse_table(&value)?,
                 )?,
                 "bucket" if value == "1d" => set_once(&mut params.bucket, &name, value)?,
                 "time_zone" => set_once(
@@ -316,13 +314,7 @@ pub(crate) async fn usage_total(
             .map_err(|error| compile_problem(&error, &shape, Interface::Api, RangeNames::RANGE))?;
     }
     let tenant = app.reader_tenant(caller).await?;
-    let counter = app
-        .counters
-        .get(tenant)
-        .ok_or_else(|| Problem::busy("Usage is loading.".into(), Duration::from_secs(1)))?;
-    let pinned = params.table.is_some();
-    let counted = counter.at(params.table)?;
-    let number = counted.number;
+    let (counted, read) = UsageRead::start(&app, tenant, params.table)?;
     let permit = Arc::clone(&app.usage_reads)
         .try_acquire_owned()
         .map_err(|_| Problem::busy("Usage readers are busy.".into(), Duration::from_secs(1)))?;
@@ -349,20 +341,11 @@ pub(crate) async fn usage_total(
     );
     let ((total, days), permit) = sum?;
     let mut unread = unread?;
-    let check = async || {
-        let state = app
-            .stores
-            .postgres
-            .usage_state(tenant)
-            .await
-            .map_err(Problem::internal)?;
-        counter.check_read(number, pinned, state.as_ref())
-    };
-    unread.pending = check().await? || counter.is_pending();
+    unread.pending = read.check(&app).await?;
     let response = run_off_workers(move || {
         let _permit = permit;
         let body = Json(UsageTotal {
-            table: number.to_string(),
+            table: read.number.to_string(),
             total,
             days,
             unread,
@@ -371,7 +354,7 @@ pub(crate) async fn usage_total(
     })
     .await;
     // A purge on another server can also finish while the response is encoded.
-    check().await?;
+    read.check(&app).await?;
     Ok(response)
 }
 
@@ -455,7 +438,7 @@ mod tests {
                         position: None,
                         id,
                         model: Some(model.parse().expect("model")),
-                        tokens: Some(Tokens([1_000_001, 2, 3, 4, 5, 0])),
+                        tokens: Some(Tokens::from([1_000_001, 2, 3, 4, 5, 0])),
                         reasoning: 3,
                         parts: Box::default(),
                         is_finished: true,
@@ -478,10 +461,14 @@ mod tests {
             person_id: "person".into(),
             billing_kind: "included".into(),
             started_by: "harness".into(),
+            call_model: None,
+            speed: None,
+            service_tier: None,
         };
         Counted {
             number: 1,
             table: scry_count::count(&lists, PriceBook::built_in()),
+            aborted: Arc::default(),
             classes: BTreeMap::from([(ClassId(1), class)]),
             harnesses: Arc::new(BTreeMap::from([
                 (first, "claude-code".into()),

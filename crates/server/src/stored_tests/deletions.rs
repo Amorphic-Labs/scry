@@ -705,6 +705,7 @@ async fn a_purge_revokes_every_number_even_when_it_keeps_the_usage() {
             send(&peer, "GET", range, None).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
+        assert_no_stale_usage(&peer, pinned.number).await;
         let after = inputs.tick(&app, r.tenant_id()).await;
         assert_eq!(
             peer_inputs.tick(&peer, r.tenant_id()).await.table,
@@ -724,6 +725,27 @@ async fn a_purge_revokes_every_number_even_when_it_keeps_the_usage() {
                 .table
         );
     }
+}
+
+async fn assert_no_stale_usage(peer: &Arc<App>, table: u64) {
+    let range = "from=2026-01-01T00:00:00Z&to=2026-01-03T00:00:00Z";
+    for route in ["metrics/scry.tokens", "usage/figures"] {
+        let latest = format!("/api/v0/{route}?{range}&bucket=1d");
+        let pinned = format!("{latest}&table={table}");
+        let (status, _, body) = send(peer, "GET", &pinned, None).await;
+        assert_eq!(status, StatusCode::GONE, "{route}: {body}");
+        assert_eq!(body["type"], "/problems/table-gone");
+        let (status, _, body) = send(peer, "GET", &latest, None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{route}: {body}");
+    }
+    let query = serde_json::json!({
+        "query": {"source": "metric", "metric_id": "scry.tokens", "value_name": "tokens", "filters": []},
+        "group_by": [],
+        "range_start": "2026-01-01T00:00:00Z",
+        "range_end": "2026-01-03T00:00:00Z"
+    });
+    let (status, _, body) = send(peer, "POST", "/api/v0/query", Some(&query.to_string())).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }
 
 #[tokio::test]

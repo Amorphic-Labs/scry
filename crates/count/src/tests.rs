@@ -35,7 +35,7 @@ fn call(n: u32) -> ModelCallLine {
             message: 1,
         },
         model: Some("claude-haiku-5-5".parse().expect("model")),
-        tokens: Some(Tokens([10, n % 140_000, 200, 40, 100, 0])),
+        tokens: Some(Tokens::from([10, n % 140_000, 200, 40, 100, 0])),
         reasoning: n % 101,
         parts: Box::default(),
         is_finished: true,
@@ -402,7 +402,7 @@ fn usage() -> Vec<Case> {
             holder,
             at,
             Held::Model(ModelCallLine {
-                tokens: Some(Tokens([input, 0, 0, 0, output, 0])),
+                tokens: Some(Tokens::from([input, 0, 0, 0, output, 0])),
                 is_finished,
                 origin: if holder == 1 {
                     LineOrigin::Own
@@ -553,7 +553,7 @@ proptest::proptest! {
                 3 | 4 => Held::Tool { id: call(id).id.event(), is_copied: kind == 4 },
                 _ => Held::Model(ModelCallLine { is_finished: kind == 5,
                     origin: if kind == 6 { copy(2) } else { LineOrigin::Own },
-                    tokens: Some(Tokens([id,kind,0,0,kind,id])), ..call(id) }),
+                    tokens: Some(Tokens::from([id,kind,0,0,kind,id])), ..call(id) }),
             };
             parts[batch].push(line(1, at, holds));
         }
@@ -663,10 +663,10 @@ fn facts_iterations_remainders_and_partial_quarters_add_up() {
             900,
             ModelCallLine {
                 parts: vec![
-                    (None, Tokens([1, 0, 0, 0, 0, 0])),
+                    (None, Tokens::from([1, 0, 0, 0, 0, 0])),
                     (
                         Some("claude-opus-5-5".parse().expect("model")),
-                        Tokens([1, 0, 0, 0, 0, 0]),
+                        Tokens::from([1, 0, 0, 0, 0, 0]),
                     ),
                 ]
                 .into(),
@@ -677,7 +677,7 @@ fn facts_iterations_remainders_and_partial_quarters_add_up() {
         (
             1800,
             ModelCallLine {
-                tokens: Some(Tokens([100_001, 0, 0, 0, 0, 0])),
+                tokens: Some(Tokens::from([100_001, 0, 0, 0, 0, 0])),
                 source: UsageSource::Unlisted,
                 ..call(4)
             },
@@ -767,7 +767,7 @@ fn a_missing_subagent_parent_falls_back_to_the_launching_tool() {
 
 #[test]
 fn a_wide_reading_is_lossless_even_when_unpriced() {
-    let tokens = Tokens([70_000, u32::MAX, 90_000, 0, 123_456, 42]);
+    let tokens = Tokens::from([70_000, u32::MAX, 90_000, 0, 123_456, 42]);
     let reply = ModelCallLine {
         tokens: Some(tokens),
         reasoning: 99_999,
@@ -795,6 +795,34 @@ fn classified(record: CallLine, class: u32) -> Arc<CallList> {
     list.set_facts(&CallFacts::from([(id, ClassId(class))]))
         .expect("one class");
     list
+}
+
+#[test]
+fn linked_telemetry_supplies_the_model_and_speed_without_rewriting_the_transcript() {
+    let lists = [classified(held(1, 1), 2)];
+    let book = PriceBook::built_in();
+    let before = count(&lists, book);
+    let linked = LinkedModel {
+        model: Some("claude-opus-5-5".parse().expect("a model")),
+        speed: Some(scry_schema::Speed::Fast),
+        service_tier: Some("priority".parse().expect("a service tier")),
+    };
+    let mut after = count_with_links(&lists, book, &[(ClassId(2), linked)].into());
+    after.reuse(&before);
+    let calls = after.calls(session(1));
+    assert_eq!(
+        calls[0].cell.model.as_ref().expect("model").as_str(),
+        "claude-opus-5-5"
+    );
+    assert_eq!(calls[0].call_model, calls[0].cell.model.as_ref());
+    assert_ne!(calls[0].cell.model, before.calls(session(1))[0].cell.model);
+    assert_eq!(calls[0].cell.speed, Some(scry_schema::Speed::Fast));
+    assert_eq!(
+        calls[0].cell.service_tier.as_ref().expect("tier").as_str(),
+        "priority"
+    );
+    assert_eq!(before.calls(session(1))[0].cell.speed, None);
+    assert_eq!(calls[0].sum.tokens, before.calls(session(1))[0].sum.tokens);
 }
 
 #[test]
@@ -835,7 +863,7 @@ fn the_owner_and_the_fullest_reply_can_each_supply_the_class() {
         let partial = version(1, 0, |r| r.is_finished = false);
         let full = version(2, 1, |r| {
             r.origin = copy(1);
-            r.tokens = Some(Tokens([100, 0, 0, 0, 0, 0]));
+            r.tokens = Some(Tokens::from([100, 0, 0, 0, 0, 0]));
         });
         let lists = [classified(full, fork), classified(partial, owner)];
         let table = count(&lists, PriceBook::built_in());
@@ -866,7 +894,7 @@ proptest::proptest! {
         let single = count(std::slice::from_ref(&merged), PriceBook::built_in());
         assert_eq!(single.calls(session(1))[0].cell.class, ClassId(best));
         assert_eq!(single.marks(session(1)).expect("holder").disagree, u64::from(conflict));
-        let late = version(1, 1, |r| r.tokens = Some(Tokens([100, 1, 200, 40, 100, 0])));
+        let late = version(1, 1, |r| r.tokens = Some(Tokens::from([100, 1, 200, 40, 100, 0])));
         let reread = Arc::new(joined(&[late, held(1, 2)]));
         let counted = count(&[merged, reread], PriceBook::built_in());
         let calls = counted.calls(session(1));
@@ -1037,7 +1065,7 @@ fn compare_iteration_counts_even_when_top_level_usage_is_missing() {
     let iterations = |holder, at, input| {
         version(holder, at, |r| {
             r.parts = vec![
-                (None, Tokens([input, 0, 0, 0, 0, 0])),
+                (None, Tokens::from([input, 0, 0, 0, 0, 0])),
                 (None, Tokens::default()),
             ]
             .into();
@@ -1121,7 +1149,7 @@ proptest::proptest! {
         for (kind, id, n, batch) in records {
             let mut reply = call(id);
             reply.reasoning = n;
-            reply.tokens = Some(Tokens([0,n,0,0,n,0]));
+            reply.tokens = Some(Tokens::from([0,n,0,0,n,0]));
             reply.is_finished = n % 3 == 0;
             reply.origin = match kind {
                 2 => copy(5),
@@ -1186,7 +1214,7 @@ fn local_hours_days_models_projects_and_sessions_keep_exact_money() {
     let mut lists = Vec::new();
     for n in 0..300 {
         let mut reply = call(n);
-        reply.tokens = Some(Tokens([1, 0, 0, 0, 0, 0]));
+        reply.tokens = Some(Tokens::from([1, 0, 0, 0, 0, 0]));
         reply.reasoning = 0;
         if n % 3 == 2 {
             reply.model = Some("claude-opus-5-5".parse().expect("model"));

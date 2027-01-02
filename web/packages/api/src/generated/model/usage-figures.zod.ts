@@ -77,6 +77,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -106,6 +107,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -133,6 +135,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -162,6 +165,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -189,6 +193,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -217,6 +222,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -245,6 +251,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -272,6 +279,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -301,6 +309,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -330,6 +339,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -357,6 +367,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -386,6 +397,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -413,6 +425,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -441,6 +454,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -469,6 +483,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -496,6 +511,7 @@ export const UsageFigures = zod.object({
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
 }).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
+  "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "values": zod.array(zod.object({
   "description": zod.string().describe('What it is, naming its aggregate, such as `p95 of request duration over calls`.'),
@@ -508,7 +524,8 @@ export const UsageFigures = zod.object({
 }).describe('Its answers over the range.'),
   "metric": zod.string().describe('The id of the figure\'s metric.')
 }).describe('One headline figure\'s answers.')).describe('One per figure, in the page\'s order: `usage.cost_estimated`, `scry.tokens`,\n`usage.calls`, `usage.sessions` and `usage.cache_read_share`; then `usage.unpriced_tokens`,\nthe tokens by model that the first leaves out, which has no series when it leaves out none.'),
-  "first_line_at": zod.iso.datetime({"offset":true}).nullable().describe('When the tenant\'s earliest stored call line happened, so a figure with nothing in the\ncompared range can say whether scry held anything then; null when neither range holds a\ncall.')
+  "first_line_at": zod.iso.datetime({"offset":true}).nullable().describe('When the tenant\'s earliest stored call line happened, so a figure with nothing in the\ncompared range can say whether scry held anything then; null when neither range holds a\ncall.'),
+  "table": zod.string().describe('The numbered table used for every figure and period.')
 }).describe('The Usage page\'s headline figures, each answered as `GET /api/v0/metrics/{metric_id}`\nanswers its metric with every dimension kept, every series on one page.')
 
 export type UsageFigures = zod.input<typeof UsageFigures>;

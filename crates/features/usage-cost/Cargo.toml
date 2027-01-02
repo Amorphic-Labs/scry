@@ -22,6 +22,8 @@ proptest.workspace = true
 scry-query = { workspace = true, features = ["test-util"] }
 # The integration tests use `test_util`.
 scry-store = { workspace = true, features = ["test-util"] }
+# The SQL comparison reads Float64 ratios through JSON. Preserve the exact value.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tokio = { workspace = true, features = ["rt"] }
 
 [lints]

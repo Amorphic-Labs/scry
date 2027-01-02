@@ -126,6 +126,14 @@ mod tests {
             page: Page::default(),
         };
         for def in registry().expect("valid definitions").iter() {
+            if matches!(def.source, scry_query::MetricSource::Counted(_)) {
+                def.series_limit(&query).expect("valid request");
+                assert_eq!(
+                    def.compile(&query).unwrap_err(),
+                    scry_query::CompileError::NoSql
+                );
+                continue;
+            }
             let compiled = def.compile(&query).expect("no filters");
             if let Err(err) = clickhouse.fetch(&compiled.query).await {
                 panic!("metric {} doesn't run: {err:?}", def.id);

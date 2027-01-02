@@ -22,11 +22,16 @@ export function metricPagesQueryOptions(
     ...getMetricQueryOptions(metricId, params, { query: { queryKey } }),
     queryFn: async ({ signal }) => {
       let page = await metric(metricId, params, { signal });
+      const table = page.data.table;
       const series = [...page.data.series];
       while (page.data.next_page_token !== null) {
         const pageToken = page.data.next_page_token;
         // oxlint-disable-next-line no-await-in-loop -- each page's token comes from the page before
-        page = await metric(metricId, { ...params, page_token: pageToken }, { signal });
+        page = await metric(
+          metricId,
+          { ...params, ...(table == null ? {} : { table }), page_token: pageToken },
+          { signal },
+        );
         series.push(...page.data.series);
       }
       return { ...page, data: { ...page.data, series } };

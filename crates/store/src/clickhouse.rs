@@ -2925,7 +2925,7 @@ impl ClickHouse {
         clippy::significant_drop_tightening,
         reason = "the reader turn is held until the query has run"
     )]
-    async fn fetch_read<R: DeserializeOwned>(
+    pub async fn fetch_read<R: DeserializeOwned>(
         &self,
         pool: ReaderPool,
         query: &CompiledQuery<R>,
@@ -4992,8 +4992,8 @@ mod tests {
     #[ignore = "needs the services"]
     async fn a_compiled_metric_reads_in_fill_order_with_its_filled_rows_dimensions() {
         use scry_query::{
-            Dimension, EmptyBucket, MetricDef, MetricQuery, MetricRow, MetricUnit, MetricValue,
-            Records, TimeRange,
+            Dimension, EmptyBucket, MetricDef, MetricQuery, MetricRow, MetricSource, MetricUnit,
+            MetricValue, TimeRange,
         };
 
         let ch = test_util::TestStores::migrated_for(&[crate::core_migrations()])
@@ -5026,7 +5026,7 @@ mod tests {
                 class: scry_schema::DataClass::Meta,
                 is_required: false,
             }]),
-            records: Records(records.into()),
+            source: MetricSource::Sql(records.into()),
             values: Box::new([
                 value("total", "toFloat64(sum(n))", true, EmptyBucket::Zero),
                 value("largest", "maxOrNull(n)", false, EmptyBucket::Gap),

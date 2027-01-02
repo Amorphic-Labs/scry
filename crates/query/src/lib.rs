@@ -43,14 +43,14 @@ pub use message_sql::{
     TOOL_INPUT_PICK, TOOL_RESULT_PICK, messages_sql, session_messages_sql, shown_message_sql,
 };
 pub use metric::{
-    Aggregate, BUCKETS_MAX, ColumnName, CompileError, CompiledMetric, CompiledQuery,
+    Aggregate, BUCKETS_MAX, ColumnName, CompileError, CompiledMetric, CompiledQuery, CountedMetric,
     DEFAULT_PAGE_SIZE, Dimension, DimensionFilter, EmptyBucket, InvalidIdentifierError,
     InvalidMetricError, InvalidPageSizeError, InvalidRegistryError, MetricDef, MetricPage,
-    MetricQuery, MetricRow, MetricUnit, MetricValue, MonitorParameter, MonitorStatement,
-    PAGE_SIZE_MAX, POINTS_MAX, Page, PageSize, Param, ParamValue, Percentile, QueryShape,
-    RANGE_END_SQL, RANGE_START_SQL, Records, Registry, SortDirection, Statement, TENANT_PARAM_SQL,
-    TENANT_SQL, TableOrder, TenantCondition, dimension_column_sql, tenant_and_range_sql,
-    ts_in_range_sql,
+    MetricQuery, MetricRow, MetricSource, MetricUnit, MetricValue, MonitorParameter,
+    MonitorStatement, PAGE_SIZE_MAX, POINTS_MAX, Page, PageSize, Param, ParamValue, Percentile,
+    QueryShape, RANGE_END_SQL, RANGE_START_SQL, Registry, SortDirection, Statement,
+    TENANT_PARAM_SQL, TENANT_SQL, TableOrder, TenantCondition, dimension_column_sql,
+    tenant_and_range_sql, ts_in_range_sql,
 };
 pub use project::{project_params, project_sql};
 pub use range::{

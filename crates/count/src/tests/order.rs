@@ -56,7 +56,7 @@ fn source_offsets_fit_alongside_billing_classes_and_tools() {
 fn reply(file: u8, offset: u64, output: u32) -> CallLine {
     let mut reply = call(1);
     reply.position = Some((EventId::from_bytes([file; 16]), offset));
-    reply.tokens = Some(Tokens([1, 0, 0, 0, output, 0]));
+    reply.tokens = Some(Tokens::from([1, 0, 0, 0, output, 0]));
     line(1, i64::from(output), Held::Model(reply))
 }
 

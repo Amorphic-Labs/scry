@@ -12,6 +12,7 @@ export const metricParamsLimitMax = 1000;
 
 
 export const MetricParams = zod.object({
+  "table": zod.string().optional(),
   "from": zod.iso.datetime({"offset":true}),
   "to": zod.iso.datetime({"offset":true}),
   "bucket": zod.string().regex(metricParamsBucketRegExp).optional(),

@@ -97,7 +97,7 @@ test("Home keeps the age of Usage's figures and leaves the comparison in Usage a
   const paired = {
     status: 200 as const,
     headers: new Headers(),
-    data: { first_line_at: null, figures: [{ ...figure, compared: figure.current }] },
+    data: { table: "1", first_line_at: null, figures: [{ ...figure, compared: figure.current }] },
   };
   const updatedAt = now - 10_000;
   client.setQueryData(usage.queryKey, paired, { updatedAt });
@@ -203,6 +203,7 @@ test("Home counts cache reads only in Total tokens and uses the overall Cache hi
           compared: null,
         },
       ],
+      table: "1",
       first_line_at: null,
     }),
     getListSessionsMockHandler({
@@ -283,6 +284,7 @@ test("Home's session count is the count of the list it links to, not of subagent
           },
         },
       ],
+      table: "1",
       first_line_at: null,
     }),
     getListSessionsMockHandler({
@@ -363,6 +365,7 @@ test.each([
           },
         },
       ],
+      table: "1",
       first_line_at: null,
     }),
     getListSessionsMockHandler({

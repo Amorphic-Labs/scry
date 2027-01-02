@@ -22,7 +22,7 @@ fn a_daily_total_needs_both_readings_on_that_local_day() {
                 offset: u64::from(i) + 1,
             },
             model: Some("claude-haiku-5-5".parse().expect("model")),
-            tokens: Some(Tokens([tokens, 0, 0, 0, 0, 0])),
+            tokens: Some(Tokens::from([tokens, 0, 0, 0, 0, 0])),
             reasoning: 0,
             parts: Box::default(),
             is_finished: true,

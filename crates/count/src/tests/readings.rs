@@ -12,7 +12,7 @@ fn reading(file: u8, offset: u64, input: u32) -> CallLine {
                 offset,
             },
             position: Some((EventId::from_bytes([file; 16]), offset)),
-            tokens: Some(Tokens([input, 0, 0, 0, 0, 0])),
+            tokens: Some(Tokens::from([input, 0, 0, 0, 0, 0])),
             reasoning: 0,
             source: UsageSource::Unlisted,
             ..call(0)
@@ -38,7 +38,7 @@ fn a_reply_and_its_summary_count_once_in_every_delivery_order() {
         let mut reply = call(seed);
         // Some summaries report only input. The reply still proves its output.
         let output = rng.random_range(0..100);
-        reply.tokens = Some(Tokens([listed, 0, 0, 0, output, 0]));
+        reply.tokens = Some(Tokens::from([listed, 0, 0, 0, output, 0]));
         reply.position = Some((EventId::from_bytes([1; 16]), 10));
         reply.reasoning = 0;
         let at = rng.random_range(0..5000);

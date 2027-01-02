@@ -170,7 +170,8 @@ fn only_request_events_count_usage_and_they_join_by_index() {
         [(
             call.header.event_id,
             call.step.start_time,
-            Some(scry_count::Tokens([20, 100, 0, 0, 20, 5])),
+            scry_count::Tokens::from_readings([Some(20), Some(100), None, None, Some(20), Some(5)])
+                .expect("readings"),
             7
         )]
     );
@@ -427,7 +428,11 @@ fn calls_keep_the_unknown_cache_lifetime_and_the_original_tool_id() {
     let Held::Model(call) = &lines[0].holds else {
         panic!("model")
     };
-    assert_eq!(call.tokens, Some(Tokens([20, 100, 0, 0, 20, 5])));
+    assert_eq!(
+        call.tokens,
+        Tokens::from_readings([Some(20), Some(100), None, None, Some(20), Some(5)])
+            .expect("readings")
+    );
     assert_eq!(call.reasoning, 7);
     let original = "00000000-0000-0000-0000-000000000001";
     let read = |session: &str| {

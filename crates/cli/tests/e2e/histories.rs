@@ -393,9 +393,12 @@ fn check_total(site: &Site, expected: Totals) -> u64 {
         .expect("number")
 }
 
-fn check_metrics(site: &Site, expected: Totals) {
+fn check_metrics(written: &Written, expected: Totals, table: u64) {
     let metric = |id: &str, group: &str| {
-        let answer = site.api(&format!("/api/v0/metrics/{id}?{MONTH}&group_by={group}"));
+        let answer = written.site.api(&format!(
+            "/api/v0/metrics/{id}?{MONTH}&group_by={group}&table={table}"
+        ));
+        assert_eq!(answer["table"], table.to_string());
         answer["series"]
             .as_array()
             .expect("series")
@@ -412,6 +415,23 @@ fn check_metrics(site: &Site, expected: Totals) {
             .sum::<u64>()
     };
     assert_eq!(metric("usage.calls", ""), expected.calls);
+    assert_eq!(metric("usage.coverage", "status"), expected.calls);
+    assert_eq!(metric("usage.unpriced_tokens", ""), 0);
+    assert_eq!(
+        metric("usage.sessions", ""),
+        u64::try_from(written.totals.len()).expect("session count")
+    );
+    assert_eq!(
+        metric("scry.tokens", "kind"),
+        expected.tokens.prompt() + expected.tokens.output
+    );
+    assert_eq!(
+        metric(
+            "usage.session_cost_estimated",
+            "session_id&group_by=billing_kind"
+        ),
+        expected.cost_nano_usd
+    );
     assert_eq!(
         metric("scry.tokens", ""),
         expected.tokens.prompt() + expected.tokens.output
@@ -446,8 +466,8 @@ fn the_total_agrees_with_the_histories_even_when_only_a_fork_survives() {
         written.site.start();
         written.wait_until_read();
         written.wait_for_totals("ordinary sessions and forks with their originals");
-        check_metrics(&written.site, expected);
         let next = check_total(&written.site, expected);
+        check_metrics(&written, expected, next);
         assert!(next > number);
         number = next;
         written.site.kill();
@@ -472,7 +492,9 @@ fn the_total_agrees_with_the_histories_even_when_only_a_fork_survives() {
     written.site.start();
     written.wait_until_read();
     written.wait_for_totals("the line view has only the fork's own replies");
-    check_metrics(&written.site, line_totals);
-    assert!(check_total(&written.site, expected) > number);
+    assert_eq!(line_totals.calls + 3, expected.calls);
+    let next = check_total(&written.site, expected);
+    assert!(next > number);
+    check_metrics(&written, expected, next);
     assert!(written.site.stop().success());
 }

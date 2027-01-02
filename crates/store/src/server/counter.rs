@@ -7,7 +7,9 @@ use clickhouse::Row;
 use scry_query::{
     TenantCondition, TimeRange, TimeZone, project_params, project_sql, stored_call_lines_sql,
 };
-use scry_schema::{CallCopyRow, EventId, RawTable, SessionId, TenantId};
+use scry_schema::{
+    CallCopyRow, EventId, ModelId, RawTable, ServiceTier, SessionId, Speed, TenantId,
+};
 use serde::Deserialize;
 
 use crate::clickhouse::rows::{CallCopy, id};
@@ -75,6 +77,12 @@ pub struct CallClass {
     pub billing_kind: String,
     /// Who started the turn.
     pub started_by: String,
+    /// The response model when the provider resolved a different one.
+    pub call_model: Option<ModelId>,
+    /// Served or requested speed, including the linked telemetry.
+    pub speed: Option<Speed>,
+    /// The tier in force for pricing this call.
+    pub service_tier: Option<ServiceTier>,
 }
 
 /// The subset of a tenant's lists to refresh.
@@ -112,6 +120,24 @@ impl Holders<'_> {
 }
 
 impl ClickHouse {
+    /// Failed requests whose cost is unknown have no call copy. Publish them
+    /// with the calls so coverage cannot mix generations.
+    pub async fn aborted_requests(
+        &self,
+        tenant: TenantId,
+    ) -> Result<Vec<(i64, String)>, ClickHouseError> {
+        self.client
+            .query(&format!(
+                "SELECT toUnixTimestamp64Nano(ts), toString({}) FROM core_error \
+             WHERE tenant_id = {{tenant_id:UUID}} AND is_cost_unknown ORDER BY ts, event_id",
+                scry_query::HARNESS_SQL
+            ))
+            .param("tenant_id", tenant.to_string())
+            .fetch_all()
+            .await
+            .map_err(|e| self.error(e))
+    }
+
     /// Streams one holder at a time. Repeated inserts put identical parts next to each other.
     pub async fn read_call_copies<E: std::error::Error + Send + Sync + 'static>(
         &self,
@@ -163,9 +189,14 @@ impl ClickHouse {
             person_id: String,
             billing_kind: String,
             started_by: String,
+            call_model: Option<ModelId>,
+            speed: Option<Speed>,
+            service_tier: Option<ServiceTier>,
         }
         let sql = format!(
-            "SELECT DISTINCT ?fields FROM {} ORDER BY session_id, llm_call_id, account, account_kind, person_id, billing_kind, started_by",
+            "SELECT DISTINCT ?fields FROM (SELECT * REPLACE (nullIf(call_model, '') AS call_model, nullIf(speed, '') AS speed, \
+                nullIf(service_tier, '') AS service_tier) FROM {}) \
+             ORDER BY session_id, llm_call_id, account, account_kind, person_id, billing_kind, started_by, call_model, speed, service_tier",
             stored_call_lines_sql(TenantCondition::Bound, &holders.condition())
         );
         let mut rows = holders
@@ -182,6 +213,9 @@ impl ClickHouse {
                     person_id: fact.person_id,
                     billing_kind: fact.billing_kind,
                     started_by: fact.started_by,
+                    call_model: fact.call_model,
+                    speed: fact.speed,
+                    service_tier: fact.service_tier,
                 },
             );
         }

@@ -343,13 +343,13 @@ impl Scan {
         &self,
         records: Vec<RawRecord>,
         purge_reach: PurgeReach,
-    ) -> (MappedRange, Vec<scry_schema::CallCopyRow>) {
+    ) -> (MappedRange, crate::counter::ScanInput) {
         let counters = self.counters.clone();
         let (normalizers, harness) = (self.normalizers.clone(), self.harness.clone());
         run_off_workers(move || {
             let mapped =
                 MappedRange::from_records(&normalizers, harness.as_deref(), &records, &purge_reach);
-            let copies = counters.copies(&mapped.tables);
+            let copies = counters.input(&mapped.tables);
             (mapped, copies)
         })
         .await

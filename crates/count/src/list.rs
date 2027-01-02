@@ -125,7 +125,7 @@ pub(crate) struct Detail {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Reading {
-    Inline,
+    Inline([bool; 6]),
     Missing,
     Wide(Tokens),
 }
@@ -169,10 +169,10 @@ impl Row {
         match detail.tokens {
             Reading::Missing => None,
             Reading::Wide(tokens) => Some(tokens),
-            Reading::Inline => {
+            Reading::Inline(known) => {
                 let [input, short, long, output] = self.counts.map(u32::from);
                 let read = u32::from(self.read) | (u32::from(detail.read_high) << 16);
-                Some(Tokens([input, read, short, long, output, 0]))
+                Some(Tokens([input, read, short, long, output, 0], known))
             }
         }
     }
@@ -222,7 +222,7 @@ impl Row {
         };
         let tokens = match tokens {
             None => Reading::Missing,
-            Some(Tokens([input, read, short, long, output, 0]))
+            Some(Tokens([input, read, short, long, output, 0], known))
                 if let [Ok(input), Ok(short), Ok(long), Ok(output)] =
                     [input, short, long, output].map(u16::try_from) =>
             {
@@ -230,7 +230,7 @@ impl Row {
                 let [a, b, c, d] = read.to_le_bytes();
                 row.read = u16::from_le_bytes([a, b]);
                 read_high = u16::from_le_bytes([c, d]);
-                Reading::Inline
+                Reading::Inline(known)
             }
             Some(tokens) => Reading::Wide(tokens),
         };

@@ -707,7 +707,11 @@ mod tests {
             call.tokens
         };
         assert_eq!(read("null"), None);
-        assert_eq!(read("0"), Some(scry_count::Tokens::default()));
+        assert_eq!(
+            read("0"),
+            scry_count::Tokens::from_readings([None, None, None, None, Some(0), None])
+                .expect("zero")
+        );
     }
 
     proptest! {

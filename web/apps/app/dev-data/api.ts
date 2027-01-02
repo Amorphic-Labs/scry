@@ -223,7 +223,7 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   ],
   ["GET", /^\/api\/v0\/metrics$/, () => ({ body: METRIC_LIST })],
   ["GET", new RegExp(`^/api/v0/metrics/${ID}$`), metricRead],
-  ["POST", /^\/api\/v0\/metrics\/compile$/, ({ body }) => ({ body: compiledSql(body) })],
+  ["POST", /^\/api\/v0\/metrics\/compile$/, ({ body }) => compileMetric(body)],
   ["GET", /^\/api\/v0\/schema$/, () => ({ body: SQL_SCHEMA })],
   ["POST", /^\/api\/v0\/query$/, queryResult],
   ["POST", /^\/api\/v0\/monitors\/backtest$/, backtestResult],
@@ -435,6 +435,47 @@ function bodyRecord(body: unknown): Record<string, unknown> {
     : {};
 }
 
+const COUNTED = new Set([
+  "scry.tokens",
+  "usage.calls",
+  "usage.sessions",
+  "usage.cost_estimated",
+  "usage.session_cost_estimated",
+  "usage.unpriced_tokens",
+  "usage.coverage",
+  "usage.cache_read_share",
+  "usage.cache_misses_after_idle",
+  "usage.cache_rebuild_cost",
+]);
+
+function tableProblem(search: URLSearchParams, counted: boolean): HandlerResult | null {
+  const [digits = "1", extra] = search.getAll("table");
+  const table = /^\d+$/.test(digits) ? BigInt(digits) : null;
+  if (
+    (!counted && search.has("table")) ||
+    extra !== undefined ||
+    table === null ||
+    table >= 2n ** 64n
+  ) {
+    return {
+      status: 400,
+      body: problem(400, "Invalid request", "/problems/invalid-request", "invalid table number"),
+    };
+  }
+  if (table !== 1n) {
+    return {
+      status: 410,
+      body: problem(
+        410,
+        "Usage table gone",
+        "/problems/table-gone",
+        "Read the latest usage without `table`, then refresh the view with the returned number.",
+      ),
+    };
+  }
+  return null;
+}
+
 function metricRead({ world, url, params }: RouteInput): HandlerResult {
   const { fromMs, toMs } = rangeOf(url, world);
   const search = url.searchParams;
@@ -459,7 +500,12 @@ function metricRead({ world, url, params }: RouteInput): HandlerResult {
     offset: Number(search.get("page_token") ?? "0") || 0,
   };
   const response = readMetric(world, request);
-  if (!("failed" in response)) return { body: response };
+  if (!("failed" in response)) {
+    const counted = COUNTED.has(request.metricId);
+    return (
+      tableProblem(search, counted) ?? { body: counted ? { ...response, table: "1" } : response }
+    );
+  }
   return response.failed === "unknown-metric"
     ? NOT_FOUND
     : {
@@ -471,6 +517,25 @@ function metricRead({ world, url, params }: RouteInput): HandlerResult {
           `no dimension ${response.dimension} on ${request.metricId}`,
         ),
       };
+}
+
+function compileMetric(body: unknown): HandlerResult {
+  const query = bodyRecord(bodyRecord(body)["query"]);
+  if (COUNTED.has(textField(query, "metric_id"))) {
+    return {
+      status: 422,
+      body: {
+        ...problem(422, "Validation failed", "/problems/validation", null),
+        errors: [
+          {
+            field: "/query/metric_id",
+            message: "this metric reads the usage count and has no SQL. Use a metric query instead",
+          },
+        ],
+      },
+    };
+  }
+  return { body: compiledSql(body) };
 }
 
 function compiledSql(body: unknown): unknown {
@@ -1261,25 +1326,8 @@ function usageSum(facts: readonly Fact[]): UsageSum {
 /** The data set has one fixed table. Its number pins reads for the life of the world. */
 function usageTotal({ world, url }: RouteInput): HandlerResult {
   const search = url.searchParams;
-  const [digits = "1", extra] = search.getAll("table");
-  const table = /^\d+$/.test(digits) ? BigInt(digits) : null;
-  if (extra !== undefined || table === null || table >= 2n ** 64n) {
-    return {
-      status: 400,
-      body: problem(400, "Invalid request", "/problems/invalid-request", "invalid table number"),
-    };
-  }
-  if (table !== 1n) {
-    return {
-      status: 410,
-      body: problem(
-        410,
-        "Usage table gone",
-        "/problems/table-gone",
-        "Read the latest usage without `table`, then refresh the view with the returned number.",
-      ),
-    };
-  }
+  const invalid = tableProblem(search, true);
+  if (invalid) return invalid;
   const { fromMs, toMs } = rangeOf(url, world);
   const repository = search.get("repository")?.toLowerCase();
   const filters = search.getAll("filter");
@@ -1337,7 +1385,9 @@ function catalogMetric(metric: string): (typeof METRIC_LIST.metrics)[number] {
   return info;
 }
 
-function usageFigures({ world, url }: RouteInput): { body: unknown } {
+function usageFigures({ world, url }: RouteInput): HandlerResult {
+  const invalid = tableProblem(url.searchParams, true);
+  if (invalid !== null) return invalid;
   const search = url.searchParams;
   const { fromMs, toMs } = rangeOf(url, world);
   const comparedFromMs = Date.parse(search.get("compared_from") ?? "");
@@ -1366,7 +1416,7 @@ function usageFigures({ world, url }: RouteInput): { body: unknown } {
         offset: 0,
       });
       if ("failed" in response) throw new Error(`cannot read figure ${metric}`);
-      return response;
+      return { ...response, table: "1" };
     };
     const grouping = (by: string) => ({
       total: read([...headline, by], null),
@@ -1395,7 +1445,11 @@ function usageFigures({ world, url }: RouteInput): { body: unknown } {
         : period(metric, { fromMs: comparedFromMs, toMs: comparedToMs }),
   }));
   return {
-    body: { figures, first_line_at: world.firstLineMs === null ? null : iso(world.firstLineMs) },
+    body: {
+      table: "1",
+      figures,
+      first_line_at: world.firstLineMs === null ? null : iso(world.firstLineMs),
+    },
   };
 }
 

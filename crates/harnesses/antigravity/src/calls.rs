@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 pub(super) const STREAMS: &[CallStream] = &[CallStream {
     stream: STREAM,
-    version: 1,
+    version: 2,
     read,
 }];
 

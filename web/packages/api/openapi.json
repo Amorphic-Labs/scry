@@ -1129,6 +1129,15 @@
             }
           },
           {
+            "name": "table",
+            "in": "query",
+            "description": "Pin a counted metric to this decimal table identifier.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "from",
             "in": "query",
             "description": "The range's start, RFC 3339 with an offset; included.",
@@ -1264,6 +1273,16 @@
               }
             }
           },
+          "410": {
+            "description": "This count is gone. Read the latest and refresh the view.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "The query failed",
             "content": {
@@ -1275,7 +1294,7 @@
             }
           },
           "503": {
-            "description": "ClickHouse is busy: send the request again after its `retry_after` seconds",
+            "description": "The count is loading or readers are busy. Retry after `retry_after` seconds",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4656,7 +4675,7 @@
     "/api/v0/usage/figures": {
       "get": {
         "tags": ["usage-cost"],
-        "summary": "Answers the Usage page's headline figures over `[from, to)`, and over\n`[compared_from, compared_to)` when given, in one read of their priced lines.",
+        "summary": "Answers the Usage page's headline figures over `[from, to)`, and over\n`[compared_from, compared_to)` when given, from one numbered count.",
         "operationId": "usage_figures",
         "parameters": [
           {
@@ -4677,6 +4696,15 @@
             "schema": {
               "type": "string",
               "format": "date-time"
+            }
+          },
+          {
+            "name": "table",
+            "in": "query",
+            "description": "Pin both periods to this decimal table identifier.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -4740,6 +4768,16 @@
               }
             }
           },
+          "410": {
+            "description": "This count is gone. Read the latest and refresh the view.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "The query failed",
             "content": {
@@ -4751,7 +4789,7 @@
             }
           },
           "503": {
-            "description": "ClickHouse is busy: send the request again after its `retry_after` seconds",
+            "description": "The count is loading or readers are busy. Retry after `retry_after` seconds",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7612,6 +7650,10 @@
               "$ref": "#/components/schemas/MetricSeries"
             },
             "description": "The page's series: by their dimension values, or for a table in the table's order."
+          },
+          "table": {
+            "type": ["string", "null"],
+            "description": "Decimal table identifier for a counted metric. Pass it back on later pages."
           },
           "to": {
             "type": "string",
@@ -12832,7 +12874,7 @@
       "UsageFigures": {
         "type": "object",
         "description": "The Usage page's headline figures, each answered as `GET /api/v0/metrics/{metric_id}`\nanswers its metric with every dimension kept, every series on one page.",
-        "required": ["figures", "first_line_at"],
+        "required": ["table", "figures", "first_line_at"],
         "properties": {
           "figures": {
             "type": "array",
@@ -12845,6 +12887,10 @@
             "type": ["string", "null"],
             "format": "date-time",
             "description": "When the tenant's earliest stored call line happened, so a figure with nothing in the\ncompared range can say whether scry held anything then; null when neither range holds a\ncall."
+          },
+          "table": {
+            "type": "string",
+            "description": "The numbered table used for every figure and period."
           }
         }
       },

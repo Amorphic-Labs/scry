@@ -10,12 +10,12 @@ use serde::Deserialize;
 pub(super) const STREAMS: &[CallStream] = &[
     CallStream {
         stream: UPDATES,
-        version: 1,
+        version: 2,
         read: update,
     },
     CallStream {
         stream: OTEL,
-        version: 1,
+        version: 2,
         read: request,
     },
 ];

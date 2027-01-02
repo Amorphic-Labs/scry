@@ -102,6 +102,7 @@ function figuresOf(
       figure("scry.tokens", "tokens"),
       figure("usage.cache_read_share", "hit"),
     ],
+    table: "1",
     first_line_at: null,
   };
 }
