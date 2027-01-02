@@ -13,7 +13,7 @@ use anyhow::{Context as _, ensure};
 use chrono::{Datelike as _, Days, Local, NaiveDate};
 use clap::{Args, ValueEnum};
 use scry_count::{Cost, LAST_PRICE_CHECK, Sum};
-use scry_schema::{HarnessKind, ModelId};
+use scry_schema::{HarnessKind, ModelId, SessionId};
 use scry_store::WorktreeSlug;
 use serde::Serialize;
 
@@ -73,6 +73,7 @@ pub(crate) struct ReportArgs {
     /// `prices_checked` dates the last price check.
     /// `without_tokens` lists agents whose files
     /// lack token counts.
+    /// Optional warnings apply across all dates.
     #[arg(verbatim_doc_comment, long)]
     json: bool,
 }
@@ -106,7 +107,13 @@ impl ReportArgs {
     /// Apply an explicit zone before chrono reads the process's local zone. Replacing
     /// the process avoids mutating its environment while other threads might read it.
     pub(crate) fn set_zone(&self) -> anyhow::Result<()> {
-        let Some(zone) = &self.time_zone else {
+        let env = std::env::var("TZ").ok();
+        let Some(zone) = self.time_zone.as_deref().or_else(|| {
+            env.as_deref().map(|name| match name {
+                "" => "UTC",
+                other => other.strip_prefix(':').unwrap_or(other),
+            })
+        }) else {
             return Ok(());
         };
         let path = Path::new("/usr/share/zoneinfo").join(zone);
@@ -117,7 +124,7 @@ impl ReportArgs {
             "unknown time zone {}",
             crate::Printable(zone)
         );
-        if std::env::var("TZ").as_ref() != Ok(zone) {
+        if env.as_deref() != Some(zone) {
             let error = std::process::Command::new(std::env::current_exe()?)
                 .args(std::env::args_os().skip(1))
                 .env("TZ", zone)
@@ -239,6 +246,9 @@ struct SessionLabel {
     agent: HarnessKind,
     project: String,
     started: NaiveDate,
+    // Missing or unsafe native IDs may share a label but never a row.
+    #[serde(skip)]
+    id: SessionId,
 }
 
 #[derive(Debug, Serialize)]
@@ -264,6 +274,8 @@ struct Report {
     skipped_records: usize,
     unread_paths: usize,
     uncertain_owners: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<&'static str>,
     prices_checked: &'static str,
     without_tokens: Vec<String>,
 }
@@ -271,6 +283,7 @@ struct Report {
 impl By {
     fn group(
         self,
+        id: SessionId,
         kind: &HarnessKind,
         place: &cache::Place,
         model: &str,
@@ -287,6 +300,7 @@ impl By {
                 return (
                     native.to_owned(),
                     Some(SessionLabel {
+                        id,
                         agent: kind.clone(),
                         project: project.to_owned(),
                         started,
@@ -312,15 +326,22 @@ impl Report {
         let mut starts = BTreeMap::new();
         let mut last_day = None;
         let mut uncertain_owners = 0;
+        let mut warnings = std::collections::BTreeSet::new();
         let mut unpriced = BTreeMap::<String, u64>::new();
         // Resolve ownership across *all* files before applying any date or grouping.
         for session in history.table.sessions() {
             let (kind, place) = history.places.get(&session).expect("a place per holder");
-            uncertain_owners += history
-                .table
-                .marks(session)
-                .unwrap_or_default()
-                .owner_uncertain;
+            let marks = history.table.marks(session).unwrap_or_default();
+            uncertain_owners += marks.owner_uncertain;
+            if marks.day_uncertain != 0 {
+                warnings.insert("Some copies lack the original call date.");
+            }
+            if marks.disagree != 0 {
+                warnings.insert("Some calls have conflicting usage or billing records.");
+            }
+            if marks.copied_without_counts {
+                warnings.insert("Some copies have no counts and no original session.");
+            }
             let calls = history.table.calls(session);
             let Some(earliest) = calls.first() else {
                 continue;
@@ -358,7 +379,7 @@ impl Report {
                         call.sum.tokens.iter().sum::<u64>();
                 }
                 groups
-                    .entry(by.group(kind, place, model, day, start))
+                    .entry(by.group(session, kind, place, model, day, start))
                     .or_default()
                     .add(call.sum, first);
                 total.add(call.sum, first);
@@ -401,6 +422,7 @@ impl Report {
             skipped_records: history.skipped.values().map(Vec::len).sum(),
             unread_paths: history.unread.len(),
             uncertain_owners,
+            warnings: warnings.into_iter().collect(),
             prices_checked: LAST_PRICE_CHECK,
             without_tokens,
         }

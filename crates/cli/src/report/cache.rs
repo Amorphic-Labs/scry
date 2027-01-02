@@ -568,7 +568,6 @@ impl History {
                     || matches!(holds, Held::Model(call) if call.origin == LineOrigin::Own)
                 {
                     place.started = Some(place.started.map_or(*at, |start| start.min(*at)));
-                    break;
                 }
             }
             let mut list = CallList::new(session);

@@ -266,7 +266,11 @@ impl Report {
                 By::Session => {
                     let session = row.session.as_ref().expect("a session");
                     line.name = format!("{}  {}", date(session.started), session.project);
-                    line.suffix = format!("  {}", prefix(&self.rows, index));
+                    line.suffix = if row.name == "unknown" {
+                        format!("  unknown #{}", index + 1)
+                    } else {
+                        format!("  {}", prefix(&self.rows, index))
+                    };
                 }
                 By::Project | By::Subagent | By::Model => {}
             }
@@ -318,7 +322,7 @@ impl Report {
                 .max()
                 .unwrap_or_default()
         });
-        let mut first = usize::from(matches!(self.by, By::Model));
+        let mut first = usize::from(matches!(self.by, By::Model | By::Session));
         let mut used = widths[first..].iter().map(|w| w + 2).sum::<usize>();
         // Preserve the date and the unique ID. Shorten only the project between them.
         let minimum = lines
@@ -367,7 +371,7 @@ impl Report {
             text.push_str("The report excludes deleted and expired sessions.\n");
         }
         if self.total.sessions == 0 && self.without_tokens.is_empty() {
-            text.push_str("No usage in this period.\n");
+            text.push_str("No usage counted in this period.\n");
         }
         if let Some(day) = self.files_from {
             writeln!(text, "The files reach back to {}.", date(day)).expect("writes to String");
@@ -382,6 +386,17 @@ impl Report {
                 short(model, width.saturating_sub(before.len() + after.len()))
             )
             .expect("writes to String");
+        }
+        if (self.dates.since.is_some() || self.dates.until.is_some())
+            && (self.skipped_records != 0
+                || self.unread_paths != 0
+                || self.uncertain_owners != 0
+                || !self.warnings.is_empty())
+        {
+            text.push_str("The following gaps cover all dates.\n");
+        }
+        for warning in &self.warnings {
+            writeln!(text, "{warning}").expect("writes to String");
         }
         if self.skipped_records != 0 {
             let unit = if self.skipped_records == 1 {
@@ -429,7 +444,7 @@ impl Report {
         if self.total.priced {
             writeln!(
                 text,
-                "Costs are estimates at list prices checked on {}.",
+                "Estimates use list prices. Latest check {}.",
                 date(self.prices_checked.parse().expect("a price date"))
             )
             .expect("writes to String");

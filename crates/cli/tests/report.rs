@@ -116,6 +116,8 @@ fn every_breakdown_preserves_the_invented_calls_tokens_and_cost() {
                         // A copy with no requester leaves no evidence to pin it to one holder.
                         if case == [Trouble::InteractiveForkWithoutRequester] {
                             assert!(output["uncertain_owners"].as_u64().unwrap() > 0);
+                            let text = stdout(report(home.path()).arg("--since").arg("2000-01-01"));
+                            assert!(text.contains("gaps cover all dates"));
                             continue;
                         }
                         assert_eq!(rows.len(), expected.len(), "{harness:?} {case:?}");
@@ -215,6 +217,40 @@ fn reply(id: &str, at: &str, model: &str) -> String {
         }
     });
     format!("{line}\n")
+}
+
+#[test]
+fn unreliable_labels_never_combine_sessions_and_starts_use_the_earliest_time() {
+    let home = tempdir().unwrap();
+    let mut lines = String::new();
+    for (key, id, day) in [
+        ("a", "one bad id", 2),
+        ("b", "one bad id", 1),
+        ("c", "another bad id", 1),
+    ] {
+        let mut line: Value = serde_json::from_str(&reply(
+            key,
+            &format!("2026-01-0{day}T12:00:00Z"),
+            "claude-opus-5-5",
+        ))
+        .unwrap();
+        line["sessionId"] = json!(id);
+        writeln!(lines, "{line}").unwrap();
+    }
+    write(home.path(), Path::new(PATH), lines.as_bytes());
+    let output = json(report(home.path()).args(["--all", "--by", "session"]));
+    let rows = output["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["started"], "2026-01-01");
+        assert_eq!(row["usage"]["sessions"], 1);
+        assert_eq!(row["name"], "unknown");
+    }
+    let text = stdout(report(home.path()).args(["--all", "--by", "session"]));
+    assert!(!text.contains("Sessions"));
+    assert!(text.contains("unknown #1") && text.contains("unknown #2"));
+    let invalid = report(home.path()).env("TZ", "No/Such").output().unwrap();
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
 }
 
 #[test]
