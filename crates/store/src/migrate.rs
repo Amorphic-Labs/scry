@@ -7,7 +7,7 @@ use std::fmt;
 use scry_schema::{CoreTable, DataClass, ExtId, Migration, MigrationSet, Sha256Hash, TenantId};
 use thiserror::Error;
 
-use crate::clickhouse::{escaped, identifier, literal};
+use crate::clickhouse::{escaped, identifier, literal, refusal_code};
 use crate::postgres::{AdvisoryLock, LockKey};
 use crate::{
     ClickHouse, ClickHouseError, DatabaseName, InvalidStoredValueError, Password, Postgres,
@@ -280,12 +280,40 @@ pub(crate) async fn create_record(clickhouse: &ClickHouse) -> Result<(), Migrate
             database: clickhouse.database().clone(),
             source: e.into(),
         })?;
+    let exists = is_table(clickhouse, "migrations")
+        .await
+        .map_err(|e| MigrateError::ReadProgress(e.into()))?;
+    if exists {
+        return Ok(());
+    }
     clickhouse
         .client
         .query(CREATE_RECORD)
         .execute()
         .await
         .map_err(|e| MigrateError::CreateProgressTable(clickhouse.error(e).into()))
+}
+
+/// ClickHouse's error code for a table it doesn't hold.
+const UNKNOWN_TABLE: u32 = 60;
+
+/// Whether ClickHouse holds `table`, waiting for it to load. After a start ClickHouse answers, its
+/// health check included, before it has loaded its tables, and until then `EXISTS TABLE` and
+/// `CREATE TABLE IF NOT EXISTS` take a table for missing. Only a read waits for its table.
+pub(crate) async fn is_table(
+    clickhouse: &ClickHouse,
+    table: &str,
+) -> Result<bool, ClickHouseError> {
+    let read = clickhouse
+        .client
+        .query(&format!("SELECT 1 FROM {table} LIMIT 0"))
+        .fetch_optional::<u8>()
+        .await;
+    match read {
+        Ok(_) => Ok(true),
+        Err(e) if refusal_code(&e) == Some(UNKNOWN_TABLE) => Ok(false),
+        Err(e) => Err(clickhouse.error(e)),
+    }
 }
 
 /// The record of applied migrations, by (owner, name).
