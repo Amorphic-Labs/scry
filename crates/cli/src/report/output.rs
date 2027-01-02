@@ -363,6 +363,9 @@ impl Report {
     }
 
     fn notes(&self, text: &mut String, width: usize) {
+        if self.has_deletions {
+            text.push_str("The report excludes deleted and expired sessions.\n");
+        }
         if self.total.sessions == 0 && self.without_tokens.is_empty() {
             text.push_str("No usage in this period.\n");
         }

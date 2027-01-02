@@ -175,7 +175,7 @@ impl ReportArgs {
             reason = "calendar periods end today in the selected zone"
         )]
         let dates = self.dates(Local::now().date_naive())?;
-        let history = History::read(&roots, &site.run_dir().join("report"), &self.exclude).await?;
+        let history = History::read(&roots, &site, &self.exclude).await?;
         let text = if self.uncounted {
             output::listing(&history)
         } else {
@@ -257,6 +257,8 @@ struct Report {
     last_day: Option<NaiveDate>,
     #[serde(skip)]
     has_files: bool,
+    #[serde(skip)]
+    has_deletions: bool,
     #[serde(skip)]
     starts: BTreeMap<String, u64>,
     unpriced: BTreeMap<String, u64>,
@@ -385,6 +387,7 @@ impl Report {
         Self {
             version: 1,
             has_files: history.has_files,
+            has_deletions: history.has_deletions,
             last_day,
             starts,
             by,
@@ -435,7 +438,7 @@ mod tests {
     async fn mixed_histories_match_the_exact_table_before_and_after_caching() {
         let home = tempfile::tempdir().unwrap();
         let roots = Roots::new(home.path().to_owned(), |_| None, None);
-        let folder = home.path().join("lists");
+        let site = crate::Site::new(None, crate::Config::default(), home.path().join("state"));
         for (agent, root) in [(Harness::ClaudeCode, ".claude"), (Harness::Codex, ".codex")] {
             for seed in 0..5 {
                 for file in Invented::mixed(agent, seed).files {
@@ -445,8 +448,8 @@ mod tests {
                 }
             }
         }
-        let history = History::read(&roots, &folder, &[]).await.unwrap();
-        let warm = History::read(&roots, &folder, &[]).await.unwrap();
+        let history = History::read(&roots, &site, &[]).await.unwrap();
+        let warm = History::read(&roots, &site, &[]).await.unwrap();
         assert_eq!(history.table, warm.table);
         let all = chrono::DateTime::UNIX_EPOCH..chrono::DateTime::<chrono::Utc>::MAX_UTC;
         let sums = history.table.sum_by(all, |cell| Some(cell.session));

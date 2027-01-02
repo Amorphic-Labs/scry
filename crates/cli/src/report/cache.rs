@@ -14,8 +14,8 @@ use scry_agent::{
 };
 use scry_count::{CallLine, CallList, CallTable, Held, LineOrigin, PriceBook, count};
 use scry_pipeline::{
-    CallStream, Harness, JsonlTail, MapOutcome, Normalizer, RawRecord, Roots, RowContext,
-    SurfaceSpec, UnreadPathReason, billing_id,
+    CallStream, DeletedSessions, Harness, JsonlTail, Listed, MapOutcome, Normalizer, RawRecord,
+    Roots, RowContext, SurfaceSpec, UnreadPathReason, billing_id,
 };
 use scry_schema::{CoreRow, EventId, HarnessKind, NativeId, Owner, SessionId, UncountedReason};
 use serde::{Deserialize, Serialize};
@@ -244,6 +244,7 @@ impl Evidence {
         surface: &JsonlTail,
         stream: CallStream,
         cache: &Path,
+        deleted: &Listed,
     ) -> anyhow::Result<Option<Self>> {
         let previous = Saved::load(cache, stream.version);
         let mut added = Self::default();
@@ -253,9 +254,13 @@ impl Evidence {
                 added.visit(file, harness, surface, stream, &line);
             })
             .await;
-        let (position, evidence) = match read {
+        let (position, mut evidence) = match read {
             Err(_) => return Ok(None),
-            Ok(HistoryRead::Unchanged) => return Ok(previous.map(|p| p.evidence)),
+            Ok(HistoryRead::Unchanged) => {
+                let mut saved = previous.expect("only an existing list can be unchanged");
+                saved.evidence.forget(deleted, cache)?;
+                return Ok(Some(saved.evidence));
+            }
             Ok(HistoryRead::Replaced(position)) => (position, added),
             Ok(HistoryRead::Appended(position)) => {
                 let mut all = previous.expect("only an existing list can grow").evidence;
@@ -270,6 +275,9 @@ impl Evidence {
                 (position, all)
             }
         };
+        if evidence.forget(deleted, cache)? {
+            return Ok(Some(evidence));
+        }
         let saved = Saved {
             version: VERSION,
             reader: stream.version,
@@ -280,6 +288,19 @@ impl Evidence {
             .save(cache)
             .with_context(|| format!("cannot save {}", cache.display()))?;
         Ok(Some(saved.evidence))
+    }
+
+    // Never save a mixed file's cursor or launch metadata after removing a
+    // holder. A later take-back must read its original records again.
+    fn forget(&mut self, deleted: &Listed, cache: &Path) -> anyhow::Result<bool> {
+        if deleted.is_empty() || !self.places.keys().any(|id| deleted.get(*id).is_some()) {
+            return Ok(false);
+        }
+        files::remove_file_if_exists(cache)?;
+        self.lines.retain(|id, _| deleted.get(*id).is_none());
+        self.places.retain(|id, _| deleted.get(*id).is_none());
+        self.requested.clear();
+        Ok(true)
     }
 }
 
@@ -372,6 +393,7 @@ impl Place {
 pub(super) struct History {
     pub table: CallTable,
     pub has_files: bool,
+    pub has_deletions: bool,
     requested: BTreeMap<EventId, String>,
     pub places: BTreeMap<SessionId, (HarnessKind, Place)>,
     pub unread: BTreeMap<PathBuf, UnreadPathReason>,
@@ -382,14 +404,20 @@ pub(super) struct History {
 impl History {
     pub(super) async fn read(
         roots: &Roots,
-        folder: &Path,
+        site: &crate::Site,
         exclude: &[HarnessKind],
     ) -> anyhow::Result<Self> {
-        files::create_private_dir(folder)?;
-        // One writer, including after a killed report. Rename publishes only complete lists.
-        let lock = File::open(folder)?;
+        let journal = site.deleted_sessions_path();
+        let folder = DeletedSessions::report_dir(&journal);
+        anyhow::ensure!(!folder.is_symlink(), "the report folder must not be a link");
+        files::create_private_dir(&folder)?;
+        let lock = File::open(site.run_dir())?;
         lock.lock().context("cannot lock the report folder")?;
-        let mut history = Self::default();
+        let deleted = DeletedSessions::load(journal)?.listed().clone();
+        let mut history = Self {
+            has_deletions: !deleted.is_empty(),
+            ..Self::default()
+        };
         let mut lists = Vec::new();
         let mut active = BTreeSet::new();
         for harness in up::harnesses(&AgentConfig::default()) {
@@ -420,10 +448,20 @@ impl History {
                 history.unread.extend(files.unread);
                 // Decode two lists concurrently, keeping at most two files' read
                 // buffers. Finish both writes under the lock even if one fails.
+                history.has_files |= !files.listed.is_empty();
                 let mut files = files.listed.into_iter().peekable();
                 while files.peek().is_some() {
                     let mut pair = JoinSet::new();
                     for file in files.by_ref().take(2) {
+                        if !deleted.is_empty()
+                            && let Some(native) = harness.file_session(&file.path)
+                            && deleted
+                                .get(SessionId::derive(Owner::Harness(kind), &[&native]))
+                                .is_some()
+                        {
+                            continue;
+                        }
+                        let deleted = deleted.clone();
                         let harness = Arc::clone(&harness);
                         let surface = surface.clone();
                         let key = Sha256::new()
@@ -433,9 +471,15 @@ impl History {
                             .finalize();
                         let cache = folder.join(files::hex(&key)).with_extension("calls");
                         pair.spawn(async move {
-                            let read =
-                                Evidence::read(&file, harness.as_ref(), &surface, stream, &cache)
-                                    .await;
+                            let read = Evidence::read(
+                                &file,
+                                harness.as_ref(),
+                                &surface,
+                                stream,
+                                &cache,
+                                &deleted,
+                            )
+                            .await;
                             (file.path, cache, read)
                         });
                     }
@@ -487,7 +531,6 @@ impl History {
         if !evidence.skipped.is_empty() {
             self.skipped.insert(path, evidence.skipped);
         }
-        self.has_files = true;
         self.requested.extend(evidence.requested);
         if kind == &HarnessKind::GrokBuild {
             self.without_tokens.insert(kind.clone());

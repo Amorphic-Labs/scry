@@ -168,6 +168,12 @@ pub enum DeletedSessionsError {
 }
 
 impl DeletedSessions {
+    /// The directory of derived call lists beside this journal. A deletion
+    /// invalidates every list because one file can hold several sessions.
+    pub fn report_dir(path: &Path) -> PathBuf {
+        path.with_file_name("report")
+    }
+
     /// Reads the list at `path`, which the first deletion creates. A last line cut short by a
     /// crash is left out: its deletion never counted as done.
     pub fn load(path: PathBuf) -> Result<Self, DeletedSessionsError> {
@@ -356,6 +362,27 @@ impl Journal {
     }
 
     fn append(&mut self, path: &Path, lines: &[Line]) -> io::Result<()> {
+        // A report holds the same lock from reading the journal through saving
+        // its lists. Clear even interrupted writes before committing a deletion.
+        let dir = File::open(path.parent().unwrap_or(Path::new(".")))?;
+        dir.lock()?;
+        if lines.iter().any(|l| matches!(l.change, Change::Deleted(_))) {
+            let folder = DeletedSessions::report_dir(path);
+            if folder.try_exists()? && !folder.is_symlink() {
+                for entry in fs::read_dir(&folder)? {
+                    let file = entry?.path();
+                    if matches!(
+                        file.extension().and_then(|s| s.to_str()),
+                        Some("calls" | "new")
+                    ) && file.file_stem().is_some_and(|s| {
+                        s.len() == 64 && s.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
+                    }) {
+                        fs::remove_file(file)?;
+                    }
+                }
+                File::open(folder)?.sync_all()?;
+            }
+        }
         let first = path.with_extension("jsonl.new");
         let mut file = if self.bytes == 0 {
             new_file(&first)?
@@ -387,9 +414,7 @@ impl Journal {
             fs::rename(first, path)?;
         }
         fs::rename(temp, path.with_extension("sha256"))?;
-        if let Some(dir) = path.parent() {
-            File::open(dir)?.sync_all()?;
-        }
+        dir.sync_all()?;
         *self = Self { bytes, digest };
         Ok(())
     }

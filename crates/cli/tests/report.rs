@@ -408,6 +408,40 @@ fn days_follow_both_clock_changes_and_the_flag_overrides_the_environment() {
 }
 
 #[test]
+fn deleting_or_expiring_a_session_removes_its_lists_and_prevents_reimport() {
+    use scry_pipeline::{DeletedSession, DeletedSessions, DeletionCause};
+    use scry_schema::{HarnessKind, Owner, SessionId};
+    for cause in [DeletionCause::Asked, DeletionCause::Expired] {
+        let home = tempdir().unwrap();
+        let state = home.path().join(".local/state/scry");
+        let lists = state.join("report");
+        let line = reply("one", "2026-03-01T09:00:00Z", "claude-opus-5-5");
+        write(home.path(), Path::new(PATH), line.as_bytes());
+        let all = || json(report(home.path()).arg("--all"));
+        assert_eq!(all()["total"]["calls"], 1);
+        let list = DeletedSessions::load(state.join("deleted-sessions.jsonl")).unwrap();
+        let session_id = SessionId::derive(
+            Owner::Harness(&HarnessKind::ClaudeCode),
+            &[&"one".parse().unwrap()],
+        );
+        list.add(DeletedSession {
+            session_id,
+            harness: HarnessKind::ClaudeCode,
+            cause,
+            deleted_at: chrono::DateTime::UNIX_EPOCH,
+            keeps_usage: cause == DeletionCause::Expired,
+        })
+        .unwrap();
+        assert_eq!(fs::read_dir(&lists).unwrap().count(), 0);
+        assert_eq!(all()["total"]["calls"], 0);
+        assert_eq!(fs::read_dir(&lists).unwrap().count(), 0);
+        list.take_back(session_id, chrono::DateTime::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(all()["total"]["calls"], 1);
+    }
+}
+
+#[test]
 fn stored_lists_survive_changes_damage_and_concurrent_reports() {
     let home = tempdir().unwrap();
     let home = home.path();
