@@ -45,10 +45,18 @@ fn refuses(args: &[&str], relative: &str, bytes: &[u8]) {
         .expect("runs the command");
     let stderr = String::from_utf8(output.stderr).expect("UTF-8");
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
     assert!(!install.home.path().join("docker-ran").exists(), "{stderr}");
     assert_eq!(contents(&state), before, "{stderr}");
-    assert!(stderr.contains(relative), "{stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "scry: cannot read \"{}\"\n\
+             why:   the file uses format 2. This version of scry supports up to format 1.\n\
+             next:  use the version of scry that wrote the file or a newer version\n",
+            path.display()
+        )
+    );
 }
 
 #[test]

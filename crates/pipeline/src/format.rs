@@ -14,7 +14,11 @@ fn only_an_objects_own_format_number_can_stop_startup() {
 
 /// A file written in a format this build cannot read.
 #[derive(Debug, Error)]
-#[error("{path:?} uses format {found}, newer than {supported}")]
+#[error(
+    "cannot read {path:?}\n\
+     why:   the file uses format {found}. This version of scry supports up to format {supported}.\n\
+     next:  use the version of scry that wrote the file or a newer version"
+)]
 pub struct NewerFormatError {
     path: PathBuf,
     found: u64,
