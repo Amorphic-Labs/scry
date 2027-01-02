@@ -229,6 +229,10 @@ export const SessionDetail = zod.object({
   "claude_code_fast_mode_state": zod.string().nullable().describe('Claude Code\'s fast-mode state; null for other harnesses or when unknown.'),
   "provider": zod.string().nullable().describe('The provider, such as `openai`; null when unknown.')
 }).describe('Its billing facet; null when its harness wrote none.'),zod.null()]),
+  "fork_parent": zod.union([zod.object({
+  "first_prompt": zod.string().nullable().describe('Its first prompt line when untitled and readable.'),
+  "title": zod.string().nullable().describe('The original\'s current title, when named.')
+}).describe('The fork\'s original when requested with the tree and readable. Null after deletion.'),zod.null()]),
   "normalizer_versions": zod.array(zod.object({
   "stream": zod.string().describe('The stream it read, such as `claude-code.transcript`.'),
   "version": zod.int().min(sessionDetailNormalizerVersionsItemVersionMin).describe('The version.')

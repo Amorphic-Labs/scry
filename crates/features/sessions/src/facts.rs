@@ -918,6 +918,27 @@ fn session_ends_sql(sessions: &str) -> String {
 /// The session the `session_id` placeholder names, as a `FixedString(16)`.
 pub(crate) const SESSION_SQL: &str = "toFixedString(unhex({session_id:String}), 16)";
 
+/// A session's current name, read without its tree.
+#[derive(Debug, Deserialize)]
+pub struct SessionTitleRow {
+    /// None for a session without a title.
+    pub title: Option<String>,
+}
+
+/// The title of one stored session, with no row for a missing or deleted session.
+pub fn stored_title(tenant: TenantId, session: SessionId) -> CompiledQuery<SessionTitleRow> {
+    CompiledQuery::new(
+        format!(
+            "SELECT title FROM {SESSION_FACT_TABLE} FINAL \
+             WHERE {TENANT_PARAM_SQL} AND session_id = {SESSION_SQL}"
+        ),
+        vec![
+            TenantCondition::param(tenant),
+            Param::new("session_id", ParamValue::Text(session.to_string())),
+        ],
+    )
+}
+
 /// A normalizer version that wrote some of a session's rows, read from one stream.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
