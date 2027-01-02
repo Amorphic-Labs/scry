@@ -953,9 +953,6 @@ export function UsagePage() {
             }
           : {})}
       >
-        {undated !== null && (
-          <p className="pb-2 text-xs text-muted-foreground tabular-nums">{undated}</p>
-        )}
         <ChartTitleRow
           title={isPhone ? groupPicker : chartTitle}
           controls={
@@ -989,6 +986,9 @@ export function UsagePage() {
             size="hero"
           />
         </ChartTitleRow>
+        {undated !== null && (
+          <p className="pt-3 text-xs text-muted-foreground tabular-nums">{undated}</p>
+        )}
         {/* The tokens' mix shows under the Tokens figure's chart only. */}
         {selectedId === "tokens" && (
           <TokenMixRow

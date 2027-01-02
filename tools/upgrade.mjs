@@ -228,7 +228,10 @@ async function run(browser, scenario) {
     await api(detail + "/tools/" + step("tool_call") + "/content");
     for (const person of (await api("people")).items) await api("people/" + person.id);
     const { query, group_by } = settings.custom;
-    await api("metrics/compile", { query, group_by });
+    await api("query", { query, group_by, range_start: start, range_end: end });
+    // The candidate counts a spend metric itself, so only another metric has SQL to compile.
+    const compiled = { source: "metric", metric_id: "latency.errors", value_name: null, filters: [] };
+    await api("metrics/compile", binary === candidate ? { query: compiled, group_by: [] } : { query, group_by });
     const monitor = "monitors/" + settings.custom.id;
     for (const path of [
       "alerts", "attention/mutes", "harnesses", "health", "metrics", "monitors/activity",
