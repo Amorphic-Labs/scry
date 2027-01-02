@@ -1234,8 +1234,8 @@ async fn a_session_purge_that_fails_partway_retries_to_a_whole_purge_with_its_fi
     assert_eq!(deleted, before);
 }
 
-/// Deletes the first log in an unmerged part, leaving its purge's rewrite for the next pass.
-async fn delete_first_log(r: &Replaying, harness: &Arc<dyn Harness>, secret: &str) {
+/// Deletes one session's log in an unmerged part, leaving its purge's rewrite for the next pass.
+async fn delete_log(r: &Replaying, harness: &Arc<dyn Harness>, secret: &str, native: &str) {
     client_on(&r.database)
         .query("SYSTEM STOP TTL MERGES raw_otel_logs")
         .execute()
@@ -1256,7 +1256,7 @@ async fn delete_first_log(r: &Replaying, harness: &Arc<dyn Harness>, secret: &st
         .start_session_purge(
             TenantId::from_uuid(r.tenant),
             &EventsHarness::kind(),
-            EventsHarness::session("a"),
+            EventsHarness::session(native),
             "local",
         )
         .await
@@ -1284,7 +1284,7 @@ async fn physical_logs(r: &Replaying) -> Vec<(u64, u64, String)> {
 async fn a_purge_keeps_the_raw_position_of_each_surviving_log() {
     let r = Replaying::new("purge-positions").await;
     let v1 = events_harness(1);
-    delete_first_log(&r, &v1, &fake_secret()).await;
+    delete_log(&r, &v1, &fake_secret(), "a").await;
     let before = physical_logs(&r).await;
     assert_eq!(before.len(), 3);
     assert_eq!(before[0].2, "a:1:first");
@@ -1294,10 +1294,30 @@ async fn a_purge_keeps_the_raw_position_of_each_surviving_log() {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_purge_removing_only_the_last_log_needs_no_partition_merge() {
+    let r = Replaying::new("purge-last").await;
+    let v1 = events_harness(1);
+    delete_log(&r, &v1, &fake_secret(), "c").await;
+    let before = physical_logs(&r).await;
+    r.replay(&runner(&v1)).await;
+    assert_eq!(physical_logs(&r).await, before[..2]);
+    let level: u32 = client_on(&r.database)
+        .query(
+            "SELECT level FROM system.parts WHERE database = currentDatabase() AND active \
+             AND table = 'raw_otel_logs' AND partition_id = '20260102'",
+        )
+        .fetch_one()
+        .await
+        .expect("reads the surviving part");
+    assert_eq!(level, 0, "a mutation removes the last row without a merge");
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_restart_cancels_a_pending_rewrite_that_would_move_raw_positions() {
     let r = Replaying::new("purge-restart-positions").await;
     let v1 = events_harness(1);
-    delete_first_log(&r, &v1, &fake_secret()).await;
+    delete_log(&r, &v1, &fake_secret(), "a").await;
     let before = physical_logs(&r).await;
     let client = client_on(&r.database);
     client
@@ -1339,7 +1359,7 @@ async fn a_secret_purge_masks_only_the_log_it_found_before_a_rewrite() {
     let r = Replaying::new("purge-before-rewrite").await;
     let v1 = events_harness(1);
     let secret = fake_secret();
-    delete_first_log(&r, &v1, &secret).await;
+    delete_log(&r, &v1, &secret, "a").await;
     let api = app(&r, &[&v1]);
     let body = serde_json::json!({ "rule": RULE, "value": secret }).to_string();
     let (status, _, _) = send(&api, "POST", "/api/v0/purges/secrets", Some(&body)).await;
