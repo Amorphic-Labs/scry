@@ -176,6 +176,9 @@ fn claude_code(
             at = written_at(&line).or(at);
             has_prompt_marker |= line["type"] == "last-prompt";
             let agent = text(&line, "agentId").filter(|_| line["isSidechain"] != false);
+            if let (Some(id), Some(parent)) = (&agent, text(&line, "sessionId")) {
+                readings.parents.insert(id.to_owned(), parent);
+            }
             let Some(session) = agent.or_else(|| text(&line, "sessionId")) else {
                 continue;
             };
@@ -254,7 +257,7 @@ fn claude_code(
     }
     let calls = by_id
         .into_values()
-        .filter_map(|lines| select_reply(lines, &first_times))
+        .filter_map(|lines| select_reply(lines, &first_times, readings))
         .collect();
     CountedFiles {
         calls,
@@ -282,6 +285,7 @@ fn reply_counts(line: &Value) -> Option<(String, Tokens, u64, bool)> {
 fn select_reply(
     lines: Vec<TranscriptLine>,
     first_times: &HashMap<String, String>,
+    readings: &mut Readings,
 ) -> Option<CountedCall> {
     let owner = lines
         .iter()
@@ -291,6 +295,13 @@ fn select_reply(
             (!line.is_own, first, !line.has_prompt_marker, session)
         })
         .map(|line| line.call.session.clone())?;
+    // Older forks copy both the original request and its cumulative balance
+    // without a requester field. Only the first reading is inherited.
+    for line in &lines {
+        if line.call.session != owner {
+            readings.mark_initial(&line.call.session, line.call.model.as_deref());
+        }
+    }
     lines
         .into_iter()
         .filter(|line| line.call.session == owner)
@@ -428,6 +439,7 @@ fn count_rollout(
     let mut thread = thread_of(&file.path);
     let mut original = None;
     let mut has_opened = false;
+    let mut inherits_history = false;
     let mut context = Rollout::default();
     let mut totals = HashSet::new();
     let mut running: Vec<CountedCall> = Vec::new();
@@ -451,6 +463,7 @@ fn count_rollout(
         match line["type"].as_str() {
             Some("session_meta") if !has_opened => {
                 has_opened = true;
+                inherits_history = payload["history_base"].is_object();
                 let named = text(payload, "id");
                 thread = thread.or_else(|| named.clone());
                 original = if named == thread {
@@ -483,8 +496,8 @@ fn count_rollout(
                 // An old total can't identify a second request, but a reset can reach it again.
                 let new = totals.insert(total.to_string());
                 // Before any model output a resumed rollout can repeat the prior file's last reply.
-                let baseline =
-                    !context.has_output && (original.is_some() || context.model.is_some());
+                let baseline = std::mem::take(&mut inherits_history)
+                    || !context.has_output && (original.is_some() || context.model.is_some());
                 if let Some(total) = codex_buckets(&info["total_token_usage"], TOTAL_MAX) {
                     let reading = context.reading(total, baseline);
                     context.switched = false;

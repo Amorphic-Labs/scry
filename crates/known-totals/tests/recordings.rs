@@ -116,8 +116,17 @@ fn check_scenario(harness: Harness, scenario: &Path) {
     }
     assert!(!sent.is_empty(), "{}", scenario.display());
     let counted = CountedFiles::of(harness, files);
-    if harness == Harness::ClaudeCode && scenario.ends_with("compaction") {
-        // The stand-in also saw the summary request, which has no assistant line.
+    if harness == Harness::Codex && scenario.ends_with("fork") {
+        // The two usage records account for the parent and child. The child
+        // retains the parent's usage in its first total.
+        assert_eq!(counted.unlisted, [], "{}", scenario.display());
+    }
+    if harness == Harness::ClaudeCode
+        && ["compaction", "fork", "script", "subagent"]
+            .iter()
+            .any(|case| scenario.ends_with(case))
+    {
+        // Session totals include helper requests and can span multiple files.
         let listed = counted.calls.iter().map(|call| call.tokens);
         let helpers = counted.unlisted.iter().map(|amount| amount.tokens);
         let mut found = listed.chain(helpers).sum::<Tokens>();
@@ -125,7 +134,7 @@ fn check_scenario(harness: Harness, scenario: &Path) {
         // Each recorded request still has both lifetimes checked below.
         if ["2.1.302", "2.1.310"]
             .iter()
-            .any(|v| scenario.ends_with(Path::new(v).join("compaction")))
+            .any(|v| scenario.parent().is_some_and(|dir| dir.ends_with(v)))
         {
             for total in [&mut found, &mut all] {
                 total.cache_write_5m += total.cache_write_1h;
