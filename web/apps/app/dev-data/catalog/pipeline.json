@@ -1192,7 +1192,7 @@
       "scan_version": null,
       "streams": ["claude-code.transcript"],
       "table": "raw_otel_logs",
-      "version": 20
+      "version": 21
     },
     {
       "id": "claude-code.tools.hook",
@@ -1216,7 +1216,7 @@
       "scan_version": null,
       "streams": ["claude-code.transcript"],
       "table": "raw_otel_logs",
-      "version": 14
+      "version": 15
     },
     {
       "id": "codex.conversation.hook",
@@ -1288,7 +1288,7 @@
       "scan_version": null,
       "streams": ["codex.rollout"],
       "table": "raw_otel_logs",
-      "version": 12
+      "version": 13
     },
     {
       "id": "codex.tools.cell",
@@ -1320,7 +1320,7 @@
       "scan_version": null,
       "streams": ["codex.rollout"],
       "table": "raw_otel_logs",
-      "version": 15
+      "version": 16
     },
     {
       "id": "grok-build.otel",

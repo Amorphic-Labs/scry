@@ -141,6 +141,10 @@ pub(crate) static COPIED_ANSWER_AT: LazyLock<AttributeKey> = LazyLock::new(|| {
         .expect("a valid attribute key")
 });
 
+/// The first total after a resume can include work done before this file began.
+pub(crate) static RESUMED: LazyLock<AttributeKey> =
+    LazyLock::new(|| "claude-code.resumed".parse().expect("a valid key"));
+
 /// A text field that is ignored, rather than failing the line, when it doesn't parse as `T`
 /// (empty, or of another type): harness records are read leniently.
 pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -170,6 +174,8 @@ struct LineContext<'a> {
     message: Option<&'a serde_json::value::RawValue>,
     #[serde(default, rename = "type", deserialize_with = "lenient")]
     kind: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    subtype: Option<String>,
     /// As written, which sorts by time: Claude Code writes every one with `toISOString`.
     #[serde(default, deserialize_with = "lenient")]
     timestamp: Option<String>,
@@ -298,6 +304,7 @@ pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileCont
 
 pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     let Ok(line) = serde_json::from_slice::<LineContext>(line) else {
+        ctx.remember_time(None, &crate::calls::PRECEDING_TIME);
         return;
     };
     ctx.remember_time(
@@ -305,6 +312,13 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
         &crate::calls::PRECEDING_TIME,
     );
     mark_fork_copy(&line, ctx);
+    if line.kind.as_deref() == Some("system") && line.subtype.as_deref() == Some("resume") {
+        ctx.set(RESUMED.clone(), "pending".to_owned());
+    } else if ctx.get(&RESUMED) == Some("baseline") {
+        ctx.remove(&RESUMED);
+    } else if line.kind.as_deref() == Some("cost-state") && ctx.get(&RESUMED).is_some() {
+        ctx.set(RESUMED.clone(), "baseline".to_owned());
+    }
     line.mark_reply(ctx);
     let requester = line.request_session_id.as_ref();
     let session = line.session_id.as_ref();

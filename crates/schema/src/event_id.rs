@@ -231,11 +231,12 @@ impl EventId {
 
 impl EventId {
     /// A holder's observation of a source record. A retry may have a different
-    /// raw block number. A record can supply several observations and each
-    /// model observation can have iterations of its own.
+    /// raw block number. Identical lines at the same offset in separate files
+    /// must survive independently when only one file receives a correction.
     pub fn for_call_copy(
         stream: &StreamName,
         session: SessionId,
+        file: Option<EventId>,
         offset: Option<u64>,
         record: &RecordDigest,
         slot: u64,
@@ -248,6 +249,9 @@ impl EventId {
         hasher.update([KEY_SEPARATOR]);
         hasher.update(session.as_bytes());
         hasher.update(record.0);
+        if let Some(file) = file {
+            hasher.update(file.as_bytes());
+        }
         if let Some(offset) = offset {
             hasher.update(offset.to_le_bytes());
         }

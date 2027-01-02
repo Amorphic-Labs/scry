@@ -9,8 +9,8 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 use scry_sanitizer::{RecordSecrets, TaggedText};
 use scry_schema::{
-    CoreRow, HarnessVersion, HostId, MetricPoint, PointValue, RawRef, RawTable, SpanId, StreamName,
-    TenantId, TraceId,
+    CoreRow, EventId, HarnessVersion, HostId, MetricPoint, PointValue, RawRef, RawTable,
+    RecordDigest, SessionId, SpanId, StreamName, TenantId, TraceId,
 };
 
 use crate::{StreamInventory, envelope, repaired_line};
@@ -57,6 +57,21 @@ impl RawRecord {
         log.attributes.get(envelope::OFFSET)?.parse().ok()
     }
 
+    /// File identity scoped to the capturing host. Older sources have only the path.
+    /// A hash lets retained counts keep the order without retaining the path.
+    pub fn file_position(&self, holder: SessionId) -> Option<(EventId, u64)> {
+        let RawSignal::Log(log) = &self.signal else {
+            return None;
+        };
+        let (kind, file) = [envelope::FILE_ID, envelope::FILE]
+            .into_iter()
+            .find_map(|key| Some((key, log.attributes.get(key)?.as_str())))?;
+        let host = self.host.map_or_default(|id| id.to_string());
+        let digest = RecordDigest::new([host.as_str(), kind, file]);
+        let id = EventId::for_call_copy(&self.stream, holder, None, None, &digest, 0, 0);
+        Some((id, self.file_offset()?))
+    }
+
     /// When it happened, as its raw table keeps it: a log's `Timestamp`, which for a wrapped record is
     /// when the agent read it, a span's start or a metric point's time.
     pub fn time(&self) -> DateTime<Utc> {
@@ -67,9 +82,19 @@ impl RawRecord {
         }
     }
 
-    /// The record as the normalizers read it: a file line that JSON refuses for a bad byte, a control
-    /// character or half an emoji with those replaced ([`repaired_line`]), so that the rest of it
-    /// still counts, and every other record as it is.
+    pub(crate) fn preceding_time(&self) -> Option<DateTime<Utc>> {
+        let (harness, _) = self.stream.as_str().split_once('.')?;
+        let (_, text) = self
+            .resource
+            .iter()
+            .find(|(key, _)| key.strip_suffix(".preceding_time") == Some(harness))?;
+        text.parse()
+            .ok()
+            .filter(|t: &DateTime<Utc>| t.timestamp_nanos_opt().is_some())
+    }
+
+    /// A file line as normalizers read it, with bad bytes repaired ([`repaired_line`]) and
+    /// the preceding time filled in when the line has none. The stored record stays intact.
     pub fn readable(&self) -> Cow<'_, Self> {
         let RawSignal::Log(log) = &self.signal else {
             return Cow::Borrowed(self);
@@ -83,12 +108,26 @@ impl RawRecord {
             .then(|| STANDARD.decode(&log.body).ok())
             .flatten()
             .filter(|bytes| str::from_utf8(bytes).is_err());
-        let body = match bytes {
-            Some(bytes) => repaired_line(&bytes).into_owned(),
-            None => match repaired_line(log.body.as_bytes()) {
-                Cow::Borrowed(_) => return Cow::Borrowed(self),
-                Cow::Owned(body) => body,
-            },
+        let mut body = match bytes {
+            Some(bytes) => Cow::Owned(repaired_line(&bytes).into_owned()),
+            None => repaired_line(log.body.as_bytes()),
+        };
+        let timestamp = if let Some(at) = self.preceding_time()
+            && let Ok(fields) =
+                serde_json::from_str::<BTreeMap<String, Option<serde::de::IgnoredAny>>>(&body)
+            && !fields.contains_key("timestamp")
+            && let Some(end) = body.rfind('}')
+        {
+            // Append so the byte offsets of tagged secrets still name the same text.
+            let comma = if fields.is_empty() { "" } else { "," };
+            body.to_mut()
+                .insert_str(end, &format!(r#"{comma}"timestamp":"{}""#, at.to_rfc3339()));
+            at
+        } else {
+            log.timestamp
+        };
+        let Cow::Owned(body) = body else {
+            return Cow::Borrowed(self);
         };
         // Cloning either the record or the log here would copy the entire damaged line again.
         Cow::Owned(Self {
@@ -100,7 +139,7 @@ impl RawRecord {
             host: self.host,
             harness_version: self.harness_version.clone(),
             signal: RawSignal::Log(RawLog {
-                timestamp: log.timestamp,
+                timestamp,
                 event_name: log.event_name.clone(),
                 body,
                 attributes: log.attributes.clone(),
@@ -337,6 +376,30 @@ mod tests {
             log.attributes = BTreeMap::from([(envelope::OFFSET.to_owned(), "7".to_owned())]);
         }
         line
+    }
+
+    #[test]
+    fn a_file_position_follows_the_identity_on_its_host_before_the_path() {
+        let position = |host, path: &str, id: Option<&str>| {
+            let mut raw = file_line("{}");
+            raw.host = Some(HostId::from_uuid(Uuid::from_u128(host)));
+            let RawSignal::Log(log) = &mut raw.signal else {
+                unreachable!()
+            };
+            log.attributes.insert(envelope::FILE.into(), path.into());
+            if let Some(id) = id {
+                log.attributes.insert(envelope::FILE_ID.into(), id.into());
+            }
+            raw.file_position(SessionId::from_bytes([1; 16]))
+                .expect("a position")
+        };
+        let first = position(1, "old", Some("file"));
+        assert_eq!(first.1, 7);
+        assert_eq!(first, position(1, "moved", Some("file")));
+        assert_ne!(first, position(2, "old", Some("file")));
+        assert_ne!(first, position(1, "old", Some("other")));
+        assert_ne!(first, position(1, "file", None));
+        assert_ne!(position(1, "old", None), position(1, "moved", None));
     }
 
     fn body(record: &RawRecord) -> &str {

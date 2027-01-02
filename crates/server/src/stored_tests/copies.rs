@@ -76,6 +76,7 @@ fn request_list(row: CallCopyRow) -> Arc<CallList> {
         at: row.header.ts,
         session: row.session_id,
         holds: Held::Model(ModelCallLine {
+            position: None,
             id: CallKey::Request {
                 call: LlmCallId::from_bytes(*row.call_id.expect("request id").as_bytes()),
                 message: row.message_key,

@@ -3336,7 +3336,7 @@ fn every_conversation_normalizer_is_at_its_version() {
         .iter()
         .map(|normalizer| (normalizer.id().to_string(), normalizer.version()))
         .collect();
-    let expected = [("rollout", 12), ("otel", 12), ("hook", 6), ("quota", 3)]
+    let expected = [("rollout", 13), ("otel", 12), ("hook", 6), ("quota", 3)]
         .map(|(name, version)| (format!("codex.conversation.{name}"), version));
     assert_eq!(versions, expected);
 }

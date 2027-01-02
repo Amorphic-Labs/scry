@@ -5,7 +5,7 @@ use crate::{
     normalize::{
         conversation::{
             Usage, call_id, owner,
-            rollout::{TokenInfo, TotalUsage},
+            rollout::{Calendar, TokenInfo, TotalUsage},
             session_id, speed_of, stamped,
         },
         tools::tool_call,
@@ -25,7 +25,7 @@ use serde_json::Value;
 pub(super) const STREAMS: &[CallStream] = &[
     CallStream {
         stream: ROLLOUT,
-        version: 1,
+        version: 3,
         read: rollout,
     },
     CallStream {
@@ -109,6 +109,7 @@ enum Event {
 
 #[derive(Clone, Copy)]
 struct Reading<'a> {
+    position: Option<(EventId, u64)>,
     session: SessionId,
     at: DateTime<Utc>,
     model: Option<&'a str>,
@@ -143,6 +144,7 @@ impl Reading<'_> {
             tier => tier.and_then(speed_of),
         };
         Ok(self.line(Held::Model(ModelCallLine {
+            position: self.position,
             id,
             model,
             tokens: call_tokens(usage.buckets(), None)?,
@@ -173,7 +175,7 @@ impl Reading<'_> {
             if stamped(raw, &capture::COPY_BASELINE).is_some_and(|total| info.repeats(total)) {
                 return Ok(Vec::new());
             }
-            info.counted_usage(raw, self.at)
+            info.counted_usage(raw, self.at, Calendar::AtQuery)
         };
         readings
             .into_iter()
@@ -223,6 +225,17 @@ fn rollout(raw: &RawRecord) -> CallReading {
         _ => from.is_some() || inherited_copy,
     };
     let reading = Reading {
+        position: if matches!(
+            &item,
+            Payload::TokenUsageRecord { .. }
+                | Payload::EventMsg {
+                    payload: Event::TokenCount { .. }
+                }
+        ) {
+            raw.file_position(session)
+        } else {
+            None
+        },
         session,
         at,
         model,
@@ -374,6 +387,7 @@ fn telemetry(raw: &RawRecord) -> CallReading {
         .and_then(|s| s.parse::<NativeId>().ok())
         .ok_or(Damaged)?;
     let reading = Reading {
+        position: None,
         session: session_id(&thread),
         at: time
             .as_str()
