@@ -408,8 +408,11 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     ),
   };
   const treeNodes = detail.data === undefined ? undefined : rootTree(detail.data.data).nodes;
-  const parent = treeNodes?.find((node) => node.session.id === session?.parent_session_id)?.session;
-  const parentTitle = parent === undefined ? null : givenName(parent);
+  const parent =
+    session?.relation === "fork"
+      ? detail.data?.data.fork_parent
+      : treeNodes?.find((node) => node.session.id === session?.parent_session_id)?.session;
+  const parentTitle = parent == null ? null : givenName(parent);
   const adjacent = useAdjacentSessions(session, treeNodes);
   const adjacentLabels = ADJACENT_LABELS[adjacent.list];
   // The tab bar's right end, where the open tab puts its controls.

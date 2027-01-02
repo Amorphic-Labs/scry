@@ -408,9 +408,11 @@ function Facts({
   const { session } = detail;
   const { orchestrator, parent_session_id: parentId } = session;
   const isParentPrompt =
-    detail.root_tree?.nodes.some(
-      ({ session: { id, first_prompt: prompt } }) => id === parentId && prompt !== null,
-    ) === true;
+    session.relation === "fork"
+      ? detail.fork_parent?.first_prompt != null
+      : detail.root_tree?.nodes.some(
+          ({ session: { id, first_prompt: prompt } }) => id === parentId && prompt !== null,
+        ) === true;
   const harnessVersion = [harnessName(session.harness), session.harness_version]
     .filter((part) => part !== null)
     .join(" ");
@@ -452,21 +454,25 @@ function Facts({
                   {RELATION_LABELS[session.relation]}
                 </span>
               )}
-              <Link
-                to="/sessions/$sessionId"
-                params={{ sessionId: parentId }}
-                className="inline-flex min-w-0 items-center gap-1 hover:underline"
-              >
-                <CornerLeftUpIcon
-                  aria-hidden="true"
-                  className="size-3.25 shrink-0 text-muted-foreground"
-                />
-                <span className="max-w-56 truncate">
-                  <SessionName isPrompt={isParentPrompt}>
-                    {parentTitle ?? parentId.slice(0, 12)}
-                  </SessionName>
-                </span>
-              </Link>
+              {session.relation === "fork" && detail.fork_parent === null ? (
+                parentId.slice(0, 12)
+              ) : (
+                <Link
+                  to="/sessions/$sessionId"
+                  params={{ sessionId: parentId }}
+                  className="inline-flex min-w-0 items-center gap-1 hover:underline"
+                >
+                  <CornerLeftUpIcon
+                    aria-hidden="true"
+                    className="size-3.25 shrink-0 text-muted-foreground"
+                  />
+                  <span className="max-w-56 truncate">
+                    <SessionName isPrompt={isParentPrompt}>
+                      {parentTitle ?? parentId.slice(0, 12)}
+                    </SessionName>
+                  </span>
+                </Link>
+              )}
             </>
           ),
         },

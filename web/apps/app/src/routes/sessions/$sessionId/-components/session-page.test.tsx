@@ -6068,6 +6068,29 @@ test.each([
   },
 );
 
+test.each(["claude-code", "codex"])(
+  "a %s fork links to its original by name outside its tree",
+  RENDER_TIMEOUT,
+  async (harness) => {
+    answerAdjacentReads();
+    server.use(
+      getGetSessionMockHandler({
+        ...sessionDetail({
+          id: SESSION_ID,
+          harness,
+          parent_session_id: PARENT_ID,
+          relation: "fork",
+        }),
+        fork_parent: { title: "Check the CSV export", first_prompt: null },
+      }),
+    );
+    renderPage(`/sessions/${SESSION_ID}?tab=timeline`);
+    expect(
+      (await screen.findByRole("link", { name: "Check the CSV export" })).getAttribute("href"),
+    ).toBe(`/sessions/${PARENT_ID}`);
+  },
+);
+
 test("a fork that roots its own tree steps through the Sessions list", RENDER_TIMEOUT, async () => {
   answerAdjacentReads();
   server.use(
@@ -6078,6 +6101,8 @@ test("a fork that roots its own tree steps through the Sessions list", RENDER_TI
   renderPage(`/sessions/${SESSION_ID}?tab=timeline`);
 
   const newer = await screen.findByRole("link", { name: "Newer session" });
+  const original = await screen.findByText(PARENT_ID.slice(0, 12));
+  expect(original.closest("a")).toBeNull();
   expect(newer.getAttribute("href")).toBe(`/sessions/${NEWER_ID}?tab=timeline`);
   expect(screen.getByRole("link", { name: "Older session" }).getAttribute("href")).toBe(
     `/sessions/${OLDER_ID}?tab=timeline`,

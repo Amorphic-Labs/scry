@@ -6868,6 +6868,21 @@
         ],
         "description": "The page of a recorded request that starts at message 0."
       },
+      "ForkParent": {
+        "type": "object",
+        "description": "The name of a fork's original, which belongs to another tree.",
+        "required": ["title", "first_prompt"],
+        "properties": {
+          "first_prompt": {
+            "type": ["string", "null"],
+            "description": "Its first prompt line when untitled and readable."
+          },
+          "title": {
+            "type": ["string", "null"],
+            "description": "The original's current title, when named."
+          }
+        }
+      },
       "HarnessInstall": {
         "oneOf": [
           {
@@ -10649,13 +10664,31 @@
       "SessionDetail": {
         "type": "object",
         "description": "One session in full.",
-        "required": ["session", "tree", "root_tree", "normalizer_versions", "billing"],
+        "required": [
+          "session",
+          "tree",
+          "root_tree",
+          "fork_parent",
+          "normalizer_versions",
+          "billing"
+        ],
         "properties": {
           "billing": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Billing",
                 "description": "Its billing facet; null when its harness wrote none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fork_parent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ForkParent",
+                "description": "The fork's original when requested with the tree and readable. Null after deletion."
               },
               {
                 "type": "null"

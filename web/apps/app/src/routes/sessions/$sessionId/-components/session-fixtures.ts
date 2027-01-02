@@ -14,6 +14,7 @@ export function sessionDetail(session: Partial<SessionSummary>): SessionDetail {
   const summary = sessionSummary(session);
   return {
     session: summary,
+    fork_parent: null,
     tree: treeRollup({}),
     root_tree: {
       root_session_id: summary.id,

@@ -969,6 +969,17 @@ pub(crate) struct Billing {
     pub(crate) claude_code_fast_mode_disabled_reason: Option<String>,
 }
 
+/// The name of a fork's original, which belongs to another tree.
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub(crate) struct ForkParent {
+    /// The original's current title, when named.
+    #[schema(required = true)]
+    title: Option<String>,
+    /// Its first prompt line when untitled and readable.
+    #[schema(required = true)]
+    first_prompt: Option<String>,
+}
+
 /// One session in full.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct SessionDetail {
@@ -980,6 +991,9 @@ pub(crate) struct SessionDetail {
     /// null otherwise.
     #[schema(required = true)]
     pub(crate) root_tree: Option<SessionTree>,
+    /// The fork's original when requested with the tree and readable. Null after deletion.
+    #[schema(required = true)]
+    pub(crate) fork_parent: Option<ForkParent>,
     /// Each normalizer version that wrote its rows, by stream.
     pub(crate) normalizer_versions: Vec<NormalizerVersion>,
     /// Its billing facet; null when its harness wrote none.
@@ -2232,13 +2246,41 @@ pub(crate) async fn get_session(
     Params(SessionReadParams { include_tree }): Params<SessionReadParams>,
 ) -> Result<Json<SessionDetail>, Problem> {
     let mut detail = session_detail(&app, caller, session_id, include_tree).await?;
+    // Read the name at request time so a rename or purge needs no rewrite of the fork.
+    let parent = detail.session.parent_session_id.as_deref();
+    if include_tree
+        && detail.session.relation == Some(Relation::Fork)
+        && let Some(id) = parent
+        && caller.require_content_permission().is_ok()
+    {
+        let tenant = app.content_reader_tenant(caller).await?;
+        let id = id.parse().map_err(Problem::internal)?;
+        if app.deletions.get(id).is_none() {
+            detail.fork_parent = app
+                .stores
+                .clickhouse
+                .fetch_in(ReaderPool::Session, &sessions::stored_title(tenant, id))
+                .await
+                .map_err(Problem::internal)?
+                .into_iter()
+                .next()
+                .map(|row| ForkParent {
+                    title: row.title,
+                    first_prompt: None,
+                });
+        }
+    }
     let nodes = detail.root_tree.iter().flat_map(|tree| &tree.nodes);
     let names = iter::once(&detail.session)
         .chain(nodes.map(|node| &node.session))
         // The read keeps no subagent's prompt, so a tree's many subagents don't widen it.
         .filter(|session| session.relation != Some(Relation::Subagent))
-        .map(SessionSummary::named);
+        .map(SessionSummary::named)
+        .chain(parent.zip(detail.fork_parent.as_ref().map(|p| p.title.as_deref())));
     let prompts = first_prompt_lines(&app, caller, ReaderPool::Session, names).await?;
+    if let Some((id, original)) = parent.zip(detail.fork_parent.as_mut()) {
+        original.first_prompt = prompts.get(id).cloned();
+    }
     let nodes = detail.root_tree.iter_mut().flat_map(|tree| &mut tree.nodes);
     for session in iter::once(&mut detail.session).chain(nodes.map(|node| &mut node.session)) {
         session.first_prompt = prompts.get(&session.id).cloned();
@@ -2285,6 +2327,7 @@ pub(crate) async fn session_detail(
         session,
         tree: trees.rollup(session_id),
         root_tree: include_tree.then(|| root_tree(root, &trees, as_of)),
+        fork_parent: None,
         normalizer_versions: versions
             .into_iter()
             .map(|row| NormalizerVersion {
