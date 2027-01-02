@@ -8,25 +8,30 @@ use super::*;
 const OLD: &str = "old line one\nold line two\nold line three\n";
 
 /// An agent over a folder of transcripts, which a test stops, kills and starts again.
-struct Machine {
-    state: tempfile::TempDir,
-    home: tempfile::TempDir,
-    collector: Collector,
+pub(super) struct Machine {
+    pub(super) state: tempfile::TempDir,
+    pub(super) home: tempfile::TempDir,
+    pub(super) collector: Collector,
     address: SocketAddr,
-    agent: Option<Agent>,
+    pub(super) agent: Option<Agent>,
 }
 
 impl Machine {
-    /// A machine whose agent read a transcript of [`OLD`], and that file.
-    async fn start() -> (Self, PathBuf) {
+    /// A machine with no transcript and no agent.
+    pub(super) async fn empty() -> Self {
         let (collector, address) = Collector::start(Mode::Accept).await;
-        let mut machine = Self {
+        Self {
             state: tempfile::tempdir().expect("tempdir"),
             home: tempfile::tempdir().expect("tempdir"),
             collector,
             address,
             agent: None,
-        };
+        }
+    }
+
+    /// A machine whose agent read a transcript of [`OLD`], and that file.
+    async fn start() -> (Self, PathBuf) {
+        let mut machine = Self::empty().await;
         let path = machine.path("a.jsonl");
         append(&path, OLD);
         machine.start_agent().await;
@@ -34,7 +39,7 @@ impl Machine {
         (machine, path)
     }
 
-    async fn start_agent(&mut self) {
+    pub(super) async fn start_agent(&mut self) {
         let agent = Agent::start_with_harness_and_connectors(
             self.address,
             self.state.path(),
@@ -47,12 +52,12 @@ impl Machine {
         self.agent = Some(agent);
     }
 
-    async fn stop_agent(&mut self) {
+    pub(super) async fn stop_agent(&mut self) {
         self.agent.take().expect("running").stop().await;
     }
 
     /// Ends the agent at once, before it saves what it knows.
-    async fn kill_agent(&mut self) {
+    pub(super) async fn kill_agent(&mut self) {
         let agent = self.agent.take().expect("running");
         agent.task.abort();
         assert!(agent.task.await.expect_err("aborted").is_cancelled());
@@ -63,7 +68,7 @@ impl Machine {
         self.start_agent().await;
     }
 
-    async fn next_listing(&self) {
+    pub(super) async fn next_listing(&self) {
         next_listing(self.agent.as_ref().expect("running")).await;
     }
 

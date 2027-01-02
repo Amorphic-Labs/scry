@@ -48,8 +48,9 @@ use rustix::fs::{AtFlags, CWD, RenameFlags, StatxFlags, renameat_with, statx};
 use scry_pipeline::{
     AgentCursor, Captured, Connector, DatabaseCursor, Detection, FileContext, FileFingerprint,
     Harness, HarnessDef, HookSurface, HostContext, JsonlTail, Linker, NativeIds, Normalizer,
-    OtlpSurface, Position, RawRecord, RootSpec, Roots, Source, SourceCtx, SourceDescriptor,
-    SourceError, SurfaceSpec, TelemetryPlan, VersionRanges, async_trait, envelope,
+    OtlpSurface, Position, RawRecord, RawSignal, RootSpec, Roots, Source, SourceCtx,
+    SourceDescriptor, SourceError, SurfaceSpec, TelemetryPlan, VersionRanges, async_trait,
+    envelope,
 };
 use scry_sanitizer::{HOST_SECRET, Policy, SecretFingerprint};
 use scry_schema::{ExtId, TenantId};
@@ -75,6 +76,7 @@ use crate::state::CURSOR_FILE;
 use crate::tail::Line;
 
 mod readings;
+mod rewrites;
 
 pub(crate) const TENANT: &str = "0b1d6f5e-3c2a-4f7b-9e8d-1a2b3c4d5e6f";
 /// The harness-owned file context key `TestHarness` sets.
@@ -84,7 +86,7 @@ pub(crate) const SECRET: &str = "AKIAQ3EGXT7RLM2NWJ5P";
 
 /// A harness with one transcript surface (`<home>/transcripts/*.jsonl`) and one OTLP surface.
 /// A line `version <v>` sets the file's harness version, and `mode <m>` its harness-owned
-/// `test.mode`.
+/// `test.mode`. A JSON line's `session` names its session.
 pub(crate) struct TestHarness {
     def: HarnessDef,
     /// Called with each line `file_context` sees, before the line is sent.
@@ -165,8 +167,15 @@ impl Harness for TestHarness {
         }
     }
 
-    fn ids(&self, _raw: &RawRecord) -> NativeIds {
-        NativeIds::default()
+    fn ids(&self, raw: &RawRecord) -> NativeIds {
+        let RawSignal::Log(log) = &raw.signal else {
+            return NativeIds::default();
+        };
+        let line = serde_json::from_str::<serde_json::Value>(&log.body).ok();
+        NativeIds {
+            session: line.and_then(|line| line["session"].as_str()?.parse().ok()),
+            ..NativeIds::default()
+        }
     }
 
     fn sources(&self, _roots: &Roots) -> Vec<Box<dyn Source>> {
