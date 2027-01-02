@@ -1473,14 +1473,15 @@ impl ClickHouse {
                 );
                 return Ok(());
             }
-            // Any other refusal must leave the purge unfinished so the next pass retries it.
+            // A merge outlives a caller that stops waiting, so a retry may find the whole day in
+            // one part, which needs no second merge. Any other refusal is an error.
             return self
                 .client
                 .query(&format!(
                     "OPTIMIZE TABLE {table} PARTITION ID {{partition:String}} FINAL"
                 ))
                 .param("partition", partition.as_str())
-                .with_setting("optimize_skip_merged_partitions", "0")
+                .with_setting("optimize_skip_merged_partitions", "1")
                 .with_setting("optimize_throw_if_noop", "1")
                 .execute()
                 .await
