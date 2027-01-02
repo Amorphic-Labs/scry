@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+#[cfg(test)]
+pub(crate) use runner::run_tenant;
 pub(crate) use runner::spawn as spawn_runner;
 
 use crate::api::{InvalidPageTokenError, PageParams, Params, next_page};

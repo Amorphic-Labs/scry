@@ -1,9 +1,13 @@
-//! Manage and test notification destinations.
+//! Messages to an address a person sets, such as an ntfy topic or a Slack webhook: an alert fired
+//! or resolved, or a session waits for an answer. Here are the setting's endpoints; [`message`] is
+//! what a message says, and [`outbox`] queues and sends them.
 
 mod message;
 mod outbox;
 #[cfg(test)]
 mod receiver;
+#[cfg(test)]
+mod stored_tests;
 
 use std::fmt;
 use std::sync::Arc;
@@ -435,6 +439,7 @@ pub(crate) async fn test_notifications(
             settings.app_url,
         )
     };
+    let app_url = app.serve.origin().await.or(app_url);
     let sent = outbox::send(
         &app.shutdown,
         &Message::test(),
@@ -469,7 +474,7 @@ async fn answer(app: &App, tenant: TenantId) -> Result<Json<Notifications>, Prob
         .map(NotificationSettings::from)
         .collect();
     Ok(Json(Notifications {
-        app_url: None,
+        app_url: app.serve.origin().await,
         delivery_error: crate::curl::executable()
             .is_none()
             .then(|| crate::curl::SendError::Missing.to_string()),
@@ -506,6 +511,46 @@ fn refused_field(field: &str, message: &str) -> Problem {
         field: field.to_owned(),
         message: message.to_owned(),
     }])
+}
+
+/// Serve is local state, independent of a destination. Share one lookup across a burst of messages.
+pub(crate) struct Serve {
+    port: Option<u16>,
+    cache: tokio::sync::Mutex<Option<Lookup>>,
+}
+
+struct Lookup {
+    until: DateTime<Utc>,
+    origin: Option<String>,
+}
+
+impl Serve {
+    pub(crate) fn new(port: Option<u16>) -> Self {
+        Self {
+            port,
+            cache: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn origin(&self) -> Option<String> {
+        let port = self.port?;
+        let mut cache = self.cache.lock().await;
+        if let Some(found) = cache.as_ref()
+            && found.until > now()
+        {
+            return found.origin.clone();
+        }
+        let origin = crate::tailscale_addresses(port)
+            .await
+            .into_iter()
+            .filter_map(|url| remote_origin(&url))
+            .min_by_key(|url| !url.starts_with("https://"));
+        *cache = Some(Lookup {
+            until: now() + chrono::TimeDelta::minutes(1),
+            origin: origin.clone(),
+        });
+        origin
+    }
 }
 
 /// Of the hosts this server answers, only a name on the tailnet works on another device.

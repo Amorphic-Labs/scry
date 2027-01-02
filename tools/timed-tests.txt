@@ -28,6 +28,7 @@ crates/harnesses/claude-code/src/capture/quota/tests.rs | poll the fake command'
 crates/harnesses/codex/src/capture/quota.rs | observe multiple poll intervals without starting the app server. | tokio::time::sleep(Duration::from_millis(100)).await;
 crates/harnesses/codex/src/capture/quota.rs | observe multiple poll intervals with this login and no server. | tokio::time::sleep(Duration::from_millis(100)).await;
 crates/server/src/monitors/stored_tests/backtest.rs | measure the effect of a real three-second lock wait on the estimate. | tokio::time::sleep(Duration::from_secs(3)).await;
+crates/server/src/notifications/stored_tests.rs | start delivery half a second into the two-second Postgres lock interval. | tokio::time::sleep(Duration::from_millis(500)).await;
 crates/server/src/repeat.rs | the caller pauses Tokio time to check the minute boundary. | tokio::time::sleep(Duration::from_secs(59)).await;
 crates/server/src/repeat.rs | cross that boundary on the caller's paused clock. | tokio::time::sleep(Duration::from_secs(2)).await;
 crates/server/src/stored_tests.rs | poll until ClickHouse reports the parked statement. | tokio::time::sleep(Duration::from_millis(20)).await;

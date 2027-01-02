@@ -38,6 +38,7 @@ mod sql_schema;
 mod states;
 #[cfg(test)]
 mod stored_tests;
+mod tailscale;
 mod web;
 
 use std::collections::btree_map::Entry;
@@ -102,6 +103,7 @@ pub use crate::report::{ContainerId, ContainerIds, InvalidContainerIdError};
 pub use crate::session_ref::{InvalidSessionRefError, SessionRef};
 pub use crate::sign_in::SignInKey;
 use crate::sign_in::SignInScheme;
+pub use crate::tailscale::tailscale_addresses;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -658,6 +660,12 @@ pub struct Listeners {
     pub unread_paths: UnreadPaths,
 }
 
+impl Listeners {
+    fn api_port(&self) -> Option<u16> {
+        self.api.local_addr().ok().map(|address| address.port())
+    }
+}
+
 /// The roles the server runs: their normalizers and linkers, each harness's detection for
 /// `GET /harnesses`, and the stream roles the lag gives from their declarations.
 pub struct Roles {
@@ -754,7 +762,6 @@ pub async fn run(
     let owners = runner.owners();
     let (loops, consumers) = loop_set.follow(runner, &deletions, &listeners, &counters);
     let running = Arc::clone(&loops.running);
-    let open_feeds = listeners.open_feeds.clone();
     start_scans(&stores, &harnesses, &connectors).await?;
     expiry::withdraw_queued(&stores).await?;
     prepare_deletions(&stores, local, &deletions, &loops.runner).await?;
@@ -773,11 +780,12 @@ pub async fn run(
         &failures,
         &tracker,
         &cancel,
-        &open_feeds,
+        &listeners.open_feeds,
     );
     let app = Arc::new(App {
         counters,
         usage_reads: Arc::new(Semaphore::new(2)),
+        serve: notifications::Serve::new(listeners.api_port()),
         shutdown: cancel.clone(),
         states,
         stores,
@@ -790,7 +798,7 @@ pub async fn run(
         failures,
         freshness: Freshness::default(),
         live: feed,
-        open_feeds,
+        open_feeds: listeners.open_feeds.clone(),
         unread_paths: listeners.unread_paths.clone(),
         harnesses,
         connectors: connectors.into(),
@@ -1318,6 +1326,8 @@ async fn serve(
 pub(crate) struct App {
     pub(crate) counters: counter::Counters,
     usage_reads: Arc<Semaphore>,
+    /// How other devices reach this server.
+    serve: notifications::Serve,
     shutdown: CancellationToken,
     /// The local agent's tenant and latest in-memory snapshot.
     states: states::LocalStates,

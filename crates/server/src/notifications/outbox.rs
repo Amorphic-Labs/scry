@@ -213,6 +213,7 @@ pub(super) async fn deliver_next(
     let Some(mut due) = due_messages.pop() else {
         return Ok(false);
     };
+    due.app_url = app.serve.origin().await.or(due.app_url);
     let message = Message::merged(std::mem::take(&mut due.messages));
     let claimed = postgres
         .execute(tenant, &claim_statement(&due, now))
