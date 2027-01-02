@@ -22,6 +22,8 @@ pub(crate) enum ProblemKind {
     CrossOrigin,
     /// The resource doesn't exist.
     NotFound,
+    /// A requested usage table has expired or was removed.
+    TableGone,
     /// A body that parses but breaks a field's rules; `errors` names each field.
     Validation,
     /// A request that conflicts with the resource's state: a create or update that breaks a
@@ -57,6 +59,7 @@ impl ProblemKind {
                 StatusCode::FORBIDDEN,
             ),
             Self::NotFound => ("/problems/not-found", "Not found", StatusCode::NOT_FOUND),
+            Self::TableGone => ("/problems/table-gone", "Usage table gone", StatusCode::GONE),
             Self::Validation => (
                 "/problems/validation",
                 "Validation failed",

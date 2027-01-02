@@ -4866,6 +4866,136 @@
         }
       }
     },
+    "/api/v0/usage/total": {
+      "get": {
+        "tags": ["usage-cost"],
+        "summary": "Counts calls once across all holders before applying the time range or filters.",
+        "operationId": "usage_total",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The range's start, RFC 3339 with an offset; included.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The range's end, RFC 3339 with an offset; excluded.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "table",
+            "in": "query",
+            "description": "The decimal table identifier returned by a previous read. Absent for the latest.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "description": "Request daily totals with `1d`. Defaults to the first configured time zone.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "time_zone",
+            "in": "query",
+            "description": "Request daily totals in this configured IANA time zone.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "description": "Match the owning session's root repository, ignoring case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "Repeated dimension:value filters. Match any value within each dimension and all\ndimensions together. Accepts model, harness, speed, source, `billing_kind`, account,\n`account_kind`, `person_id`, `started_by` and `session_id`.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact totals from one numbered table",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageTotal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, filter, day or table number, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "This table is gone. Read the latest and refresh the view.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading progress or calendar dates failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Usage is loading or busy. Retry after the indicated delay.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/usage/work": {
       "get": {
         "tags": ["usage-cost"],
@@ -12542,6 +12672,30 @@
           }
         }
       },
+      "Unread": {
+        "type": "object",
+        "required": ["raw_records", "pending", "history", "replaying"],
+        "properties": {
+          "history": {
+            "$ref": "#/components/schemas/HistoryImport",
+            "description": "The history import's progress on this tenant."
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "Whether the counter has changes not yet published."
+          },
+          "raw_records": {
+            "type": "integer",
+            "format": "int64",
+            "description": "This tenant's raw records past the running scans, counted once per stream.",
+            "minimum": 0
+          },
+          "replaying": {
+            "type": "boolean",
+            "description": "Whether the install is rebuilding stored history."
+          }
+        }
+      },
       "UnreadPath": {
         "type": "object",
         "description": "A file or folder the agent found and can't read.",
@@ -12570,6 +12724,20 @@
         "type": "string",
         "description": "Why no stored record resolves a request's message.",
         "enum": ["pending", "not_found"]
+      },
+      "UsageDay": {
+        "type": "object",
+        "required": ["day", "total"],
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "Local date in YYYY-MM-DD form."
+          },
+          "total": {
+            "$ref": "#/components/schemas/UsageSum",
+            "description": "Only the part of this day in the requested range."
+          }
+        }
       },
       "UsageFigure": {
         "type": "object",
@@ -12677,6 +12845,101 @@
             "type": ["string", "null"],
             "format": "date-time",
             "description": "When the tenant's earliest stored call line happened, so a figure with nothing in the\ncompared range can say whether scry held anything then; null when neither range holds a\ncall."
+          }
+        }
+      },
+      "UsageSum": {
+        "type": "object",
+        "required": [
+          "calls",
+          "unpriced_line_count",
+          "cost_usd",
+          "input_uncached",
+          "cache_read",
+          "cache_write_5m",
+          "cache_write_1h",
+          "cache_write_unspecified",
+          "output",
+          "output_reasoning"
+        ],
+        "properties": {
+          "cache_read": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_write_1h": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_write_5m": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_write_unspecified": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "calls": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests, counted once even with several iterations.",
+            "minimum": 0
+          },
+          "cost_usd": {
+            "type": "string",
+            "description": "Known costs in US dollars, exact to fifteen decimal places."
+          },
+          "input_uncached": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "output": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "output_reasoning": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Reasoning tokens already included in output.",
+            "minimum": 0
+          },
+          "unpriced_line_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Usage lines without a reading or a required rate.",
+            "minimum": 0
+          }
+        }
+      },
+      "UsageTotal": {
+        "type": "object",
+        "description": "A count and optional calendar breakdown from one numbered table.",
+        "required": ["table", "total", "days", "unread"],
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageDay"
+            },
+            "description": "Nonempty local days in order, empty unless daily totals were requested."
+          },
+          "table": {
+            "type": "string",
+            "description": "Increasing decimal identifier. Pass it back unchanged to pin another read."
+          },
+          "total": {
+            "$ref": "#/components/schemas/UsageSum",
+            "description": "Every matching usage line, including remainders from running totals."
+          },
+          "unread": {
+            "$ref": "#/components/schemas/Unread",
+            "description": "Current import progress, even when reading an older table."
           }
         }
       },

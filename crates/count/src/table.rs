@@ -43,8 +43,8 @@ pub struct Sum {
     pub cost: Cost,
 }
 
-impl Sum {
-    fn add(&mut self, other: Self) {
+impl std::ops::AddAssign for Sum {
+    fn add_assign(&mut self, other: Self) {
         self.calls += other.calls;
         self.unpriced += other.unpriced;
         self.reasoning += other.reasoning;
@@ -281,7 +281,7 @@ impl Builder<'_> {
             self.cells.len() - 1
         });
         let cell = &mut self.cells[index];
-        cell.total.add(cell.contribution(usage));
+        cell.total += cell.contribution(usage);
         if let Some(i) = slot {
             cell.rows.push(i);
         } else {
@@ -294,7 +294,9 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
     let mut builder = Builder {
         prices,
         session: list.session,
-        cells: Vec::new(),
+        // Most short sessions fit in one quarter. The default first allocation
+        // reserves four full sets of prices and counters for each of them.
+        cells: Vec::with_capacity(1),
     };
     let mut marks = decisions.marks;
     for (i, row) in list.calls.iter().enumerate() {
@@ -433,7 +435,7 @@ impl CallTable {
                 }
                 let Some(k) = key(&cell.view) else { continue };
                 if quarter > start && quarter < end {
-                    totals.entry(k).or_default().add(cell.total);
+                    *totals.entry(k).or_default() += cell.total;
                 } else {
                     let mut lines = cell
                         .lines(&session.list)
@@ -442,7 +444,7 @@ impl CallTable {
                     if lines.peek().is_some() {
                         let total = totals.entry(k).or_default();
                         for line in lines {
-                            total.add(line.sum);
+                            *total += line.sum;
                         }
                     }
                 }

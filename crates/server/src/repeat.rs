@@ -35,6 +35,8 @@ pub(crate) enum Progress {
 /// within a pass.
 #[derive(Debug, Error)]
 pub(crate) enum PassError {
+    #[error("cannot join the stored call copies")]
+    JoinCopies(#[source] crate::counter::CopyError),
     /// Reading the source tables' heads failed.
     #[error("cannot read the source tables' heads")]
     ReadHeads(#[source] ClickHouseError),
@@ -209,6 +211,8 @@ pub(crate) enum StoreDaysError {
 /// Why linking one due unit failed; it stays queued for the next pass.
 #[derive(Debug, Error)]
 pub(crate) enum LinkUnitError {
+    #[error("cannot record the stored usage")]
+    Usage(#[source] PostgresError),
     /// Reading the unit's rows failed.
     #[error("cannot read the unit's rows")]
     ReadUnit(#[source] ClickHouseError),

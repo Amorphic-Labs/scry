@@ -28,6 +28,7 @@ import type {
   PricePage,
   SharedAccounts,
   UsageFigures,
+  UsageTotal,
   WorkCosts
 } from '../../model';
 
@@ -44,10 +45,11 @@ import {
   getPutPersonResponseMock,
   getPutSharedAccountsResponseMock,
   getUsageFiguresResponseMock,
+  getUsageTotalResponseMock,
   getWorkCostsResponseMock
 } from './usage-cost.faker.ts';
 
-export { getListModelAliasesResponseMock, getCreateModelAliasResponseMock, getListPeopleResponseMock, getCreatePersonResponseMock, getGetPersonResponseMock, getPutPersonResponseMock, getListPricesResponseMock, getCreatePriceResponseMock, getGetSharedAccountsResponseMock, getPutSharedAccountsResponseMock, getUsageFiguresResponseMock, getCostliestSessionsResponseMock, getWorkCostsResponseMock } from './usage-cost.faker.ts';
+export { getListModelAliasesResponseMock, getCreateModelAliasResponseMock, getListPeopleResponseMock, getCreatePersonResponseMock, getGetPersonResponseMock, getPutPersonResponseMock, getListPricesResponseMock, getCreatePriceResponseMock, getGetSharedAccountsResponseMock, getPutSharedAccountsResponseMock, getUsageFiguresResponseMock, getCostliestSessionsResponseMock, getUsageTotalResponseMock, getWorkCostsResponseMock } from './usage-cost.faker.ts';
 
 
 export const getListModelAliasesMockHandler = (overrideResponse?: ModelAliasPage | ((info: Parameters<HttpResponseResolver>[0]) => Promise<ModelAliasPage> | ModelAliasPage), options?: RequestHandlerOptions) => {
@@ -204,6 +206,18 @@ export const getCostliestSessionsMockHandler = (overrideResponse?: CostliestSess
   }, options)
 }
 
+export const getUsageTotalMockHandler = (overrideResponse?: UsageTotal | ((info: Parameters<HttpResponseResolver>[0]) => Promise<UsageTotal> | UsageTotal), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/usage/total', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getUsageTotalResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
 export const getWorkCostsMockHandler = (overrideResponse?: WorkCosts | ((info: Parameters<HttpResponseResolver>[0]) => Promise<WorkCosts> | WorkCosts), options?: RequestHandlerOptions) => {
   return http.get('*/api/v0/usage/work', async (info: Parameters<HttpResponseResolver>[0]) => {
 
@@ -229,5 +243,6 @@ export const getUsageCostMock = () => [
   getPutSharedAccountsMockHandler(),
   getUsageFiguresMockHandler(),
   getCostliestSessionsMockHandler(),
+  getUsageTotalMockHandler(),
   getWorkCostsMockHandler()
 ]

@@ -10,6 +10,7 @@
 
 mod compaction;
 mod copies;
+mod counter;
 mod deletions;
 mod expiry;
 mod purge;
@@ -1702,6 +1703,8 @@ fn app_on(stores: Arc<Stores>, tenant: TenantId) -> Arc<App> {
 /// The API's state on `stores`, running no cursors, as `tenant`, with `registry`.
 pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry) -> Arc<App> {
     Arc::new(App {
+        counters: crate::counter::Counters::new(vec![tenant]),
+        usage_reads: Arc::new(Semaphore::new(2)),
         stores,
         tenants: Arc::new(SingleTenant::new(tenant)),
         registry,
@@ -9201,7 +9204,8 @@ async fn t3_replay_keeps_live_session_and_turn_links_until_their_inputs_settle()
     r.normalize_connector(&T3Code).await;
     let harnesses: [Arc<dyn Harness>; 1] = [Arc::new(scry_harness_codex::Codex::default())];
     let connectors: [Box<dyn Connector>; 1] = [Box::new(T3Code)];
-    let consumers = crate::link_consumers(&harnesses, &connectors, &r.live);
+    let counters = crate::counter::Counters::default();
+    let consumers = crate::link_consumers(&harnesses, &connectors, &r.live, &counters);
     let consumer = |id: &str| {
         consumers
             .iter()
@@ -11129,7 +11133,12 @@ pub(crate) async fn settle_facts_after_inputs(
     harnesses: &[Arc<dyn Harness>],
     connectors: &[Box<dyn Connector>],
 ) {
-    let consumers = crate::link_consumers(harnesses, connectors, &broadcast::channel(1).0);
+    let consumers = crate::link_consumers(
+        harnesses,
+        connectors,
+        &broadcast::channel(1).0,
+        &crate::counter::Counters::default(),
+    );
     let linkers = consumers
         .into_iter()
         .filter(|consumer| matches!(**consumer, LinkConsumer::Linker { .. }));

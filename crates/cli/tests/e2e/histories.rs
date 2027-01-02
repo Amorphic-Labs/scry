@@ -345,3 +345,134 @@ fn each_session_keeps_its_calls_tokens_and_cost_however_its_files_arrive() {
     }
     assert!(written.site.stop().success());
 }
+
+const MONTH: &str = "from=2026-08-01T00:00:00Z&to=2026-09-01T00:00:00Z";
+
+fn check_total(site: &Site, expected: Totals) -> u64 {
+    let path = format!("/api/v0/usage/total?{MONTH}");
+    let mut answer = Value::Null;
+    let ready = poll(|| {
+        let (status, body) = http(
+            site.port(5),
+            "GET",
+            &path,
+            &[("Authorization", site.authorization())],
+            "",
+        )
+        .expect("the API answers");
+        answer = serde_json::from_str(&body).expect("JSON");
+        status == 200
+            && answer["total"]["calls"] == expected.calls
+            && answer["unread"]["raw_records"] == 0
+            && answer["unread"]["pending"] == false
+    });
+    assert!(ready, "expected {expected:?}, got {answer}");
+    let total = &answer["total"];
+    let tokens = expected.tokens;
+    assert_eq!(total["input_uncached"], tokens.input_uncached);
+    assert_eq!(total["cache_read"], tokens.cache_read);
+    assert_eq!(total["cache_write_5m"], tokens.cache_write_5m);
+    assert_eq!(total["cache_write_1h"], tokens.cache_write_1h);
+    assert_eq!(total["cache_write_unspecified"], 0);
+    assert_eq!(total["output"], tokens.output);
+    assert_eq!(total["output_reasoning"], expected.reasoning);
+    assert_eq!(total["unpriced_line_count"], 0);
+    let nanos = expected.cost_nano_usd;
+    assert_eq!(
+        total["cost_usd"],
+        format!(
+            "{}.{:09}000000",
+            nanos / 1_000_000_000,
+            nanos % 1_000_000_000
+        )
+    );
+    answer["table"]
+        .as_str()
+        .expect("decimal")
+        .parse()
+        .expect("number")
+}
+
+fn check_metrics(site: &Site, expected: Totals) {
+    let metric = |id: &str, group: &str| {
+        let answer = site.api(&format!("/api/v0/metrics/{id}?{MONTH}&group_by={group}"));
+        answer["series"]
+            .as_array()
+            .expect("series")
+            .iter()
+            .map(|series| {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "the invented metrics are exact integers below 2^53"
+                )]
+                let value = series["points"][0]["values"][0].as_f64().expect("a number") as u64;
+                value
+            })
+            .sum::<u64>()
+    };
+    assert_eq!(metric("usage.calls", ""), expected.calls);
+    assert_eq!(
+        metric("scry.tokens", ""),
+        expected.tokens.prompt() + expected.tokens.output
+    );
+    assert_eq!(
+        metric("usage.cost_estimated", "billing_kind"),
+        expected.cost_nano_usd
+    );
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn the_total_agrees_with_the_histories_even_when_only_a_fork_survives() {
+    let mut written = Written {
+        site: Site::new("usage-total"),
+        texts: BTreeMap::new(),
+        totals: BTreeMap::new(),
+    };
+    let mut expected = Totals::default();
+    let mut number = 0;
+    for (troubles, seed) in [(&[][..], 1), (&[Trouble::Fork][..], 2)] {
+        for harness in Harness::ALL {
+            let history = History::invent(harness, troubles, seed);
+            for file in &history.files {
+                written.append(harness, &file.path, &file.bytes, &file.bytes);
+            }
+            written.expect(harness, &history);
+            for totals in history.totals().into_values() {
+                expected += totals;
+            }
+        }
+        written.site.start();
+        written.wait_until_read();
+        written.wait_for_totals("ordinary sessions and forks with their originals");
+        check_metrics(&written.site, expected);
+        let next = check_total(&written.site, expected);
+        assert!(next > number);
+        number = next;
+        written.site.kill();
+    }
+    // The line view drops marked copies. Without the original those calls survive only in
+    // the fork's list, which also names the session that first made each request.
+    let harness = Harness::ClaudeCode;
+    let mut history = History::invent(harness, &[Trouble::Fork], 3);
+    let [_, fork] = history.files.as_slice() else {
+        panic!("original and fork")
+    };
+    written.append(harness, &fork.path, &fork.bytes, &fork.bytes);
+    for totals in history.totals().into_values() {
+        expected += totals;
+    }
+    history.calls.retain(|call| call.file == 1);
+    written.expect(harness, &history);
+    let mut line_totals = Totals::default();
+    for &totals in written.totals.values() {
+        line_totals += totals;
+    }
+    written.site.start();
+    written.wait_until_read();
+    written.wait_for_totals("the line view has only the fork's own replies");
+    check_metrics(&written.site, line_totals);
+    assert!(check_total(&written.site, expected) > number);
+    assert!(written.site.stop().success());
+}

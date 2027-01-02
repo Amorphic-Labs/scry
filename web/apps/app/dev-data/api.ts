@@ -5,6 +5,7 @@ import type {
   ExtraUsage,
   FacetCount,
   HarnessStatus,
+  HistoryImport,
   InboxItem,
   InboxMute,
   InboxSubject,
@@ -25,6 +26,8 @@ import type {
   UncountedRecord,
   UnreadPath,
   UsageFigure,
+  UsageSum,
+  UsageTotal,
   WorkCost,
   WorkGroup,
   WorkPullRequest,
@@ -299,6 +302,7 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
     }),
   ],
   ["GET", /^\/api\/v0\/search$/, searchPage],
+  ["GET", /^\/api\/v0\/usage\/total$/, usageTotal],
   ["GET", /^\/api\/v0\/usage\/figures$/, usageFigures],
   ["GET", /^\/api\/v0\/usage\/sessions$/, costliestSessions],
   ["GET", /^\/api\/v0\/usage\/work$/, workCosts],
@@ -343,21 +347,7 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
       },
     }),
   ],
-  [
-    "GET",
-    /^\/api\/v0\/pipeline\/history-import$/,
-    ({ world }) => {
-      const isImporting = world.dataset === "new-install";
-      return {
-        body: {
-          is_importing: isImporting,
-          is_waiting_for_disk: false,
-          sessions_ready: isImporting ? 1_240 : world.sessions.size,
-          sessions_total: isImporting ? 5_000 : world.sessions.size,
-        },
-      };
-    },
-  ],
+  ["GET", /^\/api\/v0\/pipeline\/history-import$/, ({ world }) => ({ body: historyImport(world) })],
   [
     "GET",
     /^\/api\/v0\/pipeline\/replays$/,
@@ -1239,6 +1229,95 @@ function searchPage({ world, url }: RouteInput): { body: unknown } {
     snippet: openingOf(record),
   }));
   return { body: page(url, hits, 50) };
+}
+
+function historyImport(world: World): HistoryImport {
+  const isImporting = world.dataset === "new-install";
+  return {
+    is_importing: isImporting,
+    is_waiting_for_disk: false,
+    sessions_ready: isImporting ? 1_240 : world.sessions.size,
+    sessions_total: isImporting ? 5_000 : world.sessions.size,
+  };
+}
+
+function usageSum(facts: readonly Fact[]): UsageSum {
+  const sum = (key: string) => sumOf(facts, (fact) => fact.values[key] ?? 0);
+  const digits = String(sum("cost_estimated")).padStart(10, "0");
+  return {
+    calls: sum("calls"),
+    unpriced_line_count: sum("unpriced_line_count"),
+    cost_usd: `${digits.slice(0, -9)}.${digits.slice(-9)}000000`,
+    input_uncached: sum("input_uncached"),
+    cache_read: sum("cache_read"),
+    cache_write_5m: sum("cache_write_5m"),
+    cache_write_1h: sum("cache_write_1h"),
+    cache_write_unspecified: sum("cache_write_unspecified"),
+    output: sum("output"),
+    output_reasoning: sum("output_reasoning"),
+  };
+}
+
+/** The data set has one fixed table. Its number pins reads for the life of the world. */
+function usageTotal({ world, url }: RouteInput): HandlerResult {
+  const search = url.searchParams;
+  const [digits = "1", extra] = search.getAll("table");
+  const table = /^\d+$/.test(digits) ? BigInt(digits) : null;
+  if (extra !== undefined || table === null || table >= 2n ** 64n) {
+    return {
+      status: 400,
+      body: problem(400, "Invalid request", "/problems/invalid-request", "invalid table number"),
+    };
+  }
+  if (table !== 1n) {
+    return {
+      status: 410,
+      body: problem(
+        410,
+        "Usage table gone",
+        "/problems/table-gone",
+        "Read the latest usage without `table`, then refresh the view with the returned number.",
+      ),
+    };
+  }
+  const { fromMs, toMs } = rangeOf(url, world);
+  const repository = search.get("repository")?.toLowerCase();
+  const filters = search.getAll("filter");
+  const dimensions = new Set(filters.map((filter) => filter.slice(0, filter.indexOf(":"))));
+  const facts = world.callFacts.filter((fact) => {
+    if (fact.tsMs < fromMs || fact.tsMs >= toMs) return false;
+    for (const key of dimensions) {
+      const value = fact.dims[key] ?? "";
+      if (value === "" || !filters.includes(`${key}:${value}`)) return false;
+    }
+    if (repository === undefined) return true;
+    const id = fact.sessionId ?? "";
+    const root = world.sessions.get(id)?.summary.root_session_id ?? id;
+    return world.sessions.get(root)?.summary.project?.toLowerCase() === repository;
+  });
+  const days: UsageTotal["days"] = [];
+  if (search.has("time_zone") || search.get("bucket") === "1d") {
+    const format = new Intl.DateTimeFormat("sv-SE", { timeZone: search.get("time_zone") ?? "UTC" });
+    const grouped = new Map<string, Fact[]>();
+    for (const fact of facts) {
+      const day = format.format(fact.tsMs);
+      const group = grouped.get(day) ?? [];
+      group.push(fact);
+      grouped.set(day, group);
+    }
+    for (const [day, group] of [...grouped].toSorted(([a], [b]) => a.localeCompare(b))) {
+      days.push({ day, total: usageSum(group) });
+    }
+  }
+  const history = historyImport(world);
+  return {
+    body: {
+      table: "1",
+      total: usageSum(facts),
+      days,
+      unread: { raw_records: 0, pending: history.is_importing, history, replaying: false },
+    } satisfies UsageTotal,
+  };
 }
 
 // The figures' metrics, in the page's order.

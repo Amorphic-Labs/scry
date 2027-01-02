@@ -4,6 +4,7 @@
 //! directly. Callers name its types by module path (`scry_store::server::<module>::<Type>`), so
 //! adding one edits no shared re-export.
 
+pub mod counter;
 pub mod deleted;
 pub mod expiry;
 pub mod mcp;

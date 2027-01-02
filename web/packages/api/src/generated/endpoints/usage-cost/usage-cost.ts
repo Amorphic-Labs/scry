@@ -34,6 +34,7 @@ import {
   PricePage,
   SharedAccounts,
   UsageFigures,
+  UsageTotal,
   WorkCosts
 } from '../../model';
 import type {
@@ -45,6 +46,7 @@ import type {
   NewPrice,
   Problem,
   UsageFiguresParams,
+  UsageTotalParams,
   WorkCostsParams
 } from '../../model';
 
@@ -1657,6 +1659,154 @@ export function useCostliestSessions<TData = Awaited<ReturnType<typeof costliest
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getCostliestSessionsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type usageTotalResponse200 = {
+  data: UsageTotal
+  status: 200
+}
+
+export type usageTotalResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type usageTotalResponse410 = {
+  data: Problem
+  status: 410
+}
+
+export type usageTotalResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type usageTotalResponse503 = {
+  data: Problem
+  status: 503
+}
+
+export type usageTotalResponseSuccess = (usageTotalResponse200) & {
+  headers: Headers;
+};
+export type usageTotalResponseError = (usageTotalResponse400 | usageTotalResponse410 | usageTotalResponse500 | usageTotalResponse503) & {
+  headers: Headers;
+};
+
+export const getUsageTotalUrl = (params: UsageTotalParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["filter"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/usage/total?${stringifiedParams}` : `/api/v0/usage/total`
+}
+
+/**
+ * @summary Counts calls once across all holders before applying the time range or filters.
+ */
+export const usageTotal = async (params: UsageTotalParams, options?: Parameters<typeof apiFetch>[1]): Promise<usageTotalResponseSuccess> => {
+
+  return apiFetch<usageTotalResponseSuccess>(getUsageTotalUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+    ,
+    schema: UsageTotal
+  }
+);}
+
+
+
+
+
+export const getUsageTotalQueryKey = (params?: UsageTotalParams,) => {
+    return [
+    `/api/v0/usage/total`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getUsageTotalQueryOptions = <TData = Awaited<ReturnType<typeof usageTotal>>, TError = ErrorType<Problem>>(params: UsageTotalParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageTotal>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getUsageTotalQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof usageTotal>>> = ({ signal }) => usageTotal(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof usageTotal>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type UsageTotalQueryResult = NonNullable<Awaited<ReturnType<typeof usageTotal>>>
+export type UsageTotalQueryError = ErrorType<Problem>
+
+
+export function useUsageTotal<TData = Awaited<ReturnType<typeof usageTotal>>, TError = ErrorType<Problem>>(
+ params: UsageTotalParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageTotal>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof usageTotal>>,
+          TError,
+          Awaited<ReturnType<typeof usageTotal>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useUsageTotal<TData = Awaited<ReturnType<typeof usageTotal>>, TError = ErrorType<Problem>>(
+ params: UsageTotalParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageTotal>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof usageTotal>>,
+          TError,
+          Awaited<ReturnType<typeof usageTotal>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useUsageTotal<TData = Awaited<ReturnType<typeof usageTotal>>, TError = ErrorType<Problem>>(
+ params: UsageTotalParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageTotal>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Counts calls once across all holders before applying the time range or filters.
+ */
+
+export function useUsageTotal<TData = Awaited<ReturnType<typeof usageTotal>>, TError = ErrorType<Problem>>(
+ params: UsageTotalParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof usageTotal>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getUsageTotalQueryOptions(params,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

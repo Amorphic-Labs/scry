@@ -449,6 +449,14 @@ impl LinkConsumer {
         self
     }
 
+    /// Notify the counter after a batch changes billing or repository membership.
+    pub(crate) fn with_counters(mut self, counters: &crate::counter::Counters) -> Self {
+        if let Self::CallLines(consumer) | Self::SessionFacts(consumer) = &mut self {
+            consumer.counters = counters.clone();
+        }
+        self
+    }
+
     /// Core's `core.call_lines` consumer, with no session isolated yet.
     pub(crate) fn call_lines() -> Self {
         Self::CallLines(SessionConsumer::new(&CALL_LINES_STORAGE))
@@ -734,11 +742,40 @@ impl LinkConsumer {
                 consumer: consumer.clone(),
                 source,
             })?;
-        Ok(clickhouse
+        let stored = clickhouse
             .store_sessions(&batch, &storage.rule(), async |days| {
                 queue_slow_threshold_days(postgres, tenant, days).await
             })
-            .await)
+            .await;
+        if stored.is_ok() {
+            self.usage_changed(postgres, tenant, sessions.iter().copied())
+                .await
+                .map_err(StoreBulkError::Usage)?;
+        }
+        Ok(stored)
+    }
+
+    async fn usage_changed(
+        &self,
+        postgres: &Postgres,
+        tenant: TenantId,
+        sessions: impl Iterator<Item = SessionId>,
+    ) -> Result<(), PostgresError> {
+        let (Self::CallLines(consumer) | Self::SessionFacts(consumer)) = self else {
+            return Ok(());
+        };
+        let counter = consumer.counters.get(tenant);
+        if let Some(counter) = &counter {
+            if matches!(self, Self::CallLines(_)) {
+                counter.facts_changed(sessions);
+            } else {
+                counter.repositories_changed();
+            }
+        }
+        consumer
+            .counters
+            .advance(postgres, tenant, counter.as_deref())
+            .await
     }
 
     /// The consumer's settle loop, as [`Failures`](crate::failures::Failures) and the lag name it.
@@ -1579,6 +1616,19 @@ impl LinkConsumer {
             })
             .await
             .map_err(LinkUnitError::StoreSessions)?;
+        // Even if a later enqueue or dequeue fails, the new class is already readable.
+        self.usage_changed(
+            postgres,
+            tenant,
+            priced_by_pass
+                .iter()
+                .filter_map(|(_, entry)| match entry.unit {
+                    Unit::Session(session) => Some(session),
+                    Unit::Turn { .. } => None,
+                }),
+        )
+        .await
+        .map_err(LinkUnitError::Usage)?;
         for pass in [CursorPass::Live, CursorPass::Backfill] {
             let of_pass: Vec<Enqueue> = priced_by_pass
                 .iter()
@@ -2271,6 +2321,9 @@ struct SessionBulk {
 /// variant names.
 #[derive(Debug, Error)]
 pub enum StoreBulkError {
+    /// Recording changes to the session's usage failed.
+    #[error("cannot record the stored usage")]
+    Usage(#[source] PostgresError),
     /// Reading the sessions the consumer stores in bulk failed.
     #[error("cannot read the sessions {consumer} stores in bulk")]
     ReadSessions {
@@ -2324,6 +2377,7 @@ pub enum StoreBulkError {
 /// What a consumer that stores sessions' rows holds besides its triggers, which stay on its
 /// [`LinkConsumer`] variant: how it stores them, and the sessions it isolates.
 pub(crate) struct SessionConsumer {
+    counters: crate::counter::Counters,
     storage: &'static SessionStorage,
     isolated: IsolatedSessions,
     /// Empty for the consumers other than the call lines.
@@ -2336,6 +2390,7 @@ impl SessionConsumer {
     fn new(storage: &'static SessionStorage) -> Self {
         Self {
             storage,
+            counters: crate::counter::Counters::default(),
             isolated: IsolatedSessions::default(),
             called: CalledSessions::default(),
             live: None,

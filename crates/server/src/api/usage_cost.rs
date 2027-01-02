@@ -543,6 +543,9 @@ pub(crate) async fn create_price(
         .next()
         .ok_or_else(|| Problem::new(ProblemKind::Internal))?;
     app.pending_reprice.mark();
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.prices_changed();
+    }
     let price = Price::from(row);
     Ok(created("/api/v0/prices", price.id, price))
 }
@@ -656,6 +659,9 @@ pub(crate) async fn create_model_alias(
         .next()
         .ok_or_else(|| Problem::new(ProblemKind::Internal))?;
     app.pending_reprice.mark();
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.prices_changed();
+    }
     let mapping = ModelAlias::from(row);
     Ok(created("/api/v0/model-aliases", mapping.id, mapping))
 }
@@ -902,6 +908,9 @@ pub(crate) async fn create_person(
         )
         .await
         .map_err(Problem::internal)?;
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.identities_changed();
+    }
     let person = read_person(&app, tenant, person_id).await?;
     Ok((
         StatusCode::CREATED,
@@ -968,6 +977,9 @@ pub(crate) async fn put_person(
     if found == 0 {
         return Err(Problem::new(ProblemKind::NotFound));
     }
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.identities_changed();
+    }
     Ok(Json(read_person(&app, tenant, person_id).await?))
 }
 
@@ -998,6 +1010,9 @@ pub(crate) async fn delete_person(
         .map_err(Problem::internal)?;
     if deleted == 0 {
         return Err(Problem::new(ProblemKind::NotFound));
+    }
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.identities_changed();
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1070,6 +1085,9 @@ pub(crate) async fn put_shared_accounts(
         .execute(tenant, &usage_cost::put_shared_accounts(&accounts))
         .await
         .map_err(Problem::internal)?;
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.identities_changed();
+    }
     Ok(Json(SharedAccounts { accounts }))
 }
 

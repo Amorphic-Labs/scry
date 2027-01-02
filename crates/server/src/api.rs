@@ -9,6 +9,7 @@ pub(crate) mod quota;
 pub(crate) mod sessions;
 pub(crate) mod tools;
 pub(crate) mod usage_cost;
+pub(crate) mod usage_total;
 
 use std::num::NonZeroU32;
 use std::str::FromStr;
