@@ -122,7 +122,7 @@ async function run(browser, scenario) {
       Math.round(performance.now() - started), "ms");
   }
 
-  async function ready() {
+  async function ready(cookieStatus) {
     await until("the app", async () => {
       try {
         return (await fetch(url + "/", { signal: AbortSignal.timeout(5000) })).ok;
@@ -132,6 +132,11 @@ async function run(browser, scenario) {
     }, 100);
     time("app");
     if (binary === candidate || !alpha) {
+      // Probe a protected route with just the browser's previous cookie, before signing in again.
+      if (cookieStatus) {
+        const response = await context.request.get(url + "/api/v0/monitors");
+        assert.equal(response.status(), cookieStatus, "browser access after restore");
+      }
       key = cli("open", "--key");
       assert.equal((await api("health")).delete_sessions_after_days, 3650);
       const auth = await context.request.post(url + "/api/v0/sign-in", { data: { key } });
@@ -270,7 +275,7 @@ async function run(browser, scenario) {
     if (install && !migrations) backup = cli("backup").split("/").at(-1);
   }
 
-  async function upgrade(crash) {
+  async function upgrade({ crash, cookieStatus }) {
     const old = new Set(replaysBeforeStop.map(run => run.id));
     const newReplays = async () => (await replays()).filter(run =>
       !old.has(run.id) && ["version_bump", "all"].includes(run.trigger));
@@ -294,7 +299,7 @@ async function run(browser, scenario) {
       console.log("migration statements before and at interruption", before, interrupted);
     }
     launch(candidate);
-    await ready();
+    await ready(cookieStatus);
     if (progress) {
       const finished = await progress();
       console.log("migration statements after restart", finished);
@@ -333,7 +338,7 @@ async function run(browser, scenario) {
       // cannot hide missing data or bring back a purge the old release forgot.
       for (const home of [env.CLAUDE_CONFIG_DIR, env.CODEX_HOME]) renameSync(home, home + "-offline");
     }
-    await upgrade(scenario);
+    await upgrade({ crash: scenario });
     if (!install && alpha) {
       await purge(kept, false);
       await verify(expected);
@@ -351,15 +356,21 @@ async function run(browser, scenario) {
     if (install) {
       const snapshots = readdirSync(state + "/backups").filter(name => name.endsWith("-pre-migration"));
       assert.equal(snapshots.length, migrations ? 1 : 0);
+      const snapshot = snapshots[0] ?? backup;
       if (alpha) removeKey(secrets);
       configure(release);
-      cli("restore", snapshots[0] ?? backup);
+      cli("restore", snapshot);
       launch(release);
       await ready();
       await verify(previous);
       replaysBeforeStop = await replays();
       await stop();
-      await upgrade();
+      // Returning to alpha.2 removed the key, invalidating the first browser cookie.
+      await upgrade({ cookieStatus: alpha ? 401 : 200 });
+      await stop();
+      // Restoring the same snapshot in this build must keep the current sign-in.
+      cli("restore", snapshot);
+      await upgrade({ cookieStatus: 200 });
       await stop();
     }
   } finally {
