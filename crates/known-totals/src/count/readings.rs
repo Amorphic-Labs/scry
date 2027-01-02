@@ -1,6 +1,6 @@
 //! What cumulative readings add beyond the distinct requests in the same files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -106,6 +106,23 @@ type Series = BTreeMap<(PathBuf, usize), Reading>;
 pub(super) struct Readings(BTreeMap<(String, Option<String>), Series>);
 
 impl Readings {
+    // A fork can copy several totals, with model output between them. They set
+    // its baseline but all the increases belong to its ancestors.
+    pub(super) fn mark_copies(&mut self, session: &str, ancestors: &HashSet<&str>) {
+        if ancestors.is_empty() {
+            return;
+        }
+        if let Some(readings) = self.0.get_mut(&(session.to_owned(), None)) {
+            for reading in readings.values_mut() {
+                let total = reading.total.prompt() + reading.total.output;
+                if !ancestors.contains(total.to_string().as_str()) {
+                    break;
+                }
+                reading.is_carried = true;
+            }
+        }
+    }
+
     pub(super) fn insert(
         &mut self,
         session: &str,

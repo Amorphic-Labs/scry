@@ -1,6 +1,6 @@
 //! Give both file formats the same increases and verify their placement independently.
 
-use scry_known_totals::{CountedFiles, Harness, HistoryFile, Source, Tokens};
+use scry_known_totals::{CountedFiles, Harness, History, HistoryFile, Source, Tokens, Trouble};
 use serde_json::{Value, json};
 
 const TODAY: &str = "2026-07-01T23:59:00Z";
@@ -189,4 +189,61 @@ fn a_compaction_and_a_web_search_agree_with_claudes_running_count() {
     assert_eq!(helpers, [compaction, search]);
     let total = listed.input_uncached + helpers.iter().sum::<u64>();
     assert!(total.abs_diff(maker) * 1_000 <= maker);
+}
+
+#[test]
+fn copied_rollout_totals_add_no_unlisted_usage() {
+    for trouble in [Trouble::Fork, Trouble::ForkedSubagent] {
+        for seed in 0..4 {
+            let history = History::invent(Harness::Codex, &[trouble], seed);
+            let counted = CountedFiles::of(Harness::Codex, history.files);
+            assert_eq!(counted.unlisted, [], "{trouble:?} seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn a_reset_can_reach_the_previous_total_again() {
+    for harness in Harness::ALL {
+        let mut lines = start(harness);
+        lines.extend([
+            request(harness, 100),
+            reading(harness, 100),
+            reading(harness, 40),
+            reading(harness, 100),
+        ]);
+        let counted = count(harness, &lines);
+        let gaps: Vec<_> = counted
+            .unlisted
+            .iter()
+            .map(|gap| gap.tokens.input_uncached)
+            .collect();
+        assert_eq!(gaps, [40, 60], "{harness:?}");
+    }
+}
+
+#[test]
+fn a_repeated_baseline_is_not_a_new_call_after_output() {
+    let harness = Harness::Codex;
+    let mut lines = start(harness);
+    lines.insert(2, reading(harness, 100));
+    lines.push(reading(harness, 100));
+    let counted = count(harness, &lines);
+    assert_eq!(counted.calls, []);
+    assert_eq!(counted.unlisted, []);
+}
+
+#[test]
+fn a_long_thread_can_exceed_the_limit_for_one_request() {
+    let harness = Harness::Codex;
+    let mut lines = start(harness);
+    lines.extend([reading(harness, 10_000_000), reading(harness, 10_000_050)]);
+    let counted = count(harness, &lines);
+    let total: Tokens = counted
+        .calls
+        .iter()
+        .map(|call| call.tokens)
+        .chain(counted.unlisted.iter().map(|gap| gap.tokens))
+        .sum();
+    assert_eq!(total.input_uncached, 10_000_050);
 }

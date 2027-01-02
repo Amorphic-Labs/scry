@@ -22,8 +22,11 @@ use thiserror::Error;
 
 use crate::{Harness, HistoryFile, Tokens, Totals};
 
-/// A count above this is no count: ten times the prompt the largest model takes.
+/// A request can't use ten times the prompt the largest model takes.
 const COUNT_MAX: f64 = 10_000_000.0;
+
+/// Cumulative usage can exceed one request. Keep every integer that a JSON double can distinguish.
+const TOTAL_MAX: f64 = 9_007_199_254_740_991.0;
 
 /// One model call, counted once however often the files repeat it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,16 +108,20 @@ fn without_half_pairs(text: &str) -> String {
 
 /// The count `object` holds as `key`: 0 when it holds none, `None` when what it holds is no count.
 fn count(object: &Value, key: &str) -> Option<u64> {
+    bounded_count(object, key, COUNT_MAX)
+}
+
+fn bounded_count(object: &Value, key: &str, max: f64) -> Option<u64> {
     match &object[key] {
         Value::Null => Some(0),
         Value::Number(number) => number
             .as_f64()
-            .filter(|count| (0.0..=COUNT_MAX).contains(count) && count.fract() == 0.0)
+            .filter(|count| (0.0..=max).contains(count) && count.fract() == 0.0)
             .map(|count| {
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = "a whole number from 0 to COUNT_MAX"
+                    reason = "a nonnegative whole number within the exact integer range"
                 )]
                 let count = count as u64;
                 count
@@ -357,7 +364,7 @@ fn codex(files: impl IntoIterator<Item = HistoryFile>, readings: &mut Readings) 
     }
 
     let mut calls: Vec<CountedCall> = records.into_values().collect();
-    calls.extend(running_calls(&threads, &recorded_totals));
+    calls.extend(running_calls(&threads, &recorded_totals, readings));
     CountedFiles {
         calls,
         sessions: threads.into_keys().collect(),
@@ -473,18 +480,18 @@ fn count_rollout(
                 let (Some(session), Some(total)) = (&thread, total) else {
                     continue;
                 };
-                if !totals.insert(total.to_string()) {
-                    continue;
-                }
+                // An old total can't identify a second request, but a reset can reach it again.
+                let new = totals.insert(total.to_string());
                 // Before any model output a resumed rollout can repeat the prior file's last reply.
                 let baseline =
                     !context.has_output && (original.is_some() || context.model.is_some());
-                if let Some((total, _)) = codex_tokens(&info["total_token_usage"]) {
+                if let Some(total) = codex_buckets(&info["total_token_usage"], TOTAL_MAX) {
                     let reading = context.reading(total, baseline);
                     context.switched = false;
                     readings.insert(session, None, file.path.clone(), number, reading);
                 }
-                if !baseline
+                if new
+                    && !baseline
                     && !context.has_records
                     && let Some(call) = call(
                         session.clone(),
@@ -515,11 +522,12 @@ fn count_rollout(
 fn running_calls(
     threads: &BTreeMap<String, RunningTotals>,
     recorded: &HashMap<String, HashSet<String>>,
+    readings: &mut Readings,
 ) -> Vec<CountedCall> {
     let recorded = |id: &String| recorded.get(id).into_iter().flatten();
     let mut calls = Vec::new();
     for (id, thread) in threads {
-        let mut seen: HashSet<&str> = recorded(id).map(String::as_str).collect();
+        let mut seen = HashSet::new();
         let mut originals = HashSet::new();
         let mut original = thread.original.as_ref();
         while let Some(of) = original.filter(|of| originals.insert(*of))
@@ -530,6 +538,8 @@ fn running_calls(
             seen.extend(totals.map(String::as_str));
             original = thread.original.as_ref();
         }
+        readings.mark_copies(id, &seen);
+        seen.extend(recorded(id).map(String::as_str));
         let new = thread.calls.iter().filter(|call| seen.insert(&call.id));
         calls.extend(new.cloned());
     }
@@ -545,17 +555,21 @@ fn thread_of(path: &Path) -> Option<String> {
 
 /// Codex's `usage`, whose input holds the cached tokens, and the part of its output spent reasoning.
 fn codex_tokens(usage: &Value) -> Option<(Tokens, u64)> {
-    let cache_read = count(usage, "cached_input_tokens")?;
-    let cache_write_5m = count(usage, "cache_write_input_tokens")?;
-    let input = count(usage, "input_tokens")?;
-    let tokens = Tokens {
+    let tokens = codex_buckets(usage, COUNT_MAX)?;
+    Some((tokens, count(usage, "reasoning_output_tokens")?))
+}
+
+fn codex_buckets(usage: &Value, max: f64) -> Option<Tokens> {
+    let cache_read = bounded_count(usage, "cached_input_tokens", max)?;
+    let cache_write_5m = bounded_count(usage, "cache_write_input_tokens", max)?;
+    let input = bounded_count(usage, "input_tokens", max)?;
+    Some(Tokens {
         input_uncached: input.checked_sub(cache_read + cache_write_5m)?,
         cache_read,
         cache_write_5m,
         cache_write_1h: 0,
-        output: count(usage, "output_tokens")?,
-    };
-    Some((tokens, count(usage, "reasoning_output_tokens")?))
+        output: bounded_count(usage, "output_tokens", max)?,
+    })
 }
 
 /// One call as scry stores it.
