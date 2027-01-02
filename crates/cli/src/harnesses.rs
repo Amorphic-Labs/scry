@@ -9,7 +9,7 @@ use scry_server::{HarnessInstall, HarnessList, HarnessStatus, SettingsEdit, Sign
 
 use crate::loopback::fetch;
 use crate::print;
-use crate::terminal::PrintableJson;
+use crate::terminal::{Next, PrintableJson};
 
 /// How long the server may take to answer: it runs each harness's `--version` in turn, for up to
 /// 5 s each.
@@ -40,7 +40,7 @@ pub(crate) async fn harnesses(port: u16, key: &SignInKey, format: Format) -> any
         key,
         DETECTION_TIMEOUT,
         "harness check",
-        "`scry harnesses --help` shows how to run it",
+        Next::run("", "scry harnesses --help", " shows how to run it"),
     )
     .await?;
     match format {

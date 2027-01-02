@@ -9,7 +9,7 @@ use clap::ValueEnum as _;
 use scry_count::rounding;
 
 use super::{By, History, Report, Row, Usage};
-use crate::Printable;
+use crate::terminal::Printable;
 
 pub(super) fn columns() -> usize {
     std::env::var("COLUMNS")

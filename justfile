@@ -102,6 +102,7 @@ check-changed:
 # Run every pre-commit hook and a secret scan over all tracked files.
 hooks:
     python3 -B tools/test_steady.py
+    python3 -B tools/test_error_policy.py
     SKIP=cargo-fmt,vp-check,betterleaks prek run --all-files
     git ls-files -z | while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done | xargs -0 betterleaks dir --no-banner --redact
     recipe="$(just --show raw-sample)"; curls="$(grep 'curl ' <<<"$recipe")" || { echo "raw-sample: no curl query to check"; exit 1; }; status=0; grep -v 'max_memory_usage=' <<<"$curls" || status=$?; [ "$status" = 1 ] || { echo "raw-sample: a query without max_memory_usage, the cap that keeps a copy from starving either server's other queries"; exit 1; }

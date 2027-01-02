@@ -8,6 +8,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::terminal::{Failure, Next, Printable};
 use anyhow::{Context as _, ensure};
 use chrono::{Datelike as _, Days, Local, NaiveDate};
 use clap::{Args, ValueEnum};
@@ -107,6 +108,12 @@ enum By {
     Subagent,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("unknown time zone {}", Printable(zone))]
+struct UnknownZoneError {
+    zone: String,
+}
+
 impl ReportArgs {
     /// Apply an explicit zone before chrono reads the process's local zone. Replacing
     /// the process avoids mutating its environment while other threads might read it.
@@ -125,8 +132,12 @@ impl ReportArgs {
             zone.split('/')
                 .all(|part| !part.is_empty() && part != "." && part != "..")
                 && std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"TZif")),
-            "unknown time zone {}",
-            crate::Printable(zone)
+            Failure::of(
+                UnknownZoneError {
+                    zone: zone.to_owned()
+                },
+                Next::run("check the time zone with ", "scry report --help", "")
+            )
         );
         if env.as_deref() != Some(zone) {
             let error = std::process::Command::new(std::env::current_exe()?)
@@ -142,7 +153,10 @@ impl ReportArgs {
         if self.all || self.since.is_some() || self.until.is_some() {
             ensure!(
                 !matches!((self.since,self.until), (Some(a),Some(b)) if a > b),
-                "--since must be on or before --until"
+                Failure::new(
+                    "--since must be on or before --until",
+                    Next::run("", "scry report --help", " shows the date options")
+                )
             );
             return Ok(Dates {
                 since: self.since,

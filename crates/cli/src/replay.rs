@@ -5,15 +5,20 @@
 use std::fmt;
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use scry_server::{Replay, ReplayRequest, SignInKey};
 
-use crate::loopback::{FIND_THE_SESSION, exchange, parse_response, refusal, unreachable};
+use crate::loopback::{FIND_THE_SESSION, exchange, read_answer, refusal, unreachable};
 use crate::print;
+use crate::terminal::{Failure, Next};
 
 /// How long the server may take to start a replay: it finds a session in the session index and
 /// writes the run in Postgres, then answers before the run's first step replays.
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, thiserror::Error)]
+#[error("the server didn't start the replay within {} s", REPLAY_TIMEOUT.as_secs())]
+struct NotStartedError;
 
 /// Starts `request`'s replay on the server whose admin listener is on `admin_port` and prints
 /// the run. Fails when the server doesn't answer, doesn't know the session, the harness or the
@@ -26,21 +31,16 @@ pub(crate) async fn replay(
     let response =
         tokio::time::timeout(REPLAY_TIMEOUT, exchange(admin_port, &request.to_http(key)))
             .await
-            .with_context(|| {
-                format!(
-                    "the server didn't start the replay within {} s",
-                    REPLAY_TIMEOUT.as_secs()
-                )
-            })?
+            .with_context(|| Failure::of(NotStartedError, Next::look_at_scry()))?
             .with_context(|| unreachable(admin_port))?;
-    let Some((status, body)) = parse_response(&response) else {
-        bail!("the server's answer isn't an HTTP response");
-    };
+    let (status, body) = read_answer(&response)?;
     if status != 202 {
         let next = match request {
             ReplayRequest::Session { .. } => FIND_THE_SESSION,
-            ReplayRequest::Owner { .. } => "`scry harnesses` lists each harness by its name",
-            ReplayRequest::All {} => "`scry replay --help` shows how to run it",
+            ReplayRequest::Owner { .. } => {
+                Next::run("", "scry harnesses", " lists each harness by its name")
+            }
+            ReplayRequest::All {} => Next::run("", "scry replay --help", " shows how to run it"),
         };
         return Err(refusal("replay", status, body, next));
     }

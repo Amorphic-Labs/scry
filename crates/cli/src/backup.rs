@@ -21,13 +21,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+use crate::ON_THE_INSTALL;
 use crate::deletion_list;
 use crate::docker::{self, ComposeLimit, Part};
 use crate::files::{self, CLICKHOUSE_DISK_RESERVE_BYTES};
 use crate::restore;
 use crate::secrets::Secrets;
 use crate::site::Site;
-use crate::terminal::Failure;
+use crate::terminal::{AtPath as _, Failure, Next};
 use crate::up;
 
 /// ClickHouse's data folder in its container, the mount point of its data volume.
@@ -200,15 +201,26 @@ impl Manifest {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             metadata => ensure!(
                 metadata?.is_file(),
-                "expected a regular file at {}",
-                path.display()
+                Failure::of(
+                    crate::terminal::PathError {
+                        what: "expected a regular file at",
+                        path
+                    },
+                    Next::run(
+                        "choose another backup with ",
+                        "scry restore <name> --dry-run",
+                        ""
+                    )
+                )
             ),
         }
-        let manifest: Self = serde_json::from_slice(&fs::read(&path)?)
-            .with_context(|| format!("cannot read {}", path.display()))?;
+        let manifest: Self = serde_json::from_slice(&fs::read(&path)?).at("cannot read", &path)?;
         ensure!(
             matches!(manifest.format, None | Some(1)),
-            "this backup needs a newer version of scry"
+            Failure::new(
+                "this backup needs a newer version of scry",
+                Next::run("check your version with ", "scry --version", "")
+            )
         );
         // The manifest must never choose which paths the restore reads. Earlier manifests
         // recorded only the deletion number, before backups included checksums.
@@ -219,7 +231,14 @@ impl Manifest {
                     && expected
                         .iter()
                         .all(|&name| manifest.files.contains_key(name))),
-            "the manifest doesn't list exactly the files of this backup"
+            Failure::new(
+                "the manifest doesn't list exactly the files of this backup",
+                Next::run(
+                    "choose another backup with ",
+                    "scry restore <name> --dry-run",
+                    ""
+                )
+            )
         );
         Ok(Some(manifest))
     }
@@ -262,6 +281,18 @@ impl FromStr for MigratingMark {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{} exists", path.display())]
+struct BackupExistsError {
+    path: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("du printed no size: {text:?}")]
+struct NoSizeError {
+    text: String,
+}
+
 /// The install's backups folder, `backups` in the state folder.
 pub(crate) fn backups_dir(site: &Site) -> PathBuf {
     site.state_dir().join("backups")
@@ -273,7 +304,10 @@ pub(crate) fn backups_dir(site: &Site) -> PathBuf {
 pub(crate) async fn backup(site: &Site) -> anyhow::Result<PathBuf> {
     ensure!(
         site.worktree().is_none(),
-        "a worktree's stores are the dev stores, which take no backup"
+        Failure::new(
+            "a worktree's stores are the dev stores, which take no backup",
+            Next::run(ON_THE_INSTALL, "scry backup", ""),
+        )
     );
     // Taking the lock already writes.
     DeletedSessions::check_format(&site.deleted_sessions_path())?;
@@ -285,7 +319,7 @@ pub(crate) async fn backup(site: &Site) -> anyhow::Result<PathBuf> {
         site.secrets_path().exists(),
         Failure::new(
             "scry never started here, so its stores hold nothing to back up",
-            "start it with `scry up`",
+            Next::start_scry(),
         )
     );
     // An upgraded binary can back up before its first start, which would add the new keys.
@@ -347,7 +381,7 @@ async fn take_backup(site: &Site, kind: Kind) -> anyhow::Result<BackupName> {
     let _lock = lock_backups(site).await?;
     for partial in partials(&dir)? {
         files::remove_dir_if_exists(&dir.join(&partial))
-            .with_context(|| format!("cannot remove the unfinished backup {partial}"))?;
+            .at("cannot remove the unfinished backup", partial.as_ref())?;
     }
     let volume_bytes = match kind {
         Kind::Asked => measure_clickhouse_data(site).await?,
@@ -357,8 +391,8 @@ async fn take_backup(site: &Site, kind: Kind) -> anyhow::Result<BackupName> {
             0
         }
     };
-    let free_bytes = scry_agent::free_bytes_on(dir.clone())()
-        .with_context(|| format!("cannot read the free space on {}", dir.display()))?;
+    let free_bytes =
+        scry_agent::free_bytes_on(dir.clone())().at("cannot read the free space on", &dir)?;
     ensure_room(volume_bytes, free_bytes, &dir)?;
 
     #[expect(
@@ -369,8 +403,10 @@ async fn take_backup(site: &Site, kind: Kind) -> anyhow::Result<BackupName> {
     let done = dir.join(name.to_string());
     ensure!(
         !done.exists(),
-        "{} exists: take the backup a second later",
-        done.display()
+        Failure::of(
+            BackupExistsError { path: done },
+            Next::run("wait a second, then run ", "scry backup", " again"),
+        )
     );
     let partial = dir.join(name.partial());
     files::create_new_private_dir(&partial)?;
@@ -384,8 +420,7 @@ async fn take_backup(site: &Site, kind: Kind) -> anyhow::Result<BackupName> {
         }
         return Err(error);
     }
-    fs::rename(&partial, &done)
-        .with_context(|| format!("cannot rename the backup to {}", done.display()))?;
+    fs::rename(&partial, &done).at("cannot rename the backup to", &done)?;
     files::sync_dir(&dir)?;
     Ok(name)
 }
@@ -414,13 +449,27 @@ async fn measure_clickhouse_data(site: &Site) -> anyhow::Result<u64> {
     reader
         .read_to_string(&mut text)
         .context("cannot read the size of ClickHouse's data")?;
-    parse_du(&text).with_context(|| format!("du printed no size: {text:?}"))
+    parse_du(&text).ok_or_else(|| Failure::of(NoSizeError { text }, Next::look_at_scry()).into())
 }
 
 /// The bytes of `du -sk`'s one line, `<KiB>\t<path>`.
 fn parse_du(text: &str) -> Option<u64> {
     let kib: u64 = text.split_whitespace().next()?.parse().ok()?;
     Some(kib.saturating_mul(1024))
+}
+
+/// That the disk of `path`, the backups folder, has `free_bytes` free and a backup needs
+/// `needed_tenths` tenths of a GiB.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "a backup needs at least {}.{} GiB of free space in {}, which has {}: free some space, or \
+     delete backups there you no longer need",
+    needed_tenths / 10, needed_tenths % 10, path.display(), InGib(*free_bytes)
+)]
+struct NoRoomError {
+    needed_tenths: u64,
+    free_bytes: u64,
+    path: PathBuf,
 }
 
 /// Refuses a backup of a ClickHouse volume of `volume_bytes`, and [`ROOM_MARGIN_TENTHS`] more,
@@ -435,16 +484,13 @@ fn ensure_room(volume_bytes: u64, free_bytes: u64, dir: &Path) -> anyhow::Result
     let needed_tenths = needed_bytes.saturating_mul(10).div_ceil(1 << 30);
     ensure!(
         free_bytes >= needed_bytes,
-        Failure::new(
-            format!(
-                "a backup needs at least {}.{} GiB of free space in {}, which has {}: free some \
-                 space, or delete backups there you no longer need",
-                needed_tenths / 10,
-                needed_tenths % 10,
-                dir.display(),
-                InGib(free_bytes),
-            ),
-            "once there is room, run `scry backup` again",
+        Failure::of(
+            NoRoomError {
+                needed_tenths,
+                free_bytes,
+                path: dir.to_owned(),
+            },
+            Next::run("once there is room, run ", "scry backup", " again"),
         )
     );
     Ok(())
@@ -485,12 +531,9 @@ impl BackupsSize {
 /// The bytes of the files under `folder`, at any depth; symbolic links count as themselves.
 fn folder_bytes(folder: &Path) -> anyhow::Result<u64> {
     let mut bytes = 0_u64;
-    for entry in
-        fs::read_dir(folder).with_context(|| format!("cannot read {}", folder.display()))?
-    {
-        let entry = entry.with_context(|| format!("cannot read {}", folder.display()))?;
-        let metadata = fs::symlink_metadata(entry.path())
-            .with_context(|| format!("cannot read {}", entry.path().display()))?;
+    for entry in fs::read_dir(folder).at("cannot read", folder)? {
+        let entry = entry.at("cannot read", folder)?;
+        let metadata = fs::symlink_metadata(entry.path()).at("cannot read", &entry.path())?;
         bytes = bytes.saturating_add(if metadata.is_dir() {
             folder_bytes(&entry.path())?
         } else {
@@ -506,7 +549,7 @@ pub(crate) async fn lock_backups(site: &Site) -> anyhow::Result<File> {
     let lock = files::open_lock(&path)?;
     files::lock_exclusive(&lock, "waiting for another backup to end")
         .await
-        .with_context(|| format!("cannot lock {}", path.display()))?;
+        .at("cannot lock", &path)?;
     Ok(lock)
 }
 
@@ -574,7 +617,7 @@ async fn write_backup(site: &Site, name: BackupName, folder: &Path) -> anyhow::R
     serde_json::to_writer(&mut file, &manifest)
         .map_err(anyhow::Error::from)
         .and_then(|()| Ok(file.sync_all()?))
-        .with_context(|| format!("cannot write {}", path.display()))?;
+        .at("cannot write", &path)?;
     files::sync_dir(folder)
 }
 
@@ -597,9 +640,7 @@ where
     });
     // The command holds the pipe's only other end, so its exit ends the copy.
     print(writer.into()).await?;
-    saving
-        .await?
-        .with_context(|| format!("cannot write {}", path.display()))
+    saving.await?.at("cannot write", path)
 }
 
 /// Writes ClickHouse's data folder, without its snapshots, to a new tar archive at `path`.
@@ -670,7 +711,7 @@ fn create_private_file(path: &Path) -> anyhow::Result<File> {
         .create_new(true)
         .mode(0o600)
         .open(path)
-        .with_context(|| format!("cannot create {}", path.display()))
+        .at("cannot create", path)
 }
 
 /// Prunes the older pre-migration snapshots, then takes one and names it in the run folder's
@@ -742,14 +783,12 @@ where
     let name = take().await?;
     let snapshot = dir.join(name.to_string());
     let listed = snapshot.join(PENDING);
-    fs::write(&listed, pending_list(pending))
-        .with_context(|| format!("cannot write {}", listed.display()))?;
+    fs::write(&listed, pending_list(pending)).at("cannot write", &listed)?;
     let marked = MigratingMark {
         snapshot: name,
         fingerprint,
     };
-    fs::write(&mark, marked.to_string())
-        .with_context(|| format!("cannot write {}", mark.display()))?;
+    fs::write(&mark, marked.to_string()).at("cannot write", &mark)?;
     tracing::info!(folder = %snapshot.display(), "took a snapshot before migrating");
     Ok(())
 }
@@ -793,7 +832,7 @@ fn interrupted_snapshot(
 ) -> anyhow::Result<Option<PathBuf>> {
     let marked = match fs::read_to_string(mark) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        read => read.with_context(|| format!("cannot read {}", mark.display()))?,
+        read => read.at("cannot read", mark)?,
     };
     // A mark that names no backup, or records no fingerprint, can vouch for none, so a new
     // snapshot is taken.
@@ -811,7 +850,7 @@ fn interrupted_snapshot(
     let listed = folder.join(PENDING);
     let text = match fs::read_to_string(&listed) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        read => read.with_context(|| format!("cannot read {}", listed.display()))?,
+        read => read.at("cannot read", &listed)?,
     };
     let recorded: BTreeSet<&str> = text.lines().collect();
     let is_covered = pending
@@ -825,7 +864,7 @@ fn interrupted_snapshot(
 fn prune(dir: &Path) -> anyhow::Result<()> {
     for name in pruned(backup_names(dir)?) {
         let path = dir.join(name.to_string());
-        fs::remove_dir_all(&path).with_context(|| format!("cannot delete {}", path.display()))?;
+        fs::remove_dir_all(&path).at("cannot delete", &path)?;
     }
     Ok(())
 }
@@ -866,10 +905,10 @@ pub(crate) fn asked_folders(site: &Site) -> anyhow::Result<Vec<PathBuf>> {
 
 fn entry_names(dir: &Path) -> anyhow::Result<Vec<String>> {
     fs::read_dir(dir)
-        .with_context(|| format!("cannot read {}", dir.display()))?
+        .at("cannot read", dir)?
         .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
         .collect::<io::Result<Vec<String>>>()
-        .with_context(|| format!("cannot read {}", dir.display()))
+        .at("cannot read", dir)
 }
 
 /// Whether `folder` holds a whole backup of `kind`: the dump, `secrets.env` and, unless

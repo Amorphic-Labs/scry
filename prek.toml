@@ -29,6 +29,7 @@ hooks = [
 repo = "local"
 hooks = [
     { id = "test-policy", name = "test waits and skips", language = "system", entry = "python3 -B tools/test_policy.py", files = '^(crates/.*\.rs|web/.*\.tsx?)$', require_serial = true },
+    { id = "error-policy", name = "errors keep their facts in fields", language = "system", entry = "python3 -B tools/error_policy.py", files = '^crates/.*\.rs$' },
     { id = "betterleaks", name = "betterleaks", language = "system", entry = "betterleaks git --pre-commit --redact --staged --verbose", pass_filenames = false },
     { id = "zizmor", name = "zizmor", language = "system", entry = "zizmor --no-progress", files = '^\.github/(workflows/[^/]+|dependabot|actions/.+/action)\.ya?ml$', require_serial = true },
     # Skipped: the vendored rule and price files, the tools' hashes, and crates' names.

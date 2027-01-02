@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use anyhow::{Context, bail};
+use anyhow::Context as _;
 use scry_agent::CollectorToken;
 use scry_sanitizer::{Policy, SecretFingerprint};
 use scry_server::SignInKey;
@@ -15,6 +15,7 @@ use scry_store::Password;
 use sha2::{Digest, Sha256};
 
 use crate::files;
+use crate::terminal::AtPath as _;
 
 const CLICKHOUSE: &str = "SCRY_CLICKHOUSE_PASSWORD";
 const POSTGRES: &str = "SCRY_POSTGRES_PASSWORD";
@@ -130,18 +131,14 @@ impl Secrets {
     /// Reads `path`, `KEY=value` lines as `just services-up` writes them. Errors name the key,
     /// never a value.
     pub(crate) fn read(path: &Path) -> anyhow::Result<Self> {
-        let text =
-            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("cannot parse {}", path.display()))
+        let text = fs::read_to_string(path).at("cannot read", path)?;
+        Self::parse(&text).at("cannot parse", path)
     }
 
-    fn parse(text: &str) -> anyhow::Result<Self> {
+    fn parse(text: &str) -> Result<Self, SecretsError> {
         let mut values = entries(text)?;
-        let mut take = |key: &str| {
-            values
-                .remove(key)
-                .with_context(|| format!("{key} is missing"))
-        };
+        let mut take =
+            |key: &'static str| values.remove(key).ok_or(SecretsError::KeyMissing { key });
         Ok(Self {
             clickhouse: take(CLICKHOUSE)?,
             postgres: take(POSTGRES)?,
@@ -156,14 +153,10 @@ impl Secrets {
     /// key either lacks counts as different. Other keys may differ or be missing, as in a file
     /// written before a key existed.
     pub(crate) fn have_same_store_passwords(ours: &Path, theirs: &Path) -> anyhow::Result<bool> {
-        let read = |path: &Path| {
-            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
-        };
+        let read = |path: &Path| fs::read_to_string(path).at("cannot read", path);
         let (ours_text, theirs_text) = (read(ours)?, read(theirs)?);
-        let ours_entries =
-            entries(&ours_text).with_context(|| format!("cannot parse {}", ours.display()))?;
-        let theirs_entries =
-            entries(&theirs_text).with_context(|| format!("cannot parse {}", theirs.display()))?;
+        let ours_entries = entries(&ours_text).at("cannot parse", ours)?;
+        let theirs_entries = entries(&theirs_text).at("cannot parse", theirs)?;
         Ok(STORE_KEYS.iter().all(|key| {
             matches!(
                 (ours_entries.get(key), theirs_entries.get(key)),
@@ -183,7 +176,7 @@ impl Secrets {
             .create_new(true)
             .mode(0o600)
             .open(&tmp)
-            .with_context(|| format!("cannot create {}", tmp.display()))?;
+            .at("cannot create", &tmp)?;
         let lines = KEYS
             .iter()
             .map(|key| password_line(key))
@@ -194,15 +187,13 @@ impl Secrets {
             .context("cannot write the passwords");
         let linked = written.and_then(|()| match fs::hard_link(&tmp, path) {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-                Err(e).with_context(|| format!("cannot create {}", path.display()))
+                Err(e).at("cannot create", path)
             }
             _ => Ok(()),
         });
-        fs::remove_file(&tmp).with_context(|| format!("cannot remove {}", tmp.display()))?;
+        fs::remove_file(&tmp).at("cannot remove", &tmp)?;
         linked?;
-        let dir = path
-            .parent()
-            .with_context(|| format!("{} has no folder", path.display()))?;
+        let dir = path.parent().context("the passwords' file has no folder")?;
         files::sync_dir(dir)
     }
 
@@ -215,9 +206,7 @@ impl Secrets {
         to: &Path,
         sign_in_of: Option<&Path>,
     ) -> anyhow::Result<()> {
-        let read = |path: &Path| {
-            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
-        };
+        let read = |path: &Path| fs::read_to_string(path).at("cannot read", path);
         let is_sign_in = |line: &&str| line.trim().starts_with(SIGN_IN);
         let (theirs, ours) = (read(from)?, sign_in_of.map(read).transpose()?);
         let text: String = theirs
@@ -238,15 +227,14 @@ impl Secrets {
                 file.sync_all()
             })
             .and_then(|()| fs::rename(&tmp, to))
-            .with_context(|| format!("cannot write {}", to.display()))
+            .at("cannot write", to)
     }
 
     /// Appends a new password for each key `path` lacks, as `just services-up` does, so a file
     /// written before a key existed gains it before [`Self::read`] asks for every key. `up` sets
     /// the reader and feature passwords at each start, so an added one takes effect.
     pub(crate) fn add_missing(path: &Path) -> anyhow::Result<()> {
-        let text =
-            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let text = fs::read_to_string(path).at("cannot read", path)?;
         let present: Vec<&str> = text
             .lines()
             .filter_map(|line| line.trim().split_once('=').map(|(key, _)| key))
@@ -272,12 +260,23 @@ impl Secrets {
                 file.write_all(format!("{separator}{lines}").as_bytes())?;
                 file.sync_all()
             })
-            .with_context(|| format!("cannot add the missing passwords to {}", path.display()))
+            .at("cannot add the missing passwords to", path)
     }
 }
 
+/// Why a `secrets.env` can't be used. It names a key, never a value.
+#[derive(Debug, thiserror::Error)]
+enum SecretsError {
+    #[error("{key} is missing")]
+    KeyMissing { key: &'static str },
+    #[error("a line has no `=`")]
+    NoValue,
+    #[error("unknown key `{key}`")]
+    UnknownKey { key: String },
+}
+
 /// The passwords of `text`'s `KEY=value` lines, by key; keys may be missing.
-fn entries(text: &str) -> anyhow::Result<BTreeMap<&'static str, Password>> {
+fn entries(text: &str) -> Result<BTreeMap<&'static str, Password>, SecretsError> {
     let mut values = BTreeMap::new();
     for line in text
         .lines()
@@ -285,10 +284,12 @@ fn entries(text: &str) -> anyhow::Result<BTreeMap<&'static str, Password>> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
         let Some((key, value)) = line.split_once('=') else {
-            bail!("a line has no `=`");
+            return Err(SecretsError::NoValue);
         };
         let Some(&key) = KEYS.iter().find(|known| **known == key) else {
-            bail!("unknown key `{key}`");
+            return Err(SecretsError::UnknownKey {
+                key: key.to_owned(),
+            });
         };
         values.insert(key, Password::new(value));
     }

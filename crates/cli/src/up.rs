@@ -29,7 +29,7 @@ use scry_schema::{HostName, Person, TenantId};
 use scry_server::{ContainerId, ContainerIds, HostPerson, Listeners, Roles, ServerConfig, Stores};
 use scry_store::{
     CheckInstallIdError, ClickHouse, ClickHouseConfig, InstallId, Postgres, PostgresConfig,
-    StoredInstallId, migrate_clickhouse, prepare_migrations,
+    StoredInstallId, WorktreeSlug, migrate_clickhouse, prepare_migrations,
 };
 use sd_notify::NotifyState;
 use tokio::net::TcpListener;
@@ -45,7 +45,7 @@ use crate::port_holder::PortHolder;
 use crate::secrets::Secrets;
 use crate::site::Site;
 use crate::status::answers_http_ok;
-use crate::terminal::{Failure, is_confirmed, newer_scry};
+use crate::terminal::{AtPath as _, Failure, Next, ShellPath, is_confirmed};
 use crate::{deletion_list, restore, upkeep};
 
 /// How often `scry up` checks its containers.
@@ -81,9 +81,7 @@ pub(crate) fn is_checking_deletions(site: &Site) -> anyhow::Result<bool> {
     let path = site.run_dir().join(RESTORE_MARK);
     match fs::read(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        read => Ok(
-            read.with_context(|| format!("cannot read {}", path.display()))? == CHECKING_DELETIONS,
-        ),
+        read => Ok(read.at("cannot read", &path)? == CHECKING_DELETIONS),
     }
 }
 
@@ -94,14 +92,13 @@ async fn check_formats(site: &Site, action: SpoolAction) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || {
         match scry_agent::check_spool_format(&spool, action) {
             Err(StateError::NewerFormat(newer)) if action == SpoolAction::Delete => {
-                let what = newer.to_string();
-                let next = format!(
-                    "{}\n       To discard pending records, stop the scry service if installed, \
-                     run `scry down`, move \"{}\" aside and retry `scry down --delete-data`.",
-                    newer_scry(&newer.format),
-                    spool.display()
-                );
-                return Err(anyhow::Error::from(newer.format).context(Failure::new(what, next)));
+                let format = newer.format.clone();
+                let next = Next::NewerScry {
+                    found: format.found,
+                    discard: Some(spool),
+                };
+                let failure = Failure::of(newer, next);
+                return Err(anyhow::Error::from(format).context(failure));
             }
             checked => checked?,
         }
@@ -321,6 +318,39 @@ fn ports_to_start(
         .collect()
 }
 
+/// That a process holds a port `scry up` needs: which one, what it is for and the holder.
+#[derive(Debug, thiserror::Error)]
+enum TakenPortError {
+    #[error(
+        "port {port}, {role} in worktree {}'s port block, is held by {holder}: stop it, or rename \
+         the worktree, whose name sets its block",
+        worktree.as_str()
+    )]
+    InWorktree {
+        port: u16,
+        role: &'static str,
+        worktree: WorktreeSlug,
+        holder: PortHolder,
+    },
+    #[error("scry already runs: port {port}, {role}, is held by {holder}")]
+    ByScry {
+        port: u16,
+        role: &'static str,
+        holder: PortHolder,
+    },
+    #[error(
+        "port {port}, {role}, is held by {holder}: stop it, or set `{key}` to a free port in \
+         scry's config.toml, in ~/.config/scry unless you moved it"
+    )]
+    ByAnother {
+        port: u16,
+        role: &'static str,
+        /// The config key that moves it.
+        key: &'static str,
+        holder: PortHolder,
+    },
+}
+
 /// Fails, before they are bound, when another process holds one of `ports`, naming its role, the
 /// holder and the config key that moves it.
 async fn check_ports(site: &Site, ports: Vec<OwnedPort>) -> anyhow::Result<()> {
@@ -331,21 +361,35 @@ async fn check_ports(site: &Site, ports: Vec<OwnedPort>) -> anyhow::Result<()> {
     // It reads every process's fds, so off the runtime.
     let holder = tokio::task::spawn_blocking(move || PortHolder::find(port)).await?;
     match site.worktree() {
-        Some(worktree) => bail!(
-            "port {port}, {role} in worktree {}'s port block, is held by {holder}: stop it, or \
-             rename the worktree, whose name sets its block",
-            worktree.as_str()
-        ),
-        None if holder.is_scry() => bail!(Failure::new(
-            format!("scry already runs: port {port}, {role}, is held by {holder}"),
-            "`scry open` opens the one that runs, and `scry down` stops it",
+        Some(worktree) => bail!(Failure::of(
+            TakenPortError::InWorktree {
+                port,
+                role,
+                worktree: worktree.clone(),
+                holder,
+            },
+            Next::run("once the port is free, run ", "scry up", " again"),
         )),
-        None => bail!(Failure::new(
-            format!(
-                "port {port}, {role}, is held by {holder}: stop it, or set `{key}` to a free port \
-                 in scry's config.toml, in ~/.config/scry unless you moved it"
+        None if holder.is_scry() => bail!(Failure::of(
+            TakenPortError::ByScry { port, role, holder },
+            Next::run(
+                "",
+                "scry open",
+                " opens the one that runs, and `scry down` stops it",
             ),
-            "once the port is free or another is set, run `scry up` again",
+        )),
+        None => bail!(Failure::of(
+            TakenPortError::ByAnother {
+                port,
+                role,
+                key,
+                holder,
+            },
+            Next::run(
+                "once the port is free or another is set, run ",
+                "scry up",
+                " again",
+            ),
         )),
     }
 }
@@ -357,6 +401,14 @@ fn is_taken(port: u16) -> bool {
         .is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse)
 }
 
+#[derive(Debug, thiserror::Error)]
+enum SecretsGoneError {
+    #[error("{} doesn't exist", path.display())]
+    InWorktree { path: PathBuf },
+    #[error("the store volumes exist but {} doesn't", path.display())]
+    BesideVolumes { path: PathBuf },
+}
+
 /// Reads the passwords, creating them on the install's first start, which the store volumes
 /// decide: volumes without `secrets.env` would reject new passwords, so `up` stops and names the
 /// two ways out. An older file gains the passwords it lacks; a worktree only reads the file.
@@ -364,16 +416,19 @@ async fn ensure_secrets(site: &Site) -> anyhow::Result<Secrets> {
     let path = site.secrets_path();
     if !path.exists() {
         if site.worktree().is_some() {
-            bail!(
-                "{} doesn't exist: run `just services-up` first",
-                path.display()
-            );
+            bail!(Failure::of(
+                SecretsGoneError::InWorktree { path },
+                Next::run("start the dev stores with ", "just services-up", "")
+            ));
         }
         if docker::volume_exists(&site.stores().volume(Volume::PostgresData)).await? {
-            bail!(Failure::new(
-                format!("the store volumes exist but {} doesn't", path.display()),
-                "restore the file from a backup, or delete the stores' data with `scry down \
-                 --delete-data`",
+            bail!(Failure::of(
+                SecretsGoneError::BesideVolumes { path },
+                Next::run(
+                    "restore the file from a backup, or delete the stores' data with ",
+                    "scry down --delete-data",
+                    "",
+                ),
             ));
         }
         files::create_private_dir(site.state_dir())?;
@@ -449,7 +504,7 @@ async fn prepare_stores(
     let sets = scry_server::migration_sets();
     let stored_id = match StoredInstallId::check(&clickhouse, &postgres).await {
         Err(mismatch @ CheckInstallIdError::Mismatch { .. }) => {
-            bail!(Failure::new(mismatch.to_string(), mismatch_way_out(site)))
+            bail!(Failure::of(mismatch, mismatch_way_out(site)))
         }
         checked => checked?,
     };
@@ -503,13 +558,18 @@ async fn prepare_stores(
 
 /// How to get out of stores that hold different install ids: the install restores both from one
 /// backup; a worktree, whose dev stores take no restore, drops its two databases.
-fn mismatch_way_out(site: &Site) -> String {
+fn mismatch_way_out(site: &Site) -> Next {
     match site.worktree() {
-        None => format!(
-            "restore both from one backup in {} with `scry restore <name>`",
-            backup::backups_dir(site).display()
+        None => Next::run(
+            "",
+            format!("ls {}", ShellPath(&backup::backups_dir(site))),
+            " lists the backups; restore both stores from one with `scry restore <name>`",
         ),
-        Some(_) => "drop this worktree's two databases with `scry down --delete-data`".to_owned(),
+        Some(_) => Next::run(
+            "drop this worktree's two databases with ",
+            "scry down --delete-data",
+            "",
+        ),
     }
 }
 
@@ -608,7 +668,7 @@ async fn take_kept_or_listen(
     listener
         .set_nonblocking(true)
         .and_then(|()| TcpListener::from_std(listener))
-        .with_context(|| format!("cannot take over the listener on port {port}"))
+        .with_context(|| cannot_listen("take over the listener on", port))
 }
 
 /// Removes from systemd's file descriptor store each listener in `leftover`, kept for a port the
@@ -736,7 +796,7 @@ async fn run(
         }
         served = &mut services => {
             served?;
-            bail!("the agent and server stopped")
+            bail!(Failure::new("the agent and server stopped", Next::look_at_scry()))
         }
     }
 }
@@ -913,11 +973,29 @@ fn host_context(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("cannot {what} port {port}")]
+struct ListenError {
+    what: &'static str,
+    port: u16,
+}
+
+fn cannot_listen(what: &'static str, port: u16) -> Failure {
+    Failure::of(
+        ListenError { what, port },
+        Next::run(
+            "set another port, above 1023, in scry's config.toml, then run ",
+            "scry up",
+            " again",
+        ),
+    )
+}
+
 /// A listener on `port` of 127.0.0.1.
 async fn listen(port: u16) -> anyhow::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
-        .with_context(|| format!("cannot listen on port {port}"))
+        .with_context(|| cannot_listen("listen on", port))
 }
 
 /// Runs `agent` and `server` until both end; either one ending fires `cancel`, which the other
@@ -968,6 +1046,12 @@ fn clickhouse_config(site: &Site, secrets: &Secrets) -> ClickHouseConfig {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the collector's health check doesn't answer on port {port}")]
+struct CollectorSilentError {
+    port: u16,
+}
+
 /// Starts the collector and waits for its `health_check`.
 async fn start_collector(site: &Site, secrets: &Secrets) -> anyhow::Result<()> {
     restart_collector(&site.collector(), secrets).await?;
@@ -976,10 +1060,14 @@ async fn start_collector(site: &Site, secrets: &Secrets) -> anyhow::Result<()> {
         if answers_http_ok(port, "/").await {
             Ok(())
         } else {
-            bail!(
-                "the collector's health check doesn't answer on port {port}; Docker Desktop needs \
-                 host networking turned on in its settings"
-            )
+            bail!(Failure::of(
+                CollectorSilentError { port },
+                Next::run(
+                    "",
+                    "scry logs collector",
+                    " shows why; Docker Desktop also needs host networking turned on in its settings",
+                )
+            ))
         }
     })
     .retry(docker::backoff(10))
@@ -1145,7 +1233,7 @@ fn down_state(site: &Site) -> anyhow::Result<DownState> {
     let is_held = match lock.try_lock_shared() {
         Err(TryLockError::WouldBlock) => true,
         Err(TryLockError::Error(e)) => {
-            return Err(e).context(format!("cannot read the lock on {DOWN_LOCK}"));
+            return Err(e).at("cannot read the lock on", &site.run_dir().join(DOWN_LOCK));
         }
         Ok(()) => false,
     };
@@ -1157,6 +1245,10 @@ fn down_state(site: &Site) -> anyhow::Result<DownState> {
         DownState::Idle
     })
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("`scry up` still runs after {} s", UPS_END_WITHIN.as_secs())]
+struct StillRunsError;
 
 /// The lock a running `scry down` holds, and `up` while it clears down's mark.
 #[must_use = "a down that drops its lock shows as ended to a supervising `up`"]
@@ -1175,7 +1267,7 @@ impl DownLock {
         let lock = open_down_lock(site)?;
         files::lock_exclusive(&lock, "waiting for a running scry down to end")
             .await
-            .with_context(|| format!("cannot lock {DOWN_LOCK}"))?;
+            .at("cannot lock", &site.run_dir().join(DOWN_LOCK))?;
         Ok(Self {
             lock,
             mark: down_mark(site),
@@ -1189,8 +1281,7 @@ impl DownLock {
     /// waits: every exclusive holder of `up.lock` holds down's lock too.
     fn take_up_lock(&self) -> anyhow::Result<UpLock> {
         let lock = files::open_lock(&self.up_lock)?;
-        lock.lock_shared()
-            .with_context(|| format!("cannot lock {UP_LOCK}"))?;
+        lock.lock_shared().at("cannot lock", &self.up_lock)?;
         Ok(UpLock { _file: lock })
     }
 
@@ -1200,9 +1291,16 @@ impl DownLock {
         let lock = files::open_lock(&self.up_lock)?;
         let waiting = files::lock_exclusive(&lock, "waiting for scry up to stop");
         let Ok(locked) = tokio::time::timeout(UPS_END_WITHIN, waiting).await else {
-            bail!("`scry up` still runs after {} s", UPS_END_WITHIN.as_secs());
+            bail!(Failure::of(
+                StillRunsError,
+                Next::run(
+                    "stop it, then run the command again; ",
+                    "scry logs scry",
+                    " shows what it is doing",
+                ),
+            ));
         };
-        locked.with_context(|| format!("cannot lock {UP_LOCK}"))
+        locked.at("cannot lock", &self.up_lock)
     }
 
     /// Whether any `scry up` of this site holds its lock now.
@@ -1210,9 +1308,7 @@ impl DownLock {
         match files::open_lock(&self.up_lock)?.try_lock() {
             Ok(()) => Ok(false),
             Err(TryLockError::WouldBlock) => Ok(true),
-            Err(TryLockError::Error(e)) => {
-                Err(e).with_context(|| format!("cannot read the lock on {UP_LOCK}"))
-            }
+            Err(TryLockError::Error(e)) => Err(e).at("cannot read the lock on", &self.up_lock),
         }
     }
 
@@ -1227,7 +1323,11 @@ impl DownLock {
             !lock.is_up_running()?,
             Failure::new(
                 "scry is still running",
-                "stop it with `scry down`, which keeps the data, then try again",
+                Next::run(
+                    "stop it with ",
+                    "scry down",
+                    ", which keeps the data, then try again",
+                ),
             )
         );
         anyhow::ensure!(
@@ -1236,7 +1336,11 @@ impl DownLock {
                 || !site.secrets_path().exists(),
             Failure::new(
                 "scry may be running",
-                "stop it with `scry down`, which keeps the data, then try again",
+                Next::run(
+                    "stop it with ",
+                    "scry down",
+                    ", which keeps the data, then try again",
+                ),
             )
         );
         Ok(lock)
@@ -1246,7 +1350,7 @@ impl DownLock {
     pub(crate) fn mark_restoring(&self) -> anyhow::Result<()> {
         File::create(&self.restoring)
             .and_then(|file| file.sync_all())
-            .with_context(|| format!("cannot write {}", self.restoring.display()))?;
+            .at("cannot write", &self.restoring)?;
         files::sync_dir(
             self.restoring
                 .parent()
@@ -1279,8 +1383,11 @@ impl DownLock {
             !self.restoring.try_exists()?,
             Failure::new(
                 "a `scry restore` didn't finish, so the stores may hold part of a backup",
-                "run `scry restore` again, or delete the stores' data with `scry down \
-                 --delete-data`",
+                Next::run(
+                    "run ",
+                    "scry restore",
+                    " again, or delete the stores' data with `scry down --delete-data`",
+                ),
             )
         );
         Ok(())
@@ -1289,17 +1396,17 @@ impl DownLock {
     /// The lock's file as a child's stdin, so the lock lasts until the child exits too: a down
     /// killed while its `compose down` runs still shows as running until compose ends.
     fn share(&self) -> anyhow::Result<Stdio> {
-        let file = self
-            .lock
-            .try_clone()
-            .with_context(|| format!("cannot share the lock on {DOWN_LOCK}"))?;
+        let file = self.lock.try_clone().at(
+            "cannot share the lock on",
+            &self.mark.with_file_name(DOWN_LOCK),
+        )?;
         Ok(file.into())
     }
 
     /// Marks the run folder once the containers are removed, while the lock is still held, so a
     /// supervising `up` never sees this down as ended without its mark.
     fn mark_finished(&self) -> anyhow::Result<()> {
-        fs::write(&self.mark, "").with_context(|| format!("cannot write {}", self.mark.display()))
+        fs::write(&self.mark, "").at("cannot write", &self.mark)
     }
 
     /// Clears the mark of a down that finished, for a starting `up`.
@@ -1416,7 +1523,11 @@ pub(crate) fn confirm_delete_data(
     if !is_confirmed(question, input, prompt)? {
         bail!(Failure::new(
             "nothing deleted: the answer wasn't `yes`",
-            "to delete the data, run `scry down --delete-data` again and type `yes`",
+            Next::run(
+                "to delete the data, run ",
+                "scry down --delete-data",
+                " again and type `yes`",
+            ),
         ));
     }
     Ok(())
@@ -2323,7 +2434,9 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let install = Site::new(None, Config::default(), dir.path().to_owned());
         assert!(
-            mismatch_way_out(&install).contains("scry restore"),
+            mismatch_way_out(&install)
+                .to_string()
+                .contains("scry restore"),
             "{}",
             mismatch_way_out(&install)
         );
@@ -2332,7 +2445,7 @@ mod tests {
             Config::default(),
             dir.path().to_owned(),
         );
-        let way_out = mismatch_way_out(&worktree);
+        let way_out = mismatch_way_out(&worktree).to_string();
         assert!(
             way_out.contains("scry down --delete-data") && !way_out.contains("restore"),
             "{way_out}"

@@ -108,6 +108,14 @@ Mistakes that are costly once shipped and that the lints don't catch.
 7. **Recover at the smallest unit that can still give a correct result** (one record, one file, one source): keep the raw record, count it as malformed in the source's health (or as unmapped when it is well-formed but no rule covers it), and go on. Propagate everything else.
 8. **Log an error where you handle it, or return it. Never do both.**
 9. **Derive `Debug` on value, error and report types, and `PartialEq`, `Eq`, `Hash` and `Ord` on value types that need comparing or deduplicating.** Comparing `format!("{x:?}")` strings is an equality check by accident.
+10. **In `scry`'s commands, give a failure a type and a next step.** What failed and its path, port or session go in an error type's fields, the cause stays below it as its source, and the command to type is `Next`'s own field. `report` in `terminal.rs` alone joins them into the three lines a person reads. A failed step on a file is `.at("cannot read", path)`. (mechanical: `tools/error_policy.py`)
+
+    ```rust
+    bail!("port {port} is taken: free it, then run `scry up`")                                   // before
+    bail!(Failure::of(TakenPortError { port }, Next::run("free it, then run ", "scry up", ""))) // after
+    ```
+
+11. **Decide by an error's type, never by its text.** `error.to_string().contains("denied")` breaks when somebody rewords the message. Downcast to the type and match its variant or kind. Text another program wrote, such as Docker's standard error, is read once, where it arrives, into a variant. (mechanical: `tools/error_policy.py`)
 
 ## Data, state and determinism
 

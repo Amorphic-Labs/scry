@@ -6,11 +6,12 @@ use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 
 use anyhow::{Context, bail};
 use tokio::process::Command;
 
-use crate::terminal::Failure;
+use crate::terminal::{AtPath as _, Failure, Next};
 use crate::up::STORED_LISTENERS;
 
 /// The user unit `scry service install` writes.
@@ -86,7 +87,10 @@ pub(crate) fn environment(
 /// Writes the unit into `unit_dir` for this binary, then enables and starts it. The user manager
 /// doesn't inherit the installing shell's environment, so `env` carries the folders and config
 /// file that shell resolved.
-pub(crate) async fn install(unit_dir: &Path, env: &[(&str, OsString)]) -> anyhow::Result<()> {
+pub(crate) async fn install(
+    unit_dir: &Path,
+    env: &[(&'static str, OsString)],
+) -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("cannot find the scry binary")?;
     let exe = exe
         .to_str()
@@ -94,10 +98,14 @@ pub(crate) async fn install(unit_dir: &Path, env: &[(&str, OsString)]) -> anyhow
     let env = env
         .iter()
         .map(|(key, value)| {
-            value
-                .to_str()
-                .map(|value| (*key, value))
-                .with_context(|| format!("{key} is not UTF-8: {}", value.to_string_lossy()))
+            value.to_str().map(|value| (*key, value)).ok_or_else(|| {
+                let (key, value) = (*key, value.clone());
+                {
+                    let next = Next::run("correct it, then run ", "scry service install", " again");
+                    Failure::of(NotTextError { key, value }, next)
+                }
+                .into()
+            })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     write_unit(unit_dir, exe, &env)?;
@@ -158,9 +166,9 @@ pub(crate) async fn find_unit_dir() -> anyhow::Result<PathBuf> {
         .args(["--user", "show-environment"])
         .output()
         .await
-        .context("cannot run systemctl")?;
+        .with_context(no_systemd)?;
     if !out.status.success() {
-        bail!("systemctl --user show-environment failed ({})", out.status);
+        bail!(systemctl_failed(&["show-environment"], out.status));
     }
     unit_dir_from(&String::from_utf8_lossy(&out.stdout))
 }
@@ -184,10 +192,9 @@ fn unit_dir_from(environment: &str) -> anyhow::Result<PathBuf> {
 }
 
 fn write_unit(unit_dir: &Path, exe: &str, env: &[(&str, &str)]) -> anyhow::Result<()> {
-    fs::create_dir_all(unit_dir)
-        .with_context(|| format!("cannot create {}", unit_dir.display()))?;
+    fs::create_dir_all(unit_dir).at("cannot create", unit_dir)?;
     let path = unit_dir.join(UNIT);
-    fs::write(&path, unit(exe, env)).with_context(|| format!("cannot write {}", path.display()))
+    fs::write(&path, unit(exe, env)).at("cannot write", &path)
 }
 
 /// Stops and disables the unit and removes its file. Containers and data stay; `scry down`
@@ -195,14 +202,57 @@ fn write_unit(unit_dir: &Path, exe: &str, env: &[(&str, &str)]) -> anyhow::Resul
 pub(crate) async fn uninstall(unit_dir: &Path) -> anyhow::Result<()> {
     let path = unit_dir.join(UNIT);
     if !path.exists() {
-        bail!(Failure::new(
-            format!("{} is not installed", path.display()),
-            "`scry service install` installs it, and `scry down` stops a scry that runs without it",
+        bail!(Failure::of(
+            NotInstalledError { path },
+            Next::run(
+                "",
+                "scry service install",
+                " installs it, and `scry down` stops a scry that runs without it",
+            ),
         ));
     }
     systemctl(&["disable", "--now", UNIT]).await?;
-    fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+    fs::remove_file(&path).at("cannot remove", &path)?;
     systemctl(&["daemon-reload"]).await
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{} is not installed", path.display())]
+struct NotInstalledError {
+    path: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{key} is not UTF-8: {}", value.to_string_lossy())]
+struct NotTextError {
+    key: &'static str,
+    value: OsString,
+}
+
+fn no_systemd() -> Failure {
+    Failure::new(
+        "cannot run systemctl, which runs scry as a service",
+        Next::run("", "scry up", " runs scry without a service"),
+    )
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("systemctl --user {command} failed ({status})")]
+struct SystemctlError {
+    command: String,
+    status: ExitStatus,
+}
+
+fn systemctl_failed(args: &[&str], status: ExitStatus) -> Failure {
+    let command = args.join(" ");
+    Failure::of(
+        SystemctlError { command, status },
+        Next::run(
+            "systemctl's own message above says why; ",
+            "scry up",
+            " runs scry without a service",
+        ),
+    )
 }
 
 async fn systemctl(args: &[&str]) -> anyhow::Result<()> {
@@ -211,9 +261,9 @@ async fn systemctl(args: &[&str]) -> anyhow::Result<()> {
         .args(args)
         .status()
         .await
-        .context("cannot run systemctl")?;
+        .with_context(no_systemd)?;
     if !status.success() {
-        bail!("systemctl --user {} failed ({status})", args.join(" "));
+        bail!(systemctl_failed(args, status));
     }
     Ok(())
 }

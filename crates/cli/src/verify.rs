@@ -21,7 +21,8 @@ use scry_server::{VerificationCall, VerificationPage};
 use serde::Serialize;
 
 use crate::report::{agent_name, grouped};
-use crate::{Printable, Secrets, Site, loopback, report, up};
+use crate::terminal::{Failure, Next, Printable};
+use crate::{Secrets, Site, loopback, report, up};
 
 const SERVER: &str = "scry server";
 
@@ -454,9 +455,12 @@ async fn server_count(site: &Site) -> anyhow::Result<Option<Scry>> {
     loop {
         let port = site.config().server.admin_port;
         let wait = Duration::from_secs(60);
-        let next =
-            "restart scry if you just updated it, or check the files with `scry verify --files`";
-        let response = loopback::fetch(port, &path, &key, wait, "count", next).await;
+        let next = Next::run(
+            "restart scry if you just updated it, or check the files with ",
+            "scry verify --files",
+            "",
+        );
+        let response = loopback::fetch(port, &path, &key, wait, "count", next.clone()).await;
         if let Err(error) = &response
             && after.is_none()
             && error
@@ -467,14 +471,17 @@ async fn server_count(site: &Site) -> anyhow::Result<Option<Scry>> {
         }
         let page: VerificationPage = response
             .and_then(|body| Ok(serde_json::from_str(&body)?))
-            .context(crate::terminal::Failure::new(
-                "cannot read the running server's count",
-                next,
-            ))?;
+            .context(Failure::new("cannot read the running server's count", next))?;
         ensure!(
             !page.importing,
-            "scry is still reading your session files. Run `scry verify` again when it is done, \
-             or check the files now with `scry verify --files`"
+            Failure::new(
+                "scry is still reading your session files",
+                Next::run(
+                    "run `scry verify` again when it is done, or check the files now with ",
+                    "scry verify --files",
+                    ""
+                )
+            )
         );
         for line in &page.lines {
             scry.include(line);
@@ -482,7 +489,13 @@ async fn server_count(site: &Site) -> anyhow::Result<Option<Scry>> {
         let Some(next) = page.next else {
             return Ok(Some(scry));
         };
-        ensure!(Some(next) > after, "the server repeated a page");
+        ensure!(
+            Some(next) > after,
+            Failure::new(
+                "the server repeated a page",
+                Next::run("check the files with ", "scry verify --files", "")
+            )
+        );
         after = Some(next);
         path = format!("{PATH}?table={}&after={next}", page.table);
     }
@@ -591,14 +604,15 @@ impl LeftOut {
     }
 }
 
+fn deletions(site: &Site) -> anyhow::Result<Listed> {
+    Ok(DeletedSessions::load(site.deleted_sessions_path())?
+        .listed()
+        .clone())
+}
+
 async fn compare(site: &Site, files_only: bool, now: SystemTime) -> anyhow::Result<Comparison> {
     let roots = up::roots(site)?;
-    let deletions = || -> anyhow::Result<Listed> {
-        Ok(DeletedSessions::load(site.deleted_sessions_path())?
-            .listed()
-            .clone())
-    };
-    let deleted = deletions()?;
+    let deleted = deletions(site)?;
     let sources = sources();
     let mut unread = BTreeSet::new();
     let before = list(&sources, &roots, &deleted, &mut unread);
@@ -613,8 +627,11 @@ async fn compare(site: &Site, files_only: bool, now: SystemTime) -> anyhow::Resu
 
     let after = list(&sources, &roots, &deleted, &mut unread);
     ensure!(
-        deleted == deletions()?,
-        "a session was deleted during the check, run `scry verify` again"
+        deleted == deletions(site)?,
+        Failure::new(
+            "a session was deleted during the check",
+            Next::run("run ", "scry verify", " again")
+        )
     );
     let expiry = site.config().server.delete_sessions_after_days;
     let left_out = LeftOut::new(

@@ -24,7 +24,7 @@ pub struct NewerFormatError {
 }
 
 /// The format number that stopped the read.
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 #[error("the file uses format {found}. This version of scry supports up to format {supported}.")]
 pub struct UnsupportedFormatError {
     /// The file's format.

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::task::JoinSet;
 
+use crate::terminal::{AtPath as _, Failure, Next};
 use crate::{files, up};
 
 /// Only metadata used to label an owning session.
@@ -359,9 +360,7 @@ impl Evidence {
             position,
             evidence,
         };
-        saved
-            .save(cache)
-            .with_context(|| format!("cannot save {}", cache.display()))?;
+        saved.save(cache).at("cannot save", cache)?;
         Ok(Some(saved.evidence))
     }
 
@@ -481,6 +480,17 @@ pub(crate) struct History {
     pub without_tokens: BTreeSet<HarnessKind>,
 }
 
+fn prepare_folder(folder: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !folder.is_symlink(),
+        Failure::new(
+            "the report folder must not be a link",
+            Next::run("move the link aside, then run ", "scry report", " again")
+        )
+    );
+    files::create_private_dir(folder)
+}
+
 impl History {
     pub(crate) async fn read(
         roots: &Roots,
@@ -495,8 +505,7 @@ impl History {
         lock.lock().context("cannot lock the report folder")?;
         // A journal this version can't read stops the report before it creates anything in there.
         let deleted = DeletedSessions::load(journal)?.listed().clone();
-        anyhow::ensure!(!folder.is_symlink(), "the report folder must not be a link");
-        files::create_private_dir(&folder)?;
+        prepare_folder(&folder)?;
         let mut history = Self {
             has_deletions: !deleted.is_empty(),
             ..Self::default()

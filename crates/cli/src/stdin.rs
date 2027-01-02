@@ -7,7 +7,7 @@ use std::io::{BufRead, IsTerminal, Read, Write};
 
 use anyhow::{Context as _, bail, ensure};
 
-use crate::terminal::Failure;
+use crate::terminal::{Failure, Next, is_confirmed};
 
 /// What standard input is: a terminal, which a command refuses, or a pipe or file it reads its
 /// value from.
@@ -29,15 +29,31 @@ impl<R: Read + IsTerminal> Input<R> {
     }
 }
 
+/// That a command can't read its value from standard input, as `why` says.
+#[derive(Debug, thiserror::Error)]
+#[error("{how_to_pipe}: {why}")]
+struct NothingPipedError {
+    how_to_pipe: &'static str,
+    why: &'static str,
+}
+
 /// The value piped on `input`, without one trailing line end. Each refusal, of a terminal or of
 /// empty input, starts with `how_to_pipe`, which tells the user how to pipe the value to their
 /// command.
-pub(crate) fn read_value(input: Input<impl Read>, how_to_pipe: &str) -> anyhow::Result<String> {
+pub(crate) fn read_value(
+    input: Input<impl Read>,
+    how_to_pipe: &'static str,
+) -> anyhow::Result<String> {
+    let refusal = |why| {
+        let next = Next::run(
+            "run the command that way; ",
+            "scry --help",
+            " lists every command",
+        );
+        Failure::of(NothingPipedError { how_to_pipe, why }, next)
+    };
     let Input::Piped(mut input) = input else {
-        bail!(Failure::new(
-            format!("{how_to_pipe}: a terminal would show it as you type"),
-            "run the command that way",
-        ));
+        bail!(refusal("a terminal would show it as you type"));
     };
     let mut value = String::new();
     input
@@ -47,30 +63,22 @@ pub(crate) fn read_value(input: Input<impl Read>, how_to_pipe: &str) -> anyhow::
         line.strip_suffix('\r').unwrap_or(line)
     });
     if trimmed.is_empty() {
-        bail!(Failure::new(
-            format!("{how_to_pipe}: standard input was empty"),
-            "run the command that way",
-        ));
+        bail!(refusal("standard input was empty"));
     }
     Ok(trimmed.to_owned())
 }
 
 /// Shows `effect`, whole lines that say what a `yes` does, on `prompt`, and fails unless that is the
-/// answer read from `input`. `action` and `done` name the deed in the question and in the refusal.
+/// answer read from `input`. `action` names the deed in the question.
 pub(crate) fn confirm(
     effect: impl Display,
-    [action, done]: [&str; 2],
-    mut input: impl BufRead,
-    mut prompt: impl Write,
+    action: &str,
+    refusal: Failure,
+    input: impl BufRead,
+    prompt: impl Write,
 ) -> anyhow::Result<()> {
-    write!(prompt, "{effect}Type `yes` to {action}: ")?;
-    prompt.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    ensure!(
-        answer.trim() == "yes",
-        "nothing {done}: the answer wasn't `yes`"
-    );
+    let question = format_args!("{effect}Type `yes` to {action}: ");
+    ensure!(is_confirmed(question, input, prompt)?, refusal);
     Ok(())
 }
 

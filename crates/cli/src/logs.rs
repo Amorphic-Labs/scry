@@ -4,6 +4,7 @@ use std::io::IsTerminal as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
+use std::process::ExitStatus;
 
 use anyhow::{Context as _, bail};
 use scry_server::REPLAY_PROGRESS;
@@ -17,7 +18,7 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::port_holder::PortHolder;
 use crate::service::UNIT;
-use crate::terminal::Failure;
+use crate::terminal::{AtPath as _, Failure, Next};
 
 /// The signal that ends a program which writes to a pipe nobody reads.
 const SIGPIPE: i32 = 13;
@@ -67,6 +68,26 @@ where
         )
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("cannot find the log of scry (pid {pid})")]
+struct NoLogError {
+    pid: u32,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("scry (pid {pid}) keeps no log: it writes {goes}")]
+struct KeepsNoLogError {
+    pid: u32,
+    goes: &'static str,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{program} failed ({status})")]
+struct ProgramFailedError {
+    program: &'static str,
+    status: ExitStatus,
+}
+
 /// Shows the log of the `scry` that runs, known by the agent's `hook_port`, to its end or, with
 /// `follow`, as it grows: its unit's journal, or the file its standard error goes to. With none
 /// running, it is the service's journal, which holds why the last one stopped.
@@ -76,7 +97,11 @@ pub(crate) async fn show(hook_port: u16, follow: bool) -> anyhow::Result<()> {
         PortHolder::Process { pid, .. } if holder.is_scry() => {
             let log = format!("/proc/{pid}/fd/2");
             let kind = std::fs::metadata(&log)
-                .with_context(|| format!("cannot find the log of scry (pid {pid})"))?
+                .with_context(|| {
+                    let next =
+                        Next::run("", format!("ps -p {pid}"), " shows whether it still runs");
+                    Failure::of(NoLogError { pid }, next)
+                })?
                 .file_type();
             if kind.is_file() {
                 ("tail", vec!["--lines=+1".to_owned(), log])
@@ -86,21 +111,22 @@ pub(crate) async fn show(hook_port: u16, follow: bool) -> anyhow::Result<()> {
                 let (goes, next) = if kind.is_fifo() {
                     (
                         "into a pipe, to another program",
-                        "look where that program writes",
+                        "look where that program writes, or stop it and run it as a service with ",
                     )
                 } else if std::fs::read_link(&log).is_ok_and(|log| log == Path::new("/dev/null")) {
                     (
                         "nowhere, to `/dev/null`",
-                        "start it with its output in a file",
+                        "start it with its output in a file, or stop it and run it as a service with ",
                     )
                 } else {
-                    ("to the terminal it runs in", "look there")
+                    (
+                        "to the terminal it runs in",
+                        "look there, or stop it and run it as a service with ",
+                    )
                 };
-                bail!(Failure::new(
-                    format!("scry (pid {pid}) keeps no log: it writes {goes}"),
-                    format!(
-                        "{next}, or stop it and run it as a service with `scry service install`"
-                    ),
+                bail!(Failure::of(
+                    KeepsNoLogError { pid, goes },
+                    Next::run(next, "scry service install", ""),
                 ));
             }
         }
@@ -111,12 +137,12 @@ pub(crate) async fn show(hook_port: u16, follow: bool) -> anyhow::Result<()> {
         .args(args)
         .status()
         .await
-        .with_context(|| format!("cannot run {program}"))?;
+        .at("cannot run", program.as_ref())?;
     // A reader that closed the output early, as `head` does, has what it wanted.
     let is_cut_short = status.signal() == Some(SIGPIPE);
     anyhow::ensure!(
         status.success() || is_cut_short,
-        "{program} failed ({status})"
+        Failure::of(ProgramFailedError { program, status }, Next::look_at_scry())
     );
     Ok(())
 }

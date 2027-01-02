@@ -1,19 +1,23 @@
 //! The HTTP exchange `scry`'s commands have with the running server on loopback: one HTTP/1.0
 //! request, the whole answer, and the problem a refusal carries.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use scry_server::SignInKey;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
-use crate::terminal::Failure;
+use crate::terminal::{Failure, Next};
 
 /// The step past a refusal of a session, which the server doesn't know by the id that was given.
-pub(crate) const FIND_THE_SESSION: &str =
-    "copy the session's id from the address of its page in the web app, or give more of it";
+pub(crate) const FIND_THE_SESSION: Next = Next::Run {
+    before: "copy the session's id from the address of its page in the web app, which ",
+    command: Cow::Borrowed("scry open"),
+    after: " opens, or give more of it",
+};
 
 /// A problem the server answered with: the RFC 9457 `title` and `detail` every problem body
 /// carries.
@@ -43,12 +47,21 @@ pub(crate) fn path_segment(text: &str) -> String {
         .collect()
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("cannot reach the server's port {port}")]
+struct UnreachableError {
+    port: u16,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the server didn't answer within {} s", timeout.as_secs())]
+struct SilentError {
+    timeout: Duration,
+}
+
 /// That nothing answers on the server's `port`, as the context of an [`exchange`] that failed.
 pub(crate) fn unreachable(port: u16) -> Failure {
-    Failure::new(
-        format!("cannot reach the server's port {port}"),
-        "start it with `scry up`",
-    )
+    Failure::of(UnreachableError { port }, Next::start_scry())
 }
 
 /// Sends `request`, a whole HTTP/1.0 request, to `port` on loopback and reads the whole answer.
@@ -58,6 +71,16 @@ pub(crate) async fn exchange(port: u16, request: &[u8]) -> std::io::Result<Strin
     let mut response = String::new();
     stream.read_to_string(&mut response).await?;
     Ok(response)
+}
+
+/// The status code and body of `response`, the server's whole answer.
+pub(crate) fn read_answer(response: &str) -> Result<(u16, &str), Failure> {
+    parse_response(response).ok_or_else(|| {
+        Failure::new(
+            "the server's answer isn't an HTTP response",
+            Next::look_at_scry(),
+        )
+    })
 }
 
 /// The status code and body of an HTTP/1 response; `None` when it has no status line or no
@@ -76,7 +99,7 @@ pub(crate) fn parse_response(response: &str) -> Option<(u16, &str)> {
 
 /// What a non-202 answer to a request starting `work`, such as `replay`, says: starting it
 /// failed (500), or the server refused it.
-pub(crate) fn failure(work: &str, status: u16, problem: &Problem) -> String {
+fn failure(work: &str, status: u16, problem: &Problem) -> String {
     let Problem { title, detail } = problem;
     let detail = detail.as_deref().unwrap_or("no detail");
     if status == 500 {
@@ -86,25 +109,42 @@ pub(crate) fn failure(work: &str, status: u16, problem: &Problem) -> String {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{}", failure(work, *status, problem))]
+struct RefusedError {
+    work: &'static str,
+    status: u16,
+    problem: Problem,
+}
+
 /// The error for the server's answer of `status` with the problem `body` to a request for `work`,
 /// such as `replay`. `next` is the step that gets past a refusal of what was asked for.
-pub(crate) fn refusal(work: &str, status: u16, body: &str, next: &str) -> anyhow::Error {
+pub(crate) fn refusal(work: &'static str, status: u16, body: &str, next: Next) -> anyhow::Error {
     let problem = match serde_json::from_str(body).context("the server's problem doesn't parse") {
         Ok(problem) => problem,
         Err(error) => return error,
     };
-    let what = failure(work, status, &problem);
-    match status {
-        401 => Failure::new(
-            what,
+    let next = match status {
+        401 => Next::run(
             "the scry on that port has another sign-in key: run the command as the user, and with \
-             the `--config`, that started it",
-        )
-        .into(),
-        503 => Failure::new(what, "run the command again in a few seconds").into(),
-        400..500 => Failure::new(what, next).into(),
-        _ => anyhow::Error::msg(what),
-    }
+             the ",
+            "--config",
+            ", that started it",
+        ),
+        503 => Next::run(
+            "run the command again in a few seconds; ",
+            "scry status",
+            " shows whether the server is ready",
+        ),
+        400..500 => next,
+        _ => Next::look_at_scry(),
+    };
+    let refused = RefusedError {
+        work,
+        status,
+        problem,
+    };
+    Failure::of(refused, next).into()
 }
 
 /// The body of the running server's answer to `GET path` on loopback `port`, asked with the sign-in
@@ -115,17 +155,15 @@ pub(crate) async fn fetch(
     path: &str,
     key: &SignInKey,
     timeout: Duration,
-    work: &str,
-    next: &str,
+    work: &'static str,
+    next: Next,
 ) -> anyhow::Result<String> {
     let request = get(path, Some(key));
     let response = tokio::time::timeout(timeout, exchange(port, request.as_bytes()))
         .await
-        .with_context(|| format!("the server didn't answer within {} s", timeout.as_secs()))?
+        .with_context(|| Failure::of(SilentError { timeout }, Next::look_at_scry()))?
         .with_context(|| unreachable(port))?;
-    let Some((status, body)) = parse_response(&response) else {
-        bail!("the server's answer isn't an HTTP response");
-    };
+    let (status, body) = read_answer(&response)?;
     if status != 200 {
         return Err(refusal(work, status, body, next));
     }

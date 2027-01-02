@@ -18,7 +18,7 @@ use scry_server::SessionRef;
 
 use crate::loopback::FIND_THE_SESSION;
 use crate::site::Site;
-use crate::terminal::{Failure, is_confirmed};
+use crate::terminal::{AtPath as _, Failure, Next, is_confirmed};
 use crate::up;
 
 /// Shows `session`'s files with every text, path and name replaced, and saves them in the new
@@ -26,9 +26,11 @@ use crate::up;
 pub(crate) fn fixture(site: &Site, session: &SessionRef, folder: &Path) -> anyhow::Result<()> {
     ensure!(
         !folder.exists(),
-        Failure::new(
-            format!("{} is there already", folder.display()),
-            "name another folder with `--folder <folder>`",
+        Failure::of(
+            FolderExistsError {
+                path: folder.to_owned(),
+            },
+            Next::run("name another folder with ", "--folder <folder>", ""),
         )
     );
     let harnesses = up::harnesses_on(site);
@@ -43,10 +45,33 @@ pub(crate) fn fixture(site: &Site, session: &SessionRef, folder: &Path) -> anyho
         stdin.is_terminal(),
         Failure::new(
             "nothing saved: only a person at a terminal can say so",
-            "run it in a terminal, which asks before it saves",
+            Next::run(
+                "run ",
+                "scry fixture",
+                " in a terminal, which asks before it saves",
+            ),
         )
     );
     save_when_told(&copies, folder, stdin.lock(), io::stderr())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{} is there already", path.display())]
+struct FolderExistsError {
+    path: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("no harness has a session {session} in its folder")]
+struct NoSessionError {
+    session: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("more than one session's id starts with `{start}`, such as {}", ids.join(", "))]
+struct ManySessionsError {
+    start: String,
+    ids: Vec<String>,
 }
 
 /// A harness's file and the session it belongs to.
@@ -68,10 +93,8 @@ fn show<'a>(
     output: &mut impl Write,
 ) -> anyhow::Result<Vec<SessionFile<'a>>> {
     let Some((harness, files)) = find(harnesses, roots, session)? else {
-        bail!(Failure::new(
-            format!("no harness has a session {session} in its folder"),
-            FIND_THE_SESSION,
-        ));
+        let session = session.to_owned();
+        bail!(Failure::of(NoSessionError { session }, FIND_THE_SESSION));
     };
     let priced = price_catalog().models().iter();
     let mut replacements =
@@ -100,7 +123,11 @@ fn save_when_told(
         is_confirmed(question, input, prompt)?,
         Failure::new(
             "nothing saved: the answer wasn't `yes`",
-            "to save the files, run `scry fixture` again and type `yes`",
+            Next::run(
+                "to save the files, run ",
+                "scry fixture",
+                " again and type `yes`",
+            ),
         )
     );
     save(copies, folder)
@@ -110,10 +137,8 @@ fn save(copies: &[SessionFile<'_>], folder: &Path) -> anyhow::Result<()> {
     for copy in copies {
         let path = folder.join(&copy.path);
         let parent = path.parent().context("a file has a folder")?;
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-        std::fs::write(&path, &copy.text)
-            .with_context(|| format!("cannot write {}", path.display()))?;
+        std::fs::create_dir_all(parent).at("cannot create", parent)?;
+        std::fs::write(&path, &copy.text).at("cannot write", &path)?;
     }
     Ok(())
 }
@@ -191,12 +216,10 @@ fn find<'a>(
             .take(NAMED_MAX)
             .map(|(shown, (_, id))| format!("{id} ({shown})"))
             .collect();
-        bail!(Failure::new(
-            format!(
-                "more than one session's id starts with `{session}`, such as {}",
-                ids.join(", ")
-            ),
-            FIND_THE_SESSION,
+        let start = session.to_owned();
+        bail!(Failure::of(
+            ManySessionsError { start, ids },
+            FIND_THE_SESSION
         ));
     }
     let Some((index, id)) = named.or_else(|| starting.into_values().next()) else {
@@ -278,7 +301,7 @@ fn first_ids(
 ) -> anyhow::Result<NativeIds> {
     let full = root.join(path);
     for line in BufReader::new(open(&full)?).split(b'\n') {
-        let line = line.with_context(|| format!("cannot read {}", full.display()))?;
+        let line = line.at("cannot read", &full)?;
         let line = SessionFile {
             surface,
             path: path.to_owned(),
@@ -322,7 +345,7 @@ fn line_text(line: &[u8]) -> String {
 
 /// The file at `path` to read, decoded when the harness compressed it.
 fn open(path: &Path) -> anyhow::Result<Box<dyn Read>> {
-    let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let file = File::open(path).at("cannot open", path)?;
     Ok(if is_compressed(path) {
         Box::new(zstd::Decoder::new(file)?)
     } else {

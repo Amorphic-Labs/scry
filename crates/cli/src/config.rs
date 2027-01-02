@@ -3,13 +3,12 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use scry_agent::AgentConfig;
 use scry_server::ServerConfig;
 use scry_store::WorktreeSlug;
 use serde::Deserialize;
 
-use crate::terminal::Failure;
+use crate::terminal::{Failure, Next, PathError};
 
 /// The whole of `config.toml`. Every key has a default, so the file is optional.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -75,28 +74,37 @@ impl Default for CollectorConfig {
     }
 }
 
-/// That scry can't `verb` the config file at `path`.
-fn unusable(verb: &str, path: &Path) -> Failure {
-    Failure::new(
-        format!("cannot {verb} {}", path.display()),
-        "correct the file, or name another with `--config <file>`, then run the command again",
-    )
+/// That scry failed to read or to parse the config file at `path`, as `what` says, from `cause`.
+fn unusable(what: &'static str, path: &Path, cause: impl Into<anyhow::Error>) -> anyhow::Error {
+    let cause = cause.into();
+    let next = Next::past_refusal(&cause, path).unwrap_or_else(|| {
+        Next::run(
+            "correct the file, or name another with ",
+            "--config <file>",
+            ", then run the command again",
+        )
+    });
+    let path = path.to_owned();
+    cause.context(Failure::of(PathError { what, path }, next))
 }
 
 impl Config {
     /// Reads `path`, which must exist: an explicit `--config` or `SCRY_CONFIG` names it, so a
     /// mistyped path fails instead of being ignored.
     pub(crate) fn load(path: &Path) -> anyhow::Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| unusable("read", path))?;
-        toml::from_str(&text).with_context(|| unusable("parse", path))
+        let text =
+            std::fs::read_to_string(path).map_err(|error| unusable("cannot read", path, error))?;
+        toml::from_str(&text).map_err(|error| unusable("cannot parse", path, error))
     }
 
     /// Reads `path`; a missing file gives the defaults.
     pub(crate) fn load_or_default(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).with_context(|| unusable("parse", path)),
+            Ok(text) => {
+                toml::from_str(&text).map_err(|error| unusable("cannot parse", path, error))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| unusable("read", path)),
+            Err(e) => Err(unusable("cannot read", path, e)),
         }
     }
 
@@ -208,9 +216,10 @@ pub(crate) fn xdg_dir(var: &str, fallback: &str) -> anyhow::Result<PathBuf> {
 
 /// `$HOME`.
 pub(crate) fn home_dir() -> anyhow::Result<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .context("HOME is not set")
+    std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+        let next = Next::run("set it with ", "export HOME=<your home folder>", "");
+        Failure::new("HOME is not set", next).into()
+    })
 }
 
 #[cfg(test)]

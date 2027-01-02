@@ -16,11 +16,11 @@ use scry_server::{Purge, SecretPurgeRequest, SessionPurgeRequest, SessionRef, Si
 use serde::Deserialize;
 
 use crate::loopback::{
-    FIND_THE_SESSION, exchange, get, parse_response, path_segment, refusal, unreachable,
+    FIND_THE_SESSION, exchange, get, path_segment, read_answer, refusal, unreachable,
 };
 use crate::print;
 use crate::site::Site;
-use crate::terminal::{Failure, Printable, is_confirmed};
+use crate::terminal::{Failure, Next, Printable, is_confirmed};
 use crate::{files, stdin, up};
 
 /// How to pipe a secret to `scry purge secret`, which starts each refusal to read it.
@@ -106,6 +106,13 @@ impl fmt::Display for FoundSession {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("`{named}` isn't a session's whole id, and a purge can't be undone: it names {session}")]
+struct NotWholeIdError {
+    named: SessionRef,
+    session: FoundSession,
+}
+
 /// The id of the session `named` finds on the server whose API listens on `port`, once the person
 /// at the terminal confirms it: a purge can't be undone, and a mistyped or cut-off id may name a
 /// session nobody meant. Without a terminal it is refused with the whole command to run.
@@ -120,9 +127,7 @@ async fn confirmed(
     let response = exchange(port, get(&path, Some(key)).as_bytes())
         .await
         .with_context(|| unreachable(port))?;
-    let Some((status, body)) = parse_response(&response) else {
-        bail!("the server's answer isn't an HTTP response");
-    };
+    let (status, body) = read_answer(&response)?;
     if status != 200 {
         return Err(refusal("purge", status, body, FIND_THE_SESSION));
     }
@@ -133,14 +138,14 @@ async fn confirmed(
     } else {
         ("", " but its tokens and cost")
     };
-    let whole = format!("`scry purge session {}{flag}` purges it", session.id);
+    let whole = Next::run(
+        "",
+        format!("scry purge session {}{flag}", session.id),
+        " purges it",
+    );
     if matches!(input, stdin::Input::Piped(_)) {
-        bail!(Failure::new(
-            format!(
-                "`{named}` isn't a session's whole id, and a purge can't be undone: it names {session}"
-            ),
-            whole,
-        ));
+        let named = named.clone();
+        bail!(Failure::of(NotWholeIdError { named, session }, whole));
     }
     let question = format_args!(
         "`{named}` names {session}. A purge removes everything scry stores of it{kept} and can't be \
@@ -185,16 +190,16 @@ pub(crate) async fn purge(
     let response = exchange(port, &sent)
         .await
         .with_context(|| unreachable(port))?;
-    let Some((status, body)) = parse_response(&response) else {
-        bail!("the server's answer isn't an HTTP response");
-    };
+    let (status, body) = read_answer(&response)?;
     if status != 202 {
         let next = match request {
             PurgeRequest::Session { .. } => FIND_THE_SESSION,
-            PurgeRequest::Secret { .. } => {
-                "take the rule from the mark that hides the value on its session's page, and check \
-                 the value"
-            }
+            PurgeRequest::Secret { .. } => Next::run(
+                "check the value, and take the rule from the mark that hides it on its session's \
+                 page, which ",
+                "scry open",
+                " opens",
+            ),
         };
         return Err(refusal("purge", status, body, next));
     }
@@ -204,6 +209,12 @@ pub(crate) async fn purge(
         "Purge {id} started. It runs in the background; `GET /api/v0/purges/{id}` shows how far \
          it has come.\n"
     ))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("session {session} isn't deleted")]
+struct NotDeletedError {
+    session: SessionId,
 }
 
 /// Takes `session` off the list of deleted sessions, once scry is down, and deletes the agent's
@@ -217,7 +228,10 @@ pub(crate) async fn take_back(site: &Site, session: SessionId) -> anyhow::Result
     let now = Utc::now();
     ensure!(
         site.deleted_sessions()?.take_back(session, now)?,
-        "session {session} isn't deleted"
+        Failure::of(
+            NotDeletedError { session },
+            Next::run("check the id with ", "scry purge take-back --help", "")
+        )
     );
     // The event ids drop each line that was stored before.
     files::remove_dir_if_exists(&site.agent_state_dir())

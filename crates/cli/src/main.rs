@@ -34,7 +34,6 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::LazyLock;
 
-use anyhow::Context as _;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use scry_agent::AgentConfig;
 use scry_pipeline::envelope::Build;
@@ -50,7 +49,7 @@ use crate::docker::{ComposeLimit, Part};
 use crate::harnesses::Format;
 use crate::secrets::Secrets;
 use crate::site::Site;
-use crate::terminal::{Failure, Printable, report};
+use crate::terminal::{AtPath as _, Failure, Next, report};
 pub(crate) use crate::terminal::{eprint, print};
 
 /// glibc keeps the memory a replay or a backfill freed until the process ends: 450 MiB after a
@@ -311,7 +310,11 @@ fn main() -> ExitCode {
         // Clap ends a failed parse with exit code 2, which blocks the harness, so a hook whose own
         // arguments don't parse exits 0 without running. One that asks for help still gets it.
         Err(error) if error.use_stderr() && hook.is_some() => return ExitCode::SUCCESS,
-        Err(error) => error.exit(),
+        Err(error) if is_help(&error) => error.exit(),
+        Err(error) => {
+            eprint(report(&mistyped(&error)));
+            return ExitCode::from(MISTYPED);
+        }
     };
     if let Command::Report(args) = &cli.command
         && let Err(error) = args.set_zone()
@@ -338,6 +341,71 @@ fn main() -> ExitCode {
     }
 }
 
+/// The exit code of a command line that doesn't parse, as Clap's own.
+const MISTYPED: u8 = 2;
+
+/// Whether `error` is help or the version, which were asked for or stand in for a missing command.
+fn is_help(error: &clap::Error) -> bool {
+    !error.use_stderr()
+        || error.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+}
+
+/// What is wrong with a command line, in Clap's words, and below it what Clap suggests instead.
+#[derive(Debug, thiserror::Error)]
+#[error("{what}")]
+struct MistypedError {
+    what: String,
+}
+
+/// A command line that doesn't parse, reported as every command reports its own errors.
+fn mistyped(error: &clap::Error) -> anyhow::Error {
+    // What is wrong, then tips, each a paragraph, before the usage that `--help` shows too.
+    let text = error.render().to_string();
+    let mut paragraphs = text
+        .split("\n\n")
+        .take_while(|paragraph| {
+            !paragraph.starts_with("Usage:") && !paragraph.starts_with("For more")
+        })
+        .map(|paragraph| {
+            let words: Vec<&str> = paragraph.split_whitespace().collect();
+            words.join(" ")
+        });
+    let what = paragraphs.next().unwrap_or_default();
+    let what = what.trim_start_matches("error: ").to_owned();
+    let tips: Vec<String> = paragraphs
+        .map(|tip| tip.trim_start_matches("tip: ").replace(" tip: ", "; "))
+        .collect();
+
+    // Keep the subcommands Clap recognized before the error. A flag's value can itself be
+    // a command name, as in `--config up status`.
+    let parsed = Cli::command()
+        .ignore_errors(true)
+        .try_get_matches()
+        .unwrap_or_default();
+    let mut matches = &parsed;
+    let mut names = vec!["scry"];
+    while let Some((name, subcommand)) = matches.subcommand() {
+        names.push(name);
+        matches = subcommand;
+    }
+    let help = Next::run(
+        "",
+        format!("{} --help", names.join(" ")),
+        " shows how to run it",
+    );
+    let failure = Failure::of(MistypedError { what }, help);
+    if tips.is_empty() {
+        failure.into()
+    } else {
+        let what = tips.join("; ");
+        anyhow::Error::new(MistypedError { what }).context(failure)
+    }
+}
+
+/// Before a command that a worktree, whose stores are the dev stores, can't run.
+pub(crate) const ON_THE_INSTALL: &str =
+    "run it on the install, without `--worktree` and `SCRY_WORKTREE`: ";
+
 /// Runs `scry hook`, spooling into scry's state folder when the state home is known.
 fn run_hook(hook: &HookArgs) -> ExitCode {
     let state_dir = state_home().ok().map(|home| scry_state_dir(&home));
@@ -360,9 +428,7 @@ fn load_config(
 ) -> anyhow::Result<(Config, Option<PathBuf>)> {
     // Absolute, so the systemd unit can carry it.
     let config_file = config
-        .map(|path| {
-            std::path::absolute(&path).with_context(|| format!("cannot resolve {}", path.display()))
-        })
+        .map(|path| std::path::absolute(&path).at("cannot resolve", &path))
         .transpose()?;
     let loaded = match &config_file {
         Some(path) => Config::load(path)?,
@@ -394,14 +460,7 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
     let (loaded, config_file) = load_config(config, &config_home)?;
     let site = Site::new(worktree, loaded, scry_state_dir(&state_home));
     let port = site.config().server.port;
-    let sign_in_key = || {
-        Secrets::read(&site.secrets_path())
-            .map(|secrets| secrets.sign_in_key())
-            .context(Failure::new(
-                "cannot read the sign-in key, which scry writes when it first starts",
-                "start it with `scry up`",
-            ))
-    };
+    let sign_in_key = || read_sign_in_key(&site.secrets_path());
     match command {
         Command::Verify { files, json } => return verify::run(&site, files, json).await,
         Command::Up => up::up(&site, kept).await?,
@@ -442,7 +501,10 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         Command::Service { action } => {
             anyhow::ensure!(
                 site.worktree().is_none(),
-                "a worktree never installs the service"
+                Failure::new(
+                    "a worktree never installs the service",
+                    Next::run(ON_THE_INSTALL, "scry service install", "")
+                )
             );
             manage_service(action, &state_home, &config_home, config_file.as_deref()).await?;
         }
@@ -477,6 +539,16 @@ async fn show_status(site: &Site) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The sign-in key in the `secrets.env` at `path`, which scry writes when it first starts.
+fn read_sign_in_key(path: &Path) -> anyhow::Result<SignInKey> {
+    let secrets = Secrets::read(path).map_err(|error| {
+        let next = Next::past_refusal(&error, path).unwrap_or_else(Next::start_scry);
+        let what = "cannot read the sign-in key, which scry writes when it first starts";
+        error.context(Failure::new(what, next))
+    })?;
+    Ok(secrets.sign_in_key())
 }
 
 /// Runs `scry service`'s `action`: installing gives the unit the folders and the config file this
@@ -535,7 +607,15 @@ async fn purge(
                 if !yes && stdin.is_terminal() {
                     return stdin::confirm(
                         effect,
-                        ["go on with it", "confirmed"],
+                        "go on with it",
+                        Failure::new(
+                            "nothing confirmed: the answer wasn't `yes`",
+                            Next::run(
+                                "to check the list, run ",
+                                "scry purge confirm-list",
+                                " again",
+                            ),
+                        ),
                         stdin.lock(),
                         io::stderr(),
                     );
@@ -543,7 +623,14 @@ async fn purge(
                 print(effect)?;
                 anyhow::ensure!(
                     yes,
-                    "nothing confirmed: pass `--yes` without a terminal to ask on"
+                    Failure::new(
+                        "nothing confirmed: pass `--yes` without a terminal to ask on",
+                        Next::run(
+                            "after checking the list, run ",
+                            "scry purge confirm-list --yes",
+                            " to confirm it"
+                        )
+                    )
                 );
                 Ok(())
             })?;
@@ -589,14 +676,23 @@ async fn restore(site: &Site, args: RestoreArgs) -> anyhow::Result<()> {
         print(plan)?;
         anyhow::ensure!(
             yes || !plan.replaces_stores,
-            "nothing restored: pass `--yes` to replace what scry holds now without a terminal to \
-             ask on"
+            Failure::new(
+                "nothing restored: pass `--yes` to replace what scry holds now without a terminal to \
+                 ask on",
+                Next::run("after checking the plan, run ", format!("scry restore {name} --yes"), " to replace the stores"),
+            )
         );
         Ok(())
     })
     .await?;
     print("restored; start scry again with `scry up` or its service\n")?;
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("`scry down --delete-data` deletes {deletes}: pass `--yes` to confirm without a terminal")]
+struct UnconfirmedError {
+    deletes: String,
 }
 
 /// Stands between `scry down --delete-data` and the deletion: `--yes` skips the question, no
@@ -613,12 +709,15 @@ fn confirm_down(
     }
     anyhow::ensure!(
         stdin.is_terminal(),
-        Failure::new(
-            format!(
-                "`scry down --delete-data` deletes {}: pass `--yes` to confirm without a terminal",
-                up::DeletedData(site)
+        Failure::of(
+            UnconfirmedError {
+                deletes: up::DeletedData(site).to_string(),
+            },
+            Next::run(
+                "",
+                "scry down --delete-data --yes",
+                " deletes without asking",
             ),
-            "`scry down --delete-data --yes` deletes without asking",
         )
     );
     up::confirm_delete_data(site, input, io::stderr())

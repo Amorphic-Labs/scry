@@ -3,7 +3,7 @@
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Output, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -14,7 +14,7 @@ use tokio::process::Command;
 use crate::config::StoresConfig;
 use crate::files;
 use crate::secrets::Secrets;
-use crate::terminal::Failure;
+use crate::terminal::{Failure, Next};
 
 /// One of scry's containers, by its compose service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,15 +272,22 @@ impl Compose {
             .env("SCRY_COLLECTOR_CONFIG_DIGEST", digest)
             .stdin(stdin)
             .stdout(stdout);
+        let command_name = || format!("compose {}", args.join(" "));
         let status = match limit {
             ComposeLimit::Step => within(STEP_TIMEOUT, &mut command).await,
             ComposeLimit::Unbounded => Ok(run_to_end(&mut command).await),
         }
-        .with_context(|| format!("docker compose {} hung", args.join(" ")))?
+        .map_err(|source| DockerError::Hung {
+            command: command_name(),
+            source,
+        })?
         .context("cannot run docker compose")?
         .status;
         if !status.success() {
-            bail!("docker compose {} failed ({status})", args.join(" "));
+            bail!(DockerError::Stopped {
+                command: command_name(),
+                status,
+            });
         }
         Ok(())
     }
@@ -367,11 +374,14 @@ pub(crate) async fn check_in_image(
         .context("cannot wait for docker")?;
     if !output.status.success() {
         let printed = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "{entrypoint} failed ({}): {}",
-            output.status,
-            printed.trim()
-        );
+        bail!(Failure::of(
+            DockerError::Check {
+                entrypoint: entrypoint.to_owned(),
+                status: output.status,
+                stderr: printed.trim().to_owned(),
+            },
+            Next::look_at_scry()
+        ));
     }
     Ok(())
 }
@@ -394,23 +404,89 @@ pub(crate) async fn run(args: &[&str]) -> anyhow::Result<Output> {
         .stderr(Stdio::piped());
     let out = within(QUERY_TIMEOUT, &mut command)
         .await
-        .with_context(|| format!("docker {} hung", args.join(" ")))?
+        .map_err(|source| DockerError::Hung {
+            command: args.join(" "),
+            source,
+        })?
         .context("cannot run docker")?;
     if !out.status.success() {
-        bail!(
-            "docker {} failed: {}",
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!(DockerError::failed(
             args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+            stderr.trim()
+        ));
     }
     Ok(out)
 }
 
+/// Why a `docker` command that started gave no result.
+#[derive(Debug, thiserror::Error)]
+enum DockerError {
+    #[error("{entrypoint} failed ({status}): {stderr}")]
+    Check {
+        entrypoint: String,
+        status: ExitStatus,
+        stderr: String,
+    },
+    #[error("docker {command} hung")]
+    Hung {
+        command: String,
+        #[source]
+        source: HungError,
+    },
+    /// It said why on standard error itself.
+    #[error("docker {command} failed ({status})")]
+    Stopped { command: String, status: ExitStatus },
+    #[error("docker {command} failed: {stderr}")]
+    Failed {
+        command: String,
+        stderr: String,
+        /// What the command line's message says of the daemon, when it is about it.
+        daemon: Option<DaemonProblem>,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("it didn't end within {limit:?}, so it was killed")]
+struct HungError {
+    limit: Duration,
+}
+
+/// Why the docker command line can't use the daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DaemonProblem {
+    /// No daemon answers yet.
+    Silent,
+    /// The daemon refuses this user.
+    Forbidden,
+}
+
+impl DockerError {
+    /// That `docker <command>` failed with `stderr`, the only thing that says why, in the command
+    /// line's older or newer wording. A permission error reads "permission denied while trying to
+    /// connect".
+    fn failed(command: &str, stderr: &str) -> Self {
+        let says = |text: &str| stderr.contains(text);
+        let daemon = if says("Cannot connect to the Docker daemon")
+            || says("failed to connect to the docker API")
+        {
+            Some(DaemonProblem::Silent)
+        } else {
+            says("permission denied").then_some(DaemonProblem::Forbidden)
+        };
+        Self::Failed {
+            command: command.to_owned(),
+            stderr: stderr.to_owned(),
+            daemon,
+        }
+    }
+}
+
 /// [`run_to_end`] within `limit`; past it, the child is killed.
-async fn within(limit: Duration, command: &mut Command) -> anyhow::Result<io::Result<Output>> {
+async fn within(limit: Duration, command: &mut Command) -> Result<io::Result<Output>, HungError> {
     tokio::time::timeout(limit, run_to_end(command))
         .await
-        .with_context(|| format!("it didn't end within {limit:?}, so it was killed"))
+        .map_err(|_elapsed| HungError { limit })
 }
 
 /// Runs `command` to its end, with the streams it set, and returns its status and whatever it
@@ -432,12 +508,15 @@ pub(crate) async fn wait_for_docker() -> anyhow::Result<()> {
         })
         .await
         .map_err(|error| match way_out(&error) {
-            Some(way_out) => error.context(Failure::new("scry can't use Docker", way_out)),
+            Some(way_out) => error.context(Failure::new(
+                "scry can't use Docker",
+                Next::run(way_out, "docker version", " shows when it works"),
+            )),
             None => error,
         })?;
     let compose = run(&["compose", "version", "--short"])
         .await
-        .with_context(|| Failure::new("cannot read Docker Compose's version", compose_way_out()))?;
+        .with_context(|| Failure::new("cannot read Docker Compose's version", install_compose()))?;
     check_compose_version(String::from_utf8_lossy(&compose.stdout).trim())
 }
 
@@ -446,12 +525,22 @@ pub(crate) async fn wait_for_docker() -> anyhow::Result<()> {
 const COMPOSE_VERSION_MIN: [u32; 3] = [2, 23, 1];
 
 /// What to do about a Compose that is missing or older than [`COMPOSE_VERSION_MIN`].
-fn compose_way_out() -> String {
-    let [major, minor, patch] = COMPOSE_VERSION_MIN;
-    format!(
-        "scry needs Docker's Compose plugin, {major}.{minor}.{patch} or newer: install it as \
-         https://docs.docker.com/compose/install/linux/ shows"
+fn install_compose() -> Next {
+    Next::run(
+        "install a new Docker Compose plugin as https://docs.docker.com/compose/install/linux/ \
+         shows, then run ",
+        "scry up",
+        " again",
     )
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "this machine has Docker Compose {version}: scry needs {} or newer",
+    COMPOSE_VERSION_MIN.map(|number| number.to_string()).join(".")
+)]
+struct OldComposeError {
+    version: String,
 }
 
 /// Fails when `version`, as `docker compose version --short` prints it (`2.21.0`,
@@ -464,13 +553,8 @@ fn check_compose_version(version: &str) -> anyhow::Result<()> {
         .take(COMPOSE_VERSION_MIN.len())
         .collect();
     if numbers.len() == COMPOSE_VERSION_MIN.len() && numbers.as_slice() < &COMPOSE_VERSION_MIN {
-        bail!(Failure::new(
-            format!(
-                "this machine has Docker Compose {version}: {}",
-                compose_way_out()
-            ),
-            "once it is installed, run `scry up` again",
-        ));
+        let version = version.to_owned();
+        bail!(Failure::of(OldComposeError { version }, install_compose()));
     }
     Ok(())
 }
@@ -484,27 +568,31 @@ fn way_out(error: &anyhow::Error) -> Option<&'static str> {
     if is_missing {
         return Some(
             "scry runs its databases in Docker, and there is no `docker` command here: install \
-             Docker Engine as https://docs.docker.com/engine/install/ shows",
+             Docker Engine as https://docs.docker.com/engine/install/ shows; ",
         );
     }
     if is_daemon_unreachable(error) {
         return Some(
-            "Docker doesn't answer: start it, for example with `sudo systemctl start docker`",
+            "Docker doesn't answer: start it, for example with `sudo systemctl start docker`; ",
         );
     }
-    error.to_string().contains("permission denied").then_some(
+    (daemon_problem(error) == Some(DaemonProblem::Forbidden)).then_some(
         "this user may not use Docker: add it to the docker group as \
          https://docs.docker.com/engine/install/linux-postinstall/ shows, then restart the \
-         machine, so that scry's service gets the new group too",
+         machine, so that scry's service gets the new group too; ",
     )
 }
 
-/// Whether `run` failed because no daemon answers yet, from the docker CLI's message in its older
-/// and newer wording. A permission error reads "permission denied while trying to connect".
+/// Whether `run` failed because no daemon answers yet.
 fn is_daemon_unreachable(error: &anyhow::Error) -> bool {
-    let message = error.to_string();
-    message.contains("Cannot connect to the Docker daemon")
-        || message.contains("failed to connect to the docker API")
+    daemon_problem(error) == Some(DaemonProblem::Silent)
+}
+
+fn daemon_problem(error: &anyhow::Error) -> Option<DaemonProblem> {
+    match error.downcast_ref()? {
+        DockerError::Failed { daemon, .. } => *daemon,
+        DockerError::Hung { .. } | DockerError::Stopped { .. } | DockerError::Check { .. } => None,
+    }
 }
 
 /// Exponential backoff with jitter up to 10 s between tries.
@@ -545,7 +633,7 @@ mod tests {
 
     #[test]
     fn only_an_unanswering_daemon_is_waited_for() {
-        let failed = |stderr: &str| anyhow::anyhow!("docker version failed: {stderr}");
+        let failed = |stderr: &str| anyhow::Error::new(DockerError::failed("version", stderr));
         for (error, waits) in [
             (
                 failed(
@@ -585,10 +673,11 @@ mod tests {
     fn a_docker_that_waiting_cannot_fix_says_what_to_do() {
         let missing = anyhow::Error::new(io::Error::from(io::ErrorKind::NotFound))
             .context("cannot run docker");
-        let refused = anyhow::anyhow!(
-            "docker version failed: permission denied while trying to connect to the docker API at \
-             unix:///var/run/docker.sock"
-        );
+        let refused = anyhow::Error::new(DockerError::failed(
+            "version",
+            "permission denied while trying to connect to the docker API at \
+             unix:///var/run/docker.sock",
+        ));
         for (error, advice) in [
             (missing, "install Docker Engine"),
             (refused, "add it to the docker group"),
@@ -598,7 +687,10 @@ mod tests {
                 "{error:#}"
             );
         }
-        let other = anyhow::anyhow!("docker version failed: client version 1.40 is too old");
+        let other = anyhow::Error::new(DockerError::failed(
+            "version",
+            "client version 1.40 is too old",
+        ));
         assert_eq!(way_out(&other), None);
     }
 

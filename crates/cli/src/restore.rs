@@ -24,7 +24,42 @@ use crate::docker::{self, ComposeLimit, Part, Volume};
 use crate::files::{self, CLICKHOUSE_DISK_RESERVE_BYTES};
 use crate::secrets::Secrets;
 use crate::site::Site;
+use crate::terminal::{AtPath as _, Failure, Next, ShellPath};
 use crate::{deletion_list, status, stdin, up};
+
+#[derive(Debug, thiserror::Error)]
+enum RestoreError {
+    #[error("{} holds no whole backup", .0.display())]
+    NotWhole(PathBuf),
+    #[error(
+        "ClickHouse's data volume doesn't hold snapshot {0}, as after `scry down --delete-data`"
+    )]
+    SnapshotGone(BackupName),
+    #[error(
+        "the restore needs {} of free space where Docker keeps its volumes, which has {}; \
+         nothing was changed", InGib(*needed), InGib(*free))]
+    NoRoom { needed: u64, free: u64 },
+    #[error(
+        "recover the matching store passwords in {} before restoring this snapshot. Deleting \
+         the ClickHouse volume would destroy the snapshot", .0.display())]
+    SnapshotPasswords(PathBuf),
+    #[error(
+        "the backup is damaged, so nothing was changed: {name} holds {held} of its {bytes} bytes"
+    )]
+    WrongSize { name: String, held: u64, bytes: u64 },
+    #[error(
+        "the backup is damaged, so nothing was changed: {0} doesn't hold what the backup wrote to it"
+    )]
+    Damaged(String),
+}
+
+fn another_backup(site: &Site) -> Next {
+    Next::run(
+        "",
+        format!("ls {}", ShellPath(&backup::backups_dir(site))),
+        " lists the backups",
+    )
+}
 
 /// A shell script that empties the folder `$0`, except for [`CLICKHOUSE_SNAPSHOTS`], then extracts
 /// the tar archive on stdin into it, keeping each file's owner and mode.
@@ -62,18 +97,15 @@ impl RestorePlan {
     pub(crate) async fn check(site: &Site, name: BackupName) -> anyhow::Result<Self> {
         ensure!(
             site.worktree().is_none(),
-            "a worktree's stores are the dev stores, which take no restore"
+            Failure::new(
+                "a worktree's stores are the dev stores, which take no restore",
+                Next::run(crate::ON_THE_INSTALL, "scry restore <name>", "")
+            )
         );
         let folder = folder_of(site, name);
         ensure!(
             backup::is_whole(&folder, name.kind),
-            crate::terminal::Failure::new(
-                format!("{} holds no whole backup", folder.display()),
-                format!(
-                    "`ls {}` lists the backups",
-                    backup::backups_dir(site).display()
-                ),
-            )
+            Failure::of(RestoreError::NotWhole(folder), another_backup(site))
         );
         let manifest = Manifest::read(&folder, name.kind)?;
         if let Some(manifest) = &manifest {
@@ -96,10 +128,17 @@ impl RestorePlan {
         if let Some(free_bytes) = free_bytes {
             ensure!(
                 free_bytes >= needed_bytes,
-                "the restore needs {} of free space where Docker keeps its volumes, which has {}; \
-                 nothing was changed",
-                InGib(needed_bytes),
-                InGib(free_bytes)
+                Failure::of(
+                    RestoreError::NoRoom {
+                        needed: needed_bytes,
+                        free: free_bytes
+                    },
+                    Next::run(
+                        "once there is room, run ",
+                        format!("scry restore {name} --dry-run"),
+                        " again"
+                    )
+                )
             );
         }
 
@@ -208,7 +247,20 @@ pub(crate) fn confirm(
     input: impl BufRead,
     prompt: impl Write,
 ) -> anyhow::Result<()> {
-    stdin::confirm(plan, ["restore it", "restored"], input, prompt)
+    stdin::confirm(
+        plan,
+        "restore it",
+        Failure::new(
+            "nothing restored: the answer wasn't `yes`",
+            Next::run(
+                "to check the plan, run ",
+                "scry restore <name> --dry-run",
+                "",
+            ),
+        ),
+        input,
+        prompt,
+    )
 }
 
 /// Replaces the install's store data with backup `name`'s, under `scry down`'s lock, once scry is
@@ -255,9 +307,10 @@ pub(crate) async fn restore(
         .await
         .map_err(|error| {
             if kept_snapshot(site).is_some() {
-                error.context(
-                "the restore stopped partway; `scry restore --undo` puts back what was here before",
-            )
+                error.context(Failure::new(
+                    "the restore stopped partway",
+                    Next::run("", "scry restore --undo", " puts back what was here before"),
+                ))
             } else {
                 error
             }
@@ -312,8 +365,7 @@ async fn replace_stores(site: &Site, name: BackupName, secrets: &Secrets) -> any
     let asked = String::from_utf8(deletion_list::stored(site)?)?;
     Postgres::write_note(&config, &database, Some(&asked)).await?;
     let dump_path = backup.join(POSTGRES_DUMP);
-    let dump =
-        File::open(&dump_path).with_context(|| format!("cannot open {}", dump_path.display()))?;
+    let dump = File::open(&dump_path).at("cannot open", &dump_path)?;
     let pg_restore = [
         "pg_restore",
         "--username",
@@ -338,9 +390,10 @@ async fn replace_stores(site: &Site, name: BackupName, secrets: &Secrets) -> any
 pub(crate) async fn undo(site: &Site) -> anyhow::Result<()> {
     let lock = up::DownLock::take_stopped(site).await?;
     let Some(snapshot) = kept_snapshot(site) else {
-        bail!(
-            "there is nothing to put back: what a restore replaced is kept until scry has started"
-        );
+        bail!(Failure::new(
+            "there is nothing to put back: what a restore replaced is kept until scry has started",
+            Next::look_at_scry()
+        ));
     };
     let secrets = Secrets::read(&site.secrets_path())?;
     files::write(site)?;
@@ -356,7 +409,7 @@ pub(crate) async fn undo(site: &Site) -> anyhow::Result<()> {
         .await?;
     Postgres::put_back(&up::postgres_config(site, &secrets), &site.database()).await?;
     let mark = kept_mark(site);
-    let asked = fs::read(&mark).with_context(|| format!("cannot read {}", mark.display()))?;
+    let asked = fs::read(&mark).at("cannot read", &mark)?;
     deletion_list::put_back(site, &asked)?;
     if deletion_list::is_restore_pending(site)? {
         lock.mark_restored()?;
@@ -384,7 +437,14 @@ fn folder_of(site: &Site, name: BackupName) -> PathBuf {
 async fn check_stores(site: &Site, folder: &Path, kind: Kind) -> anyhow::Result<bool> {
     ensure!(
         !site.run_dir().join(DROP_REPLACED).try_exists()?,
-        "cleanup of the last restore didn't finish: start scry to finish it before restoring again"
+        Failure::new(
+            "cleanup of the last restore didn't finish",
+            Next::run(
+                "start scry with ",
+                "scry up",
+                " to finish it before restoring again"
+            )
+        )
     );
     let stores = site.stores();
     let clickhouse = docker::volume_exists(&stores.volume(Volume::ClickHouseData)).await?;
@@ -396,7 +456,10 @@ async fn check_stores(site: &Site, folder: &Path, kind: Kind) -> anyhow::Result<
         && kept_snapshot(site).is_none();
     ensure!(
         retry || clickhouse == postgres,
-        "only one store volume exists: cannot keep a complete copy for undo, so nothing was changed"
+        Failure::new(
+            "only one store volume exists: cannot keep a complete copy for undo, so nothing was changed",
+            Next::look_at_scry()
+        )
     );
     if clickhouse || postgres {
         let ours = site.secrets_path();
@@ -404,14 +467,25 @@ async fn check_stores(site: &Site, folder: &Path, kind: Kind) -> anyhow::Result<
             ours.try_exists()? && Secrets::have_same_store_passwords(&ours, &folder.join(SECRETS))?;
         ensure!(
             is_same || kind == Kind::Asked,
-            "recover the matching store passwords in {} before restoring this snapshot. Deleting \
-             the ClickHouse volume would destroy the snapshot",
-            ours.display()
+            Failure::of(
+                RestoreError::SnapshotPasswords(ours),
+                Next::run(
+                    "after recovering the passwords, check the plan with ",
+                    "scry restore <name> --dry-run",
+                    ""
+                )
+            )
         );
         ensure!(
             is_same,
-            "the store volumes exist under other passwords than the backup's: delete \
-             the stores' data with `scry down --delete-data` first"
+            Failure::new(
+                "the store volumes exist under other passwords than the backup's",
+                Next::run(
+                    "delete the stores' data with ",
+                    "scry down --delete-data",
+                    " first"
+                )
+            )
         );
     }
     Ok(clickhouse && !retry)
@@ -426,19 +500,35 @@ async fn check_files(folder: &Path, manifest: &Manifest) -> anyhow::Result<()> {
         let SavedFile { bytes, .. } = saved;
         ensure!(
             held == bytes,
-            "the backup is damaged, so nothing was changed: {name} holds {held} of its {bytes} \
-             bytes"
+            Failure::of(
+                RestoreError::WrongSize {
+                    name: name.to_owned(),
+                    held,
+                    bytes
+                },
+                Next::run(
+                    "choose another backup with ",
+                    "scry restore <name> --dry-run",
+                    ""
+                )
+            )
         );
         let read = path.clone();
         let held = tokio::task::spawn_blocking(move || {
             SavedFile::copy(File::open(read)?, std::io::sink())
         })
         .await?
-        .with_context(|| format!("cannot read {}", path.display()))?;
+        .at("cannot read", &path)?;
         ensure!(
             held == saved,
-            "the backup is damaged, so nothing was changed: {name} doesn't hold what the backup \
-             wrote to it"
+            Failure::of(
+                RestoreError::Damaged(name.to_owned()),
+                Next::run(
+                    "choose another backup with ",
+                    "scry restore <name> --dry-run",
+                    ""
+                )
+            )
         );
     }
     Ok(())
@@ -447,7 +537,7 @@ async fn check_files(folder: &Path, manifest: &Manifest) -> anyhow::Result<()> {
 /// Reads the whole Postgres dump in `folder` as a restore would, writing nothing.
 async fn check_dump(folder: &Path) -> anyhow::Result<()> {
     let path = folder.join(POSTGRES_DUMP);
-    let dump = File::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+    let dump = File::open(&path).at("cannot open", &path)?;
     docker::check_in_image(
         "postgres",
         None,
@@ -462,11 +552,8 @@ async fn check_dump(folder: &Path) -> anyhow::Result<()> {
 /// Reads the whole ClickHouse archive in `folder` and returns its bytes.
 async fn check_archive(folder: &Path) -> anyhow::Result<u64> {
     let path = folder.join(CLICKHOUSE_TAR);
-    let archive = File::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
-    let bytes = archive
-        .metadata()
-        .with_context(|| format!("cannot read {}", path.display()))?
-        .len();
+    let archive = File::open(&path).at("cannot open", &path)?;
+    let bytes = archive.metadata().at("cannot read", &path)?.len();
     docker::check_in_image("clickhouse", None, "tar", &["-tf", "-"], archive.into())
         .await
         .context("the backup's ClickHouse archive is damaged, so nothing was changed")?;
@@ -484,9 +571,13 @@ async fn read_free_bytes() -> Option<u64> {
 /// `scry down --delete-data` ran since.
 async fn ensure_clickhouse_snapshot(site: &Site, name: BackupName) -> anyhow::Result<()> {
     let missing = || {
-        format!(
-            "ClickHouse's data volume doesn't hold snapshot {name}, as after `scry down \
-             --delete-data`: restore a backup that `scry backup` took"
+        Failure::of(
+            RestoreError::SnapshotGone(name),
+            Next::run(
+                "restore a backup that `scry backup` took; ",
+                format!("ls {}", ShellPath(&backup::backups_dir(site))),
+                " lists them",
+            ),
         )
     };
     let volume = site.stores().volume(Volume::ClickHouseData);
@@ -602,7 +693,7 @@ pub(crate) fn forget_replaced(site: &Site) -> anyhow::Result<()> {
 
 /// Replaces ClickHouse's data folder, except for its snapshots, with the tar archive at `path`.
 async fn extract_clickhouse(site: &Site, path: &Path) -> anyhow::Result<()> {
-    let archive = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let archive = File::open(path).at("cannot open", path)?;
     site.stores()
         .run_clickhouse_files(
             "sh",

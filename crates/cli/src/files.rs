@@ -9,13 +9,13 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::Context;
 use scry_schema::RawTable;
 use scry_store::DatabaseName;
 use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 use crate::site::Site;
+use crate::terminal::AtPath as _;
 
 const COMPOSE: &str = include_str!("../../../deploy/compose.yaml");
 /// The free space ClickHouse keeps on its disk, `keep_free_space_bytes` in `compose.yaml`: below
@@ -47,7 +47,7 @@ pub(crate) fn write(site: &Site) -> anyhow::Result<()> {
         (COLLECTOR_CONFIG, collector(site.config(), &site.database())),
     ] {
         let path = dir.join(name);
-        fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+        fs::write(&path, text).at("cannot write", &path)?;
     }
     Ok(())
 }
@@ -55,7 +55,7 @@ pub(crate) fn write(site: &Site) -> anyhow::Result<()> {
 /// The SHA-256 of the collector config at `path`, as hex. Compose puts it in the collector's
 /// labels, whose change recreates the container: the collector reads its config only at start.
 pub(crate) fn collector_config_digest(path: &Path) -> anyhow::Result<String> {
-    let text = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let text = fs::read(path).at("cannot read", path)?;
     Ok(hex(&Sha256::digest(text)))
 }
 
@@ -82,9 +82,7 @@ pub(crate) fn create_new_private_dir(dir: &Path) -> anyhow::Result<()> {
 /// Deletes the folder `dir` and what it holds, unless it is already gone.
 pub(crate) fn remove_dir_if_exists(dir: &Path) -> anyhow::Result<()> {
     match fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("cannot delete {}", dir.display()))
-        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e).at("cannot delete", dir),
         _ => Ok(()),
     }
 }
@@ -92,9 +90,7 @@ pub(crate) fn remove_dir_if_exists(dir: &Path) -> anyhow::Result<()> {
 /// Removes the file at `path`, unless it is already gone.
 pub(crate) fn remove_file_if_exists(path: &Path) -> anyhow::Result<()> {
     match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("cannot remove {}", path.display()))
-        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e).at("cannot remove", path),
         _ => Ok(()),
     }
 }
@@ -107,7 +103,7 @@ pub(crate) fn open_lock(path: &Path) -> anyhow::Result<File> {
         .create(true)
         .truncate(false)
         .open(path)
-        .with_context(|| format!("cannot open {}", path.display()))
+        .at("cannot open", path)
 }
 
 /// Takes the exclusive lock on `lock`, waiting while another holder has it, and logs `waiting`
@@ -134,12 +130,8 @@ fn build_private_dir(builder: &mut DirBuilder, dir: &Path) -> anyhow::Result<()>
         .ancestors()
         .take_while(|folder| !folder.exists())
         .collect();
-    builder
-        .mode(0o700)
-        .create(dir)
-        .with_context(|| format!("cannot create {}", dir.display()))?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("cannot restrict {}", dir.display()))?;
+    builder.mode(0o700).create(dir).at("cannot create", dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).at("cannot restrict", dir)?;
     // Sync the entry naming each folder this call created, so a host crash right after it, as
     // after a first install, can't lose the folder and the files later synced into it.
     for parent in created.iter().filter_map(|folder| folder.parent()) {
@@ -152,7 +144,7 @@ fn build_private_dir(builder: &mut DirBuilder, dir: &Path) -> anyhow::Result<()>
 pub(crate) fn sync_dir(dir: &Path) -> anyhow::Result<()> {
     File::open(dir)
         .and_then(|dir| dir.sync_all())
-        .with_context(|| format!("cannot sync {}", dir.display()))
+        .at("cannot sync", dir)
 }
 
 fn compose() -> String {

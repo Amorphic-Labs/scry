@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Child, Command, Output, Stdio};
 
 #[path = "support/install.rs"]
@@ -103,6 +104,19 @@ fn assert_reported(mut command: Command, what: &str, next: &str) {
     );
     let last = stderr.lines().last().unwrap_or_default();
     assert!(last.contains(next), "{command:?}: {stderr}");
+    let typed = last.split('`').nth(1).expect("a command to type");
+    if let Some(named) = typed.strip_prefix("scry ") {
+        // Its subcommands alone, as its options and what it names may not exist here.
+        let names = named
+            .split(' ')
+            .take_while(|word| !word.starts_with(['-', '<']));
+        let help = Command::new(env!("CARGO_BIN_EXE_scry"))
+            .args(names)
+            .arg("--help")
+            .output()
+            .expect("runs scry");
+        assert!(help.status.success(), "{typed}: {stderr}");
+    }
     for never in ["\u{1b}", "panicked", "RUST_BACKTRACE"] {
         assert!(!stderr.contains(never), "{command:?}: {stderr}");
     }
@@ -160,6 +174,89 @@ fn a_common_mistake_says_what_went_wrong_and_what_to_do_next() {
             "cannot reach the server's port",
             "`scry up`",
         );
+    }
+}
+
+#[test]
+fn a_command_line_that_does_not_parse_is_reported_in_three_lines() {
+    let install = Install::new(SILENT_DOCKER);
+    for (args, report) in [
+        (
+            &["--config", "up", "status", "--server-link"][..],
+            "error: unexpected argument '--server-link' found\n\
+             why:   a similar argument exists: '--server-url'\n\
+             next:  `scry status --help` shows how to run it\n",
+        ),
+        (
+            &["status", "--server-link"][..],
+            "error: unexpected argument '--server-link' found\n\
+             why:   a similar argument exists: '--server-url'\n\
+             next:  `scry status --help` shows how to run it\n",
+        ),
+        (
+            &["stats"],
+            "error: unrecognized subcommand 'stats'\n\
+             why:   a similar subcommand exists: 'status'\n\
+             next:  `scry --help` shows how to run it\n",
+        ),
+        (
+            &["purge", "session"],
+            "error: the following required arguments were not provided: <ID>\n\
+             next:  `scry purge session --help` shows how to run it\n",
+        ),
+        (
+            &["down", "--yes"],
+            "error: the following required arguments were not provided: --delete-data\n\
+             next:  `scry down --help` shows how to run it\n",
+        ),
+    ] {
+        let output = install.scry(args).output().expect("runs scry");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), report, "{args:?}");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    // Help that was asked for stays Clap's own.
+    let help = install.scry(&["status", "--help"]).output().expect("runs");
+    assert!(help.status.success() && help.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: scry status"));
+}
+
+#[test]
+fn a_taken_port_names_its_number_and_the_next_command() {
+    let install = install_on_free_ports();
+    let port = hook_port(&install);
+    let _held = TcpListener::bind(("127.0.0.1", port)).expect("holds the hook port");
+    assert_reported(
+        install.scry(&["up"]),
+        &format!("port {port}, "),
+        "run `scry up` again",
+    );
+}
+
+#[test]
+fn a_folder_this_user_may_not_enter_is_named_with_the_command_that_shows_why() {
+    let install = install_on_free_ports();
+    let state = install.state_dir();
+    let config = install.home.path().join("config/scry");
+    fs::create_dir_all(&state).expect("creates the state folder");
+    fs::write(state.join("secrets.env"), SECRETS).expect("writes secrets.env");
+    for (folder, args, what) in [
+        (&state, &["open"][..], "cannot read the sign-in key"),
+        (&state, &["up"], "cannot read "),
+        (&config, &["status"], "cannot read "),
+    ] {
+        let mode = |mode| {
+            fs::set_permissions(folder, fs::Permissions::from_mode(mode)).expect("sets the mode");
+        };
+        mode(0o000);
+        let refused = fs::read_dir(folder).is_err();
+        let next = format!("`ls -ld {}` shows who may use it", folder.display());
+        let reported =
+            std::panic::catch_unwind(|| assert_reported(install.scry(args), what, &next));
+        // Before the test can fail, so that the temporary folder can be removed.
+        mode(0o700);
+        assert!(refused, "root enters every folder: run the tests as a user");
+        reported.expect("the report names the folder");
     }
 }
 

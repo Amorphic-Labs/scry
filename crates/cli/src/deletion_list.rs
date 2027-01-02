@@ -19,7 +19,34 @@ use uuid::Uuid;
 
 use crate::backup::{BackupName, Manifest};
 use crate::site::Site;
+use crate::terminal::{AtPath as _, Failure, Next, PathError};
 use crate::{files, restore, up};
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "scry keeps the restored backup's {} hidden: it can't tell which were deleted after {}. The \
+     list in {} deletes {deletions}.",
+    sessions(*count), taken_at.format("%Y-%m-%d %H:%M UTC"), path.display()
+)]
+struct HiddenError {
+    count: usize,
+    taken_at: DateTime<Utc>,
+    path: PathBuf,
+    deletions: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the list of deleted sessions in {} isn't the one scry last wrote: that one held {}, this \
+     one {held}. Put back copies of deleted-sessions.jsonl and deleted-sessions.sha256 and \
+     start scry again.",
+    path.display(), sessions(*expected)
+)]
+struct LostError {
+    path: PathBuf,
+    expected: usize,
+    held: usize,
+}
 
 /// The file in the run folder that holds the [`Question`]. After a restore the restored database
 /// has it as its note too, since the folder can be replaced.
@@ -106,7 +133,7 @@ impl Question {
         }
         serde_json::from_slice(&json)
             .map(Some)
-            .with_context(|| format!("cannot read {}", Self::path(site).display()))
+            .at("cannot read", &Self::path(site))
     }
 
     fn write(&self, site: &Site) -> anyhow::Result<()> {
@@ -127,7 +154,7 @@ pub(crate) fn put(path: &Path, json: &[u8]) -> anyhow::Result<()> {
         file.sync_all()?;
         fs::rename(&temp, path)
     };
-    write().with_context(|| format!("cannot write {}", path.display()))?;
+    write().at("cannot write", path)?;
     files::sync_dir(path.parent().expect("a file in the run folder"))
 }
 
@@ -142,8 +169,14 @@ pub(crate) fn stored(site: &Site) -> anyhow::Result<Vec<u8>> {
     let path = Question::path(site);
     match fs::read(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Ok(json) if json.is_empty() => bail!("empty question in {}", path.display()),
-        read => read.with_context(|| format!("cannot read {}", path.display())),
+        Ok(json) if json.is_empty() => bail!(Failure::of(
+            PathError {
+                what: "empty question in",
+                path
+            },
+            Next::look_at_scry()
+        )),
+        read => read.at("cannot read", &path),
     }
 }
 
@@ -247,22 +280,26 @@ pub(crate) async fn check_restored(
         ask_after(site, restored)?;
     }
     let stored = clickhouse.read_sessions_of_all().await?;
-    let undo = if restore::kept_snapshot(site).is_some() {
-        ". `scry down`, then `scry restore --undo` puts back what was here before"
+    let after = if restore::kept_snapshot(site).is_some() {
+        ", which shows the rest, even any deleted elsewhere, and start scry again. `scry \
+         down`, then `scry restore --undo` puts back what was here before"
     } else {
-        ""
+        ", which shows the rest, even any deleted elsewhere, and start scry again"
     };
-    bail!(
-        "scry keeps the restored backup's {} hidden: it can't tell which were deleted after {}. The \
-         list in {} deletes {}. If the backup's machine has a newer list, copy its \
-         deleted-sessions.jsonl and deleted-sessions.sha256 there first. Then run \
-         `scry purge confirm-list`, which shows the rest, even any deleted elsewhere, and start scry \
-         again{undo}",
-        sessions(stored.len()),
-        taken_at.format("%Y-%m-%d %H:%M UTC"),
-        site.run_dir().display(),
-        describe_deletions(list, &stored),
-    )
+    bail!(Failure::of(
+        HiddenError {
+            count: stored.len(),
+            taken_at,
+            path: site.run_dir(),
+            deletions: describe_deletions(list, &stored)
+        },
+        Next::run(
+            "if the backup's machine has a newer list, copy its deleted-sessions.jsonl and \
+             deleted-sessions.sha256 there first. Then run ",
+            "scry purge confirm-list",
+            after
+        )
+    ))
 }
 
 /// Which of the `stored` sessions `list` deletes, in words.
@@ -307,15 +344,18 @@ pub(crate) async fn check_complete(
             }
             .write(site)?;
             let held = list.listed().sessions().count();
-            bail!(
-                "the list of deleted sessions in {} isn't the one scry last wrote: that one held \
-                 {}, this one {held}. Put back copies of deleted-sessions.jsonl and \
-                 deleted-sessions.sha256 and start scry again. Without copies, run \
-                 `scry purge confirm-list` to go on with this one: sessions you deleted can then \
-                 come back",
-                site.run_dir().display(),
-                sessions(newest.session_count),
-            );
+            bail!(Failure::of(
+                LostError {
+                    path: site.run_dir(),
+                    expected: newest.session_count,
+                    held
+                },
+                Next::run(
+                    "without copies, run ",
+                    "scry purge confirm-list",
+                    " to go on with this one: sessions you deleted can then come back"
+                )
+            ));
         }
         let session_count = unlisted.len();
         list.import(unlisted)?;
@@ -394,7 +434,10 @@ pub(crate) fn confirm(
 ) -> anyhow::Result<()> {
     let list = site.deleted_sessions()?;
     let Some(Question { restored, .. }) = read_unanswered(site, &list)? else {
-        bail!("there is nothing to confirm: scry isn't asking about the list of deleted sessions");
+        bail!(Failure::new(
+            "there is nothing to confirm: scry isn't asking about the list of deleted sessions",
+            Next::look_at_scry()
+        ));
     };
     agree(&effect_of(site, &list, restored.as_ref()))?;
     Question {

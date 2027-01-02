@@ -15,7 +15,7 @@ use scry_server::{
 use crate::harnesses::Format;
 use crate::loopback::fetch;
 use crate::print;
-use crate::terminal::{Printable, PrintableJson};
+use crate::terminal::{Next, Printable, PrintableJson};
 
 /// Every record scry keeps, the newest first, at most as many as one page of the API holds.
 const PATH: &str = "/api/v0/uncounted?from=1970-01-01T00:00:00Z&to=2262-01-01T00:00:00Z&limit=1000";
@@ -48,7 +48,7 @@ async fn read_all(port: u16, key: &SignInKey) -> anyhow::Result<UncountedList> {
 
 async fn page(port: u16, key: &SignInKey, path: &str) -> anyhow::Result<UncountedList> {
     let work = "list of what isn't counted";
-    let next = "`scry uncounted --help` shows how to run it";
+    let next = Next::run("", "scry uncounted --help", " shows how to run it");
     let body = fetch(port, path, key, TIMEOUT, work, next).await?;
     serde_json::from_str(&body).context("the server's list doesn't parse")
 }
