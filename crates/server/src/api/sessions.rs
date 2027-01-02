@@ -11,6 +11,7 @@ pub(crate) mod turn_cost;
 
 use std::collections::BTreeMap;
 use std::iter;
+use std::ops::AddAssign;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Query, State};
@@ -535,6 +536,35 @@ impl TokenCounts {
             _ => return None,
         })
     }
+
+    /// Every bucket added.
+    pub(crate) const fn total(&self) -> u64 {
+        self.input_uncached
+            + self.cache_read
+            + self.cache_write_5m
+            + self.cache_write_1h
+            + self.cache_write_unspecified
+            + self.output
+    }
+}
+
+impl AddAssign<&Self> for TokenCounts {
+    fn add_assign(&mut self, other: &Self) {
+        let &Self {
+            input_uncached,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            cache_write_unspecified,
+            output,
+        } = other;
+        self.input_uncached += input_uncached;
+        self.cache_read += cache_read;
+        self.cache_write_5m += cache_write_5m;
+        self.cache_write_1h += cache_write_1h;
+        self.cache_write_unspecified += cache_write_unspecified;
+        self.output += output;
+    }
 }
 
 /// Whether a session opened a pull request or only referenced it.
@@ -657,7 +687,7 @@ pub(crate) struct SessionSummary {
     #[schema(required = true)]
     pub(crate) title: Option<String>,
     /// The first line a person typed into it, for the web app to show in the title's place; null
-    /// when it has a title or no readable prompt, for a subagent, and in every MCP answer.
+    /// when it has a title or no readable prompt, and for a subagent.
     #[schema(required = true)]
     pub(crate) first_prompt: Option<String>,
     /// Its working folder; null when unknown.
@@ -2246,18 +2276,6 @@ async fn tree_of(
     Ok((root, trees))
 }
 
-/// Reads just the root tree, without the viewed session's versions and billing facet.
-/// Returns `NotFound` when the caller's tenant has no stored row for `session`.
-pub(crate) async fn get_session_tree(
-    app: &App,
-    caller: Caller,
-    session: SessionId,
-) -> Result<SessionTree, Problem> {
-    let tenant = app.reader_tenant(caller).await?;
-    let (root, trees) = tree_of(app, tenant, session).await?;
-    Ok(root_tree(root, &trees, clock()))
-}
-
 /// Reads one session with its subtree's rollup, normalizer versions and billing facet, and the
 /// tree it belongs to when asked.
 #[utoipa::path(
@@ -2422,7 +2440,6 @@ pub(crate) async fn search(
     ListRange(range): ListRange,
     Params(page): Params<PageParams>,
 ) -> Result<Json<SearchPage>, Problem> {
-    app.content_reader_tenant(caller).await?;
     if q.trim().is_empty() {
         return Err(invalid("`q` must hold a word to find".to_owned()));
     }
@@ -2432,23 +2449,40 @@ pub(crate) async fn search(
     } = page;
     let after = after_token.as_deref().map(parse_page_token).transpose()?;
     let size = PageSize::new(limit);
-    let query = sessions::search_messages(range, &q, None, after, size.fetch());
+    let hits = find_messages(&app, caller, range, &q, None, after, size.fetch()).await?;
+    let PageRows {
+        rows: items,
+        next_page_token,
+    } = size.rows(hits, |hit| {
+        let id = hit.message_id.parse().ok()?;
+        page_token(Cursor { at: hit.ts, id })
+    });
+    Ok(Json(SearchPage {
+        items,
+        next_page_token,
+    }))
+}
+
+/// At most `limit` of the messages written in `range` that hold every word of `words`, the newest
+/// first, after `after`; only `session`'s when given.
+pub(crate) async fn find_messages(
+    app: &App,
+    caller: Caller,
+    range: TimeRange,
+    words: &str,
+    session: Option<SessionId>,
+    after: Option<Cursor>,
+    limit: u32,
+) -> Result<Vec<SearchHit>, Problem> {
+    app.content_reader_tenant(caller).await?;
+    let query = sessions::search_messages(range, words, session, after, limit);
     let hits = app
         .stores
         .clickhouse
         .fetch(&query)
         .await
         .map_err(Problem::internal)?;
-    let PageRows {
-        rows: hits,
-        next_page_token,
-    } = size.rows(hits, |hit| {
-        page_token(Cursor {
-            at: hit.ts,
-            id: hit.message_id,
-        })
-    });
-    let items = hits
+    Ok(hits
         .into_iter()
         .map(|hit| {
             let HitRow {
@@ -2468,11 +2502,7 @@ pub(crate) async fn search(
                 snippet,
             }
         })
-        .collect();
-    Ok(Json(SearchPage {
-        items,
-        next_page_token,
-    }))
+        .collect())
 }
 
 /// Lists a session's steps as the server last stored them.

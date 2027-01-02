@@ -26,7 +26,7 @@ export const MetricList = zod.object({
   "name": zod.string().describe('Its name, which `order` takes.'),
   "unit": zod.enum(['tokens', 'tokens_per_second', 'nano_usd', 'milliseconds', 'seconds', 'hours', 'ratio', 'multiple', 'percent', 'count', 'unix_seconds', 'bytes']).describe('What it counts.')
 }).describe('One named value a metric computes.')).describe('The values it computes, in output order.')
-}).describe('One registry metric, as a chart, a monitor or an MCP tool describes it.')).describe('The metrics, by id.'),
+}).describe('One registry metric, as a chart or a monitor describes it.')).describe('The metrics, by id.'),
   "time_zones": zod.array(zod.string()).min(1).describe('The IANA time zones a metric query\'s `time_zone` may name, in the install\'s order; a\nquery that names none takes the first.')
 }).describe('Every metric the registry holds, and the time zones a query of one may name.')
 

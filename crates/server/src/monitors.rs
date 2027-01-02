@@ -29,7 +29,6 @@ use scry_schema::{
     InboxFingerprint, InboxItem, InboxProducer, MetricId, ReadStats, SessionId, SubjectRef,
     TenantId,
 };
-use scry_store::server::mcp::SqlLimits;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -395,7 +394,7 @@ pub(crate) enum MonitorQuery {
         /// Equality filters on the metric's dimensions, all of which must hold.
         filters: Vec<DimensionValue>,
     },
-    /// One ClickHouse SELECT over the views and tables `query_sql` reads, run as its reader with
+    /// One ClickHouse SELECT over the views and tables `GET /api/v0/schema` lists, run as its reader with
     /// each of its parameters bound; the views read the run's range, which scry sends as the
     /// settings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor's rows name a `value`
     /// column, and a `samples` column when it has a minimum count.
@@ -928,8 +927,7 @@ pub(crate) struct QueryAnswerBody {
     /// `Nullable`, `LowCardinality` or `Array`, is its bytes as lowercase hex, as an `event_id`
     /// reads everywhere else; any other string's bytes that aren't UTF-8 read as U+FFFD.
     pub(crate) rows: Vec<Vec<serde_json::Value>>,
-    /// Whether rows past the request's row or byte limit, or an MCP answer's byte budget, were
-    /// dropped.
+    /// Whether rows past the request's row or byte limit were dropped.
     pub(crate) is_truncated: bool,
     /// What ClickHouse reported reading, up to where the answer was cut when it was; null when
     /// it reported nothing.
@@ -1766,18 +1764,6 @@ pub(crate) async fn run_query(
     body: Result<Json<QueryRequest>, JsonRejection>,
 ) -> Result<axum::response::Response, Problem> {
     let request = parse_body(body)?;
-    let (answer, usage) = answer_query(&app, caller, request, runner::PREVIEW_LIMITS).await?;
-    counted::json(&app, usage, answer).await
-}
-
-/// The rows `request`'s query returns for `caller`, within `limits`, and what ClickHouse read
-/// for them: `POST /api/v0/query`'s answer, and MCP's `query_sql`'s.
-pub(crate) async fn answer_query(
-    app: &App,
-    caller: Caller,
-    request: QueryRequest,
-    limits: SqlLimits,
-) -> Result<(QueryAnswerBody, Option<UsageRead>), Problem> {
     let mut errors = query_errors(&request.query);
     errors.extend(group_by_errors(&request.group_by));
     refuse_errors(errors)?;
@@ -1795,10 +1781,10 @@ pub(crate) async fn answer_query(
         return Err(Problem::validation(vec![error]));
     }
     let tenant = app.tenant(caller).await?;
-    let answer = runner::query_answer(app, &source, tenant, range, limits)
+    let answer = runner::query_answer(&app, &source, tenant, range, runner::PREVIEW_LIMITS)
         .await
         .map_err(runner::QueryError::problem)?;
-    Ok((answer.into(), source.usage()))
+    counted::json(&app, source.usage(), QueryAnswerBody::from(answer)).await
 }
 
 /// The metric query to compile to the SQL monitor query that reads the same rows.

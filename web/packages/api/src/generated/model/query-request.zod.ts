@@ -26,7 +26,7 @@ export const QueryRequest = zod.object({
 }).describe('The value of one typed placeholder of a monitor\'s SQL, such as `{repeats:UInt32}`.')).describe('The values of its placeholders, one per name.'),
   "source": zod.enum(['sql']),
   "sql": zod.string().describe('The statement, without a FORMAT clause.')
-}).describe('One ClickHouse SELECT over the views and tables `query_sql` reads, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('What to run: a registry metric or one ClickHouse SELECT.'),
+}).describe('One ClickHouse SELECT over the views and tables `GET /api/v0/schema` lists, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('What to run: a registry metric or one ClickHouse SELECT.'),
   "range_end": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
   "range_start": zod.iso.datetime({"offset":true}).describe('The range\'s start, included.')
 }).describe('A query to run over a range: a monitor editor\'s preview, or the Query page\'s records SQL.')

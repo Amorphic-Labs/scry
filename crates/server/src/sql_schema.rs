@@ -1,5 +1,5 @@
 //! The tables and columns a query's SQL may read, those the site's reader user is granted, for
-//! `POST /api/v0/query` and MCP's `query_sql`.
+//! `POST /api/v0/query`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,8 +43,7 @@ pub(crate) struct SqlColumn {
     pub(crate) name: String,
     /// Its ClickHouse type, such as `LowCardinality(String)`.
     pub(crate) r#type: String,
-    /// What it holds; absent when it has no comment, which keeps the schema within MCP's answer
-    /// budget, since most columns have none.
+    /// What it holds; absent when it has no comment, as most columns have none.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub(crate) comment: Option<String>,

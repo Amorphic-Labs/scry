@@ -10,7 +10,7 @@ import * as zod from 'zod';
 export const SqlSchema = zod.object({
   "tables": zod.array(zod.object({
   "columns": zod.array(zod.object({
-  "comment": zod.string().optional().describe('What it holds; absent when it has no comment, which keeps the schema within MCP\'s answer\nbudget, since most columns have none.'),
+  "comment": zod.string().optional().describe('What it holds; absent when it has no comment, as most columns have none.'),
   "name": zod.string().describe('Its name, as the SQL writes it.'),
   "type": zod.string().describe('Its ClickHouse type, such as `LowCardinality(String)`.')
 }).describe('A column of a table a query\'s SQL may read.')).describe('Its columns, in the table\'s order.'),

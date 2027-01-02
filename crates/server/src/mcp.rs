@@ -1,16 +1,17 @@
-//! The MCP server at `/mcp`: tools for agents over the functions the API's routes call, so a tool
-//! and its route answer alike. Outside the OpenAPI document.
+//! The MCP server at `/mcp`: tools for agents over the reads the API's routes make, in the few
+//! words an agent needs. Outside the OpenAPI document.
 
 mod answer;
-mod changes;
-mod error_groups;
-mod metrics;
-mod monitors;
-mod route_hint;
-mod sessions;
-mod sql;
+mod get_costs;
+mod get_status;
+mod list_failures;
+mod list_sessions;
+mod read_session;
+mod search_messages;
+mod session_row;
+#[cfg(test)]
+mod stored_tests;
 mod tools;
-mod usage;
 
 use std::sync::Arc;
 

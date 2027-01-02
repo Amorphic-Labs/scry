@@ -66,7 +66,7 @@ impl Secrets {
         &self.postgres
     }
 
-    /// The password of ClickHouse's reader user, which MCP's `query_sql` logs in as.
+    /// The password of ClickHouse's reader user, which SQL a person or a monitor wrote runs as.
     pub(crate) const fn clickhouse_reader(&self) -> &Password {
         &self.clickhouse_reader
     }

@@ -6,10 +6,12 @@
 //! (`GET /usage/figures`); and the price history's seed, which the server runs at start.
 
 mod rankings;
+pub(crate) use rankings::work as ranked_work;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::ops::AddAssign;
 use std::sync::Arc;
 
 use axum::Json;
@@ -34,7 +36,7 @@ use super::sessions::{TokenCounts, first_prompt_lines};
 use super::{DEFAULT_PAGE_LIMIT, JsonBody, ListRange, PageParams, Params, PathParams, RangeParams};
 use crate::caller::Caller;
 use crate::counter::UsageRead;
-use crate::metrics::{self, Interface, MetricResponse};
+use crate::metrics::{self, MetricResponse};
 use crate::normalize::run_off_workers;
 use crate::problem::{FieldError, RangeNames};
 use crate::{App, Problem, ProblemKind, Stores};
@@ -1111,22 +1113,6 @@ pub(crate) enum SpendBasis {
     PlanValue,
 }
 
-impl SpendBasis {
-    /// The basis's name in `rank_by` and `basis`, which the app's `basis` search key shares.
-    pub(crate) fn as_str(self) -> &'static str {
-        scry_query::SpendBasis::from(self).as_str()
-    }
-
-    /// The `&basis=` parameter an app link adds for the basis, empty for the total.
-    pub(crate) fn app_param(self) -> String {
-        match self {
-            // The app's money is the total unless its link names another basis.
-            Self::Total => String::new(),
-            Self::Spent | Self::PlanValue => format!("&basis={}", self.as_str()),
-        }
-    }
-}
-
 impl From<SpendBasis> for scry_query::SpendBasis {
     fn from(basis: SpendBasis) -> Self {
         match basis {
@@ -1144,7 +1130,7 @@ pub(crate) struct CostliestLimit(u32);
 
 impl CostliestLimit {
     /// The most a limit may be.
-    const MAX: u32 = 100;
+    pub(crate) const MAX: u32 = 100;
 
     /// The limit.
     pub(crate) const fn get(self) -> u32 {
@@ -1202,8 +1188,23 @@ pub(crate) struct CostByBillingKind {
     pub(crate) unknown: u64,
 }
 
+impl AddAssign<&Self> for CostByBillingKind {
+    fn add_assign(&mut self, other: &Self) {
+        let Self {
+            included,
+            overflow,
+            metered,
+            unknown,
+        } = other;
+        self.included += included;
+        self.overflow += overflow;
+        self.metered += metered;
+        self.unknown += unknown;
+    }
+}
+
 impl CostByBillingKind {
-    fn new(included: u64, overflow: u64, metered: u64, unknown: u64) -> Self {
+    pub(crate) const fn new(included: u64, overflow: u64, metered: u64, unknown: u64) -> Self {
         Self {
             included,
             overflow,
@@ -1247,7 +1248,7 @@ pub(crate) struct SessionCost {
     #[schema(required = true)]
     pub(crate) title: Option<String>,
     /// The first line a person typed into it, for the web app to show in the title's place; null
-    /// when it has a title or no readable prompt, for a subagent, and in every MCP answer.
+    /// when it has a title or no readable prompt, and for a subagent.
     #[schema(required = true)]
     pub(crate) first_prompt: Option<String>,
     /// Its working folder; null when unknown or before its facts are stored.
@@ -1650,7 +1651,7 @@ fn figures_problem(err: &usage_cost::CompileFiguresError) -> Problem {
         usage_cost::Period::Current => RangeNames::RANGE,
         usage_cost::Period::Compared => COMPARED_RANGE,
     };
-    metrics::compile_problem(source, shape, Interface::Api, range)
+    metrics::compile_problem(source, shape, range)
 }
 
 /// What the calls of one day on one model through one harness used.
@@ -1981,9 +1982,9 @@ mod tests {
     #[test]
     fn each_basis_name_is_the_one_rank_by_reads() {
         for rank_by in [SpendBasis::Total, SpendBasis::Spent, SpendBasis::PlanValue] {
+            let name = scry_query::SpendBasis::from(rank_by).as_str();
             assert_eq!(
-                serde_json::from_value::<SpendBasis>(serde_json::json!(rank_by.as_str()))
-                    .expect("a rank_by"),
+                serde_json::from_value::<SpendBasis>(serde_json::json!(name)).expect("a rank_by"),
                 rank_by
             );
         }

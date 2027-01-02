@@ -127,7 +127,14 @@ impl Ranking {
         let mut filters = UsageTotalParams::parse(selection, &app.time_zones)?;
         let table = filters.table.take();
         let mut hasher = DefaultHasher::new();
-        (tenant, range, basis.as_str(), group, &filters).hash(&mut hasher);
+        (
+            tenant,
+            range,
+            scry_query::SpendBasis::from(basis).as_str(),
+            group,
+            &filters,
+        )
+            .hash(&mut hasher);
         let query_hash = hasher.finish();
         let token = if let Some(text) = page {
             let token: PageToken = text.parse().map_err(|_| page_token_problem())?;
@@ -510,7 +517,7 @@ impl Ranking {
     }
 }
 
-pub(super) async fn work(
+pub(crate) async fn work(
     app: &App,
     caller: Caller,
     params: WorkCostsParams,

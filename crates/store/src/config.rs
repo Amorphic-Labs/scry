@@ -33,8 +33,8 @@ pub struct ClickHouseConfig {
     pub user: String,
     /// The generated password.
     pub password: Password,
-    /// The generated password of the site's reader user, `<database>_reader`, which MCP's
-    /// `query_sql` logs in as.
+    /// The generated password of the site's reader user, `<database>_reader`, which SQL
+    /// a person or a monitor wrote runs as.
     pub reader_password: Password,
     /// The generated password of the site's feature reader, `<database>_feature`, which
     /// [`ClickHouse::fetch`](crate::ClickHouse::fetch) logs in as.

@@ -77,7 +77,7 @@ export const Monitor = zod.object({
 }).describe('The value of one typed placeholder of a monitor\'s SQL, such as `{repeats:UInt32}`.')).describe('The values of its placeholders, one per name.'),
   "source": zod.enum(['sql']),
   "sql": zod.string().describe('The statement, without a FORMAT clause.')
-}).describe('One ClickHouse SELECT over the views and tables `query_sql` reads, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('What it reads.'),
+}).describe('One ClickHouse SELECT over the views and tables `GET /api/v0/schema` lists, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('What it reads.'),
   "range_seconds": zod.int().min(1).max(monitorRangeSecondsMax).describe('The range the query reads, ending `delay_seconds` before each run.'),
   "requires_state": zod.union([zod.enum(['working']).describe('Only live runs require the session to be in this state. Backtests ignore it.'),zod.null()]).optional(),
   "setting_key": zod.string().nullable().describe('The harness setting a `setup` monitor is about, as its setting check names it\n(`OTEL_LOG_TOOL_DETAILS`, `otel.log_user_prompt`), whose description the harness gives;\nnull for every other category.'),

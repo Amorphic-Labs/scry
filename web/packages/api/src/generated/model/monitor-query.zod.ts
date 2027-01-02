@@ -24,7 +24,7 @@ export const MonitorQuery = zod.union([zod.object({
 }).describe('The value of one typed placeholder of a monitor\'s SQL, such as `{repeats:UInt32}`.')).describe('The values of its placeholders, one per name.'),
   "source": zod.enum(['sql']),
   "sql": zod.string().describe('The statement, without a FORMAT clause.')
-}).describe('One ClickHouse SELECT over the views and tables `query_sql` reads, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('What a monitor\'s query reads; `source` names it.')
+}).describe('One ClickHouse SELECT over the views and tables `GET /api/v0/schema` lists, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('What a monitor\'s query reads; `source` names it.')
 
 export type MonitorQuery = zod.input<typeof MonitorQuery>;
 export type MonitorQueryOutput = zod.output<typeof MonitorQuery>;

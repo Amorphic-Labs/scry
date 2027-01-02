@@ -155,17 +155,6 @@ impl Problem {
         }
     }
 
-    /// The problem with each field's JSON pointer renamed by `rename`, for a caller that names
-    /// the body's fields otherwise.
-    pub(crate) fn rename_fields(mut self, rename: impl Fn(&str) -> Option<&'static str>) -> Self {
-        for error in &mut self.errors {
-            if let Some(renamed) = rename(&error.field) {
-                renamed.clone_into(&mut error.field);
-            }
-        }
-        self
-    }
-
     /// The answer to a request a store or the tenant resolver failed: the error is logged here,
     /// at warn without its causes so the operator sees it (the error of a failed feature query
     /// names its query id) and no query text reaches the log, and never reaches the caller. A

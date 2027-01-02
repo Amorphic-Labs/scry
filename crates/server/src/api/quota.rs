@@ -1,5 +1,5 @@
-//! quota's endpoints: `GET /quota/route-hint`, which the MCP tool `route_hint` also serves, and
-//! `GET /quota/extra-usage`.
+//! quota's endpoints: `GET /quota/route-hint`, whose logins the MCP tool `get_status` also gives,
+//! and `GET /quota/extra-usage`.
 
 use std::sync::Arc;
 

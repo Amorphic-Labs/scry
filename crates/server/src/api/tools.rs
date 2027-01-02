@@ -10,6 +10,8 @@ use axum::Json;
 use axum::extract::State;
 use chrono::{DateTime, Utc};
 use scry_feature_tools::{self as tools, ErrorGroupRow, FailureKind, ProbeCount};
+use scry_query::TimeRange;
+use scry_schema::SessionId;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -293,12 +295,26 @@ pub(crate) async fn error_groups(
     Params(ErrorGroupsParams { actionable }): Params<ErrorGroupsParams>,
     ListRange(range): ListRange,
 ) -> Result<Json<ErrorGroupList>, Problem> {
+    Ok(Json(
+        read_error_groups(&app, caller, range, actionable, None).await?,
+    ))
+}
+
+/// Reads the error groups of `range`; only those a person would act on with `actionable`, and only
+/// those of `sessions` when given.
+pub(crate) async fn read_error_groups(
+    app: &App,
+    caller: Caller,
+    range: TimeRange,
+    actionable: bool,
+    sessions: Option<&[SessionId]>,
+) -> Result<ErrorGroupList, Problem> {
     // The groups carry their failures' message templates, which are content.
     app.content_reader_tenant(caller).await?;
     let rows = app
         .stores
         .clickhouse
-        .fetch(&tools::error_groups(range, actionable, None))
+        .fetch(&tools::error_groups(range, actionable, sessions))
         .await
         .map_err(Problem::internal)?;
     let tools::ErrorGroupList {
@@ -306,11 +322,11 @@ pub(crate) async fn error_groups(
         is_truncated,
         probe_counts,
     } = tools::ErrorGroupList::from_read(rows);
-    Ok(Json(ErrorGroupList {
+    Ok(ErrorGroupList {
         error_groups: groups.into_iter().map(ErrorGroup::from).collect(),
         is_truncated,
         probe_totals: probe_counts.into_iter().map(ProbeTotal::from).collect(),
-    }))
+    })
 }
 
 #[cfg(test)]

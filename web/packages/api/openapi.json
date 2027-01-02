@@ -8623,7 +8623,7 @@
       },
       "MetricInfo": {
         "type": "object",
-        "description": "One registry metric, as a chart, a monitor or an MCP tool describes it.",
+        "description": "One registry metric, as a chart or a monitor describes it.",
         "required": ["id", "description", "dimensions", "values"],
         "properties": {
           "description": {
@@ -9544,7 +9544,7 @@
           },
           {
             "type": "object",
-            "description": "One ClickHouse SELECT over the views and tables `query_sql` reads, run as its reader with\neach of its parameters bound; the views read the run's range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor's rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.",
+            "description": "One ClickHouse SELECT over the views and tables `GET /api/v0/schema` lists, run as its reader with\neach of its parameters bound; the views read the run's range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor's rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.",
             "required": ["sql", "parameters", "source"],
             "properties": {
               "parameters": {
@@ -10792,7 +10792,7 @@
           },
           "is_truncated": {
             "type": "boolean",
-            "description": "Whether rows past the request's row or byte limit, or an MCP answer's byte budget, were\ndropped."
+            "description": "Whether rows past the request's row or byte limit were dropped."
           },
           "read": {
             "oneOf": [
@@ -11759,7 +11759,7 @@
           },
           "first_prompt": {
             "type": ["string", "null"],
-            "description": "The first line a person typed into it, for the web app to show in the title's place; null\nwhen it has a title or no readable prompt, for a subagent, and in every MCP answer."
+            "description": "The first line a person typed into it, for the web app to show in the title's place; null\nwhen it has a title or no readable prompt, and for a subagent."
           },
           "harness": {
             "type": "string",
@@ -12476,7 +12476,7 @@
           },
           "first_prompt": {
             "type": ["string", "null"],
-            "description": "The first line a person typed into it, for the web app to show in the title's place; null\nwhen it has a title or no readable prompt, for a subagent, and in every MCP answer."
+            "description": "The first line a person typed into it, for the web app to show in the title's place; null\nwhen it has a title or no readable prompt, and for a subagent."
           },
           "git_branch": {
             "type": ["string", "null"],
@@ -12953,7 +12953,7 @@
         "properties": {
           "comment": {
             "type": "string",
-            "description": "What it holds; absent when it has no comment, which keeps the schema within MCP's answer\nbudget, since most columns have none."
+            "description": "What it holds; absent when it has no comment, as most columns have none."
           },
           "name": {
             "type": "string",

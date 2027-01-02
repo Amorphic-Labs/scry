@@ -340,18 +340,11 @@ impl Site {
         });
     }
 
-    fn assert_mcp_tokens(&self, from: &str, to: &str) {
-        let range = format!("from={from}&to={to}");
-        let routed = self.api(&format!("/api/v0/metrics/scry.tokens?{range}&limit=1000"));
-        assert!(
-            routed["next_page_token"].is_null(),
-            "the fixture fits one page"
-        );
+    /// Checks that the MCP tool's totals over a range are the ones `tokens` adds up to.
+    fn assert_mcp_tokens(&self, from: &str, to: &str, tokens: &BTreeMap<TokenSeries, u64>) {
         let request = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "query_metric", "arguments": {
-                "metric_id": "scry.tokens", "from": from, "to": to, "limit": 1000,
-            } },
+            "params": { "name": "get_costs", "arguments": { "from": from, "to": to } },
         });
         let (status, body) = http(
             self.port(5),
@@ -369,9 +362,27 @@ impl Site {
         let answer: Value = serde_json::from_str(&body).expect("MCP answers JSON");
         assert!(answer.get("error").is_none(), "{answer}");
         assert_ne!(answer["result"]["isError"], true, "{answer}");
-        let content = &answer["result"]["structuredContent"];
-        for key in ["dimensions", "values", "series", "next_page_token"] {
-            assert_eq!(content[key], routed[key], "MCP and API {key}");
+        let text = answer["result"]["content"][0]["text"].as_str();
+        let costs: Value = serde_json::from_str(text.expect("a text")).expect("JSON");
+        for (name, kinds) in [
+            ("input", &["input_uncached"][..]),
+            ("cache_read", &["cache_read"]),
+            (
+                "cache_write",
+                &[
+                    "cache_write_5m",
+                    "cache_write_1h",
+                    "cache_write_unspecified",
+                ],
+            ),
+            ("output", &["output"]),
+        ] {
+            let total: u64 = tokens
+                .iter()
+                .filter(|(series, _)| kinds.contains(&series.kind.as_str()))
+                .map(|(_, count)| count)
+                .sum();
+            assert_eq!(costs["total"]["tokens"][name], total, "MCP and API {name}");
         }
     }
 
@@ -1677,7 +1688,7 @@ fn run_harness_fixtures(telemetry: Telemetry) {
                 && site.api("/api/v0/pipeline/links")["units_queued"] == 0
         },
     );
-    site.assert_mcp_tokens(from, to);
+    site.assert_mcp_tokens(from, to, &expected);
     if matches!(telemetry, Telemetry::Enabled) {
         assert_fixture_surfaces(&site, &codex, &expected, &range);
     } else {

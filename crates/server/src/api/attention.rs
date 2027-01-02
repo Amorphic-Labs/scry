@@ -2,7 +2,7 @@
 //! and a person's acknowledgements and mutes of its items.
 
 #[cfg(test)]
-mod stored_tests;
+pub(crate) mod stored_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -944,6 +944,6 @@ pub(crate) async fn list_mutes(
     clippy::disallowed_methods,
     reason = "a person's action takes effect at the current time"
 )]
-fn clock() -> DateTime<Utc> {
+pub(crate) fn clock() -> DateTime<Utc> {
     Utc::now()
 }

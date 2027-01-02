@@ -1,4 +1,4 @@
-//! `GET /api/v0/metrics`, the metric registry the UI and MCP read, and
+//! `GET /api/v0/metrics`, the metric registry the UI reads, and
 //! `GET /api/v0/metrics/{metric_id}`, one registry metric over a time range.
 
 use std::collections::BTreeSet;
@@ -15,7 +15,7 @@ use scry_query::{
     MetricDef, MetricPage, MetricQuery, MetricRow, PAGE_SIZE_MAX, Page, PageSize, QueryShape,
     Registry, TableOrder, TimeRange, TimeZone, TimeZones,
 };
-use scry_schema::{MetricId, ReadStats};
+use scry_schema::MetricId;
 use scry_store::PageRead;
 use serde::de::IntoDeserializer as _;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,6 @@ use utoipa::{IntoParams, ToSchema};
 pub(crate) mod counted;
 
 use crate::caller::Caller;
-use crate::counter::UsageRead;
 use crate::normalize::run_off_workers;
 use crate::problem::RangeNames;
 use crate::{App, Problem, ProblemKind};
@@ -324,7 +323,7 @@ impl MetricList {
     }
 }
 
-/// One registry metric, as a chart, a monitor or an MCP tool describes it.
+/// One registry metric, as a chart or a monitor describes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub(crate) struct MetricInfo {
     /// Its id, such as `scry.tokens`.
@@ -423,65 +422,16 @@ pub(crate) async fn list_metrics(State(app): State<Arc<App>>) -> axum::Json<Metr
         (status = 503, description = "The count is loading or readers are busy. Retry after `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
     )
 )]
+#[instrument(name = "query", skip_all, fields(metric = %metric))]
 pub(crate) async fn metric(
     State(app): State<Arc<App>>,
     caller: Caller,
-    request: MetricRequest,
-) -> Result<axum::response::Response, Problem> {
-    let answer = answer(&app, caller, request, Interface::Api).await?;
-    counted::json(&app, answer.usage, answer.response).await
-}
-
-/// The interface a metric query arrives through, which names its parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Interface {
-    /// `GET /api/v0/metrics/{metric_id}`.
-    Api,
-    /// MCP's `query_metric`.
-    Mcp,
-}
-
-impl Interface {
-    /// What it calls the table's order.
-    const fn table(self) -> &'static str {
-        match self {
-            Self::Api => QueryParam::Order.as_str(),
-            Self::Mcp => "table",
-        }
-    }
-
-    /// What it calls the value a table is ordered by.
-    pub(crate) const fn order(self) -> &'static str {
-        match self {
-            Self::Api => QueryParam::Order.as_str(),
-            Self::Mcp => "table.order",
-        }
-    }
-}
-
-/// A page of a metric's answer and what ClickHouse read for it.
-pub(crate) struct MetricPageAnswer {
-    pub(crate) usage: Option<UsageRead>,
-    /// The page, as the metric route answers it.
-    pub(crate) response: MetricResponse,
-    /// What ClickHouse reported reading; `None` when it reported nothing.
-    pub(crate) read: Option<ReadStats>,
-}
-
-/// Answers one registry metric for `caller`, with the problems worded as `interface` names its
-/// parameters.
-#[instrument(name = "query", skip_all, fields(metric = %request.metric))]
-pub(crate) async fn answer(
-    app: &App,
-    caller: Caller,
-    request: MetricRequest,
-    interface: Interface,
-) -> Result<MetricPageAnswer, Problem> {
-    let MetricRequest {
+    MetricRequest {
         metric,
         query,
         table,
-    } = request;
+    }: MetricRequest,
+) -> Result<axum::response::Response, Problem> {
     let def = app.registry.get(&metric).ok_or_else(|| {
         Problem::detailed(
             ProblemKind::NotFound,
@@ -489,11 +439,11 @@ pub(crate) async fn answer(
         )
     })?;
     let tenant = app.reader_tenant(caller).await?;
-    let problem = |err| compile_problem(&err, &query.shape, interface, RangeNames::RANGE);
-    let (PageRead { page, read }, usage) = match def.source {
+    let problem = |err| compile_problem(&err, &query.shape, RangeNames::RANGE);
+    let (PageRead { page, read: _ }, usage) = match def.source {
         scry_query::MetricSource::Counted(_) => {
             let limit = def.series_limit(&query).map_err(problem)?;
-            let (page, usage) = counted::metric(app, tenant, table, def, &query, limit).await?;
+            let (page, usage) = counted::metric(&app, tenant, table, def, &query, limit).await?;
             (page, Some(usage))
         }
         scry_query::MetricSource::Sql(_) => {
@@ -516,19 +466,14 @@ pub(crate) async fn answer(
         MetricResponse::new(&def, &query, page, usage.map(|read| read.number))
     })
     .await;
-    Ok(MetricPageAnswer {
-        usage,
-        response,
-        read,
-    })
+    counted::json(&app, usage, response).await
 }
 
 /// The 400 problem a query of `shape` the definition refused answers with, naming the parameter
-/// at fault as `interface` spells it, and the range's as `range` names them.
+/// at fault, and the range's as `range` names them.
 pub(crate) fn compile_problem(
     err: &CompileError,
     shape: &QueryShape,
-    interface: Interface,
     range: RangeNames,
 ) -> Problem {
     let detail = match err {
@@ -569,7 +514,7 @@ pub(crate) fn compile_problem(
         ),
         CompileError::UnknownValue { metric, value } => format!(
             "`{}` names `{value}`, but metric `{metric}` has no such value",
-            interface.order()
+            QueryParam::Order.as_str()
         ),
     };
     invalid(detail)
@@ -827,9 +772,9 @@ impl MetricRequest {
         Ok(self)
     }
 
-    /// The `next_page_token` of this request's page cut to its first `kept` series: the token
-    /// of the page that starts at the first series it dropped.
-    pub(crate) fn next_page_token(&self, kept: usize) -> String {
+    /// The continuation used to test a response cut after `kept` series.
+    #[cfg(test)]
+    fn next_page_token(&self, kept: usize) -> String {
         let kept = u64::try_from(kept).expect("a page's series count fits u64");
         PageToken::new(&self.metric, &self.query, self.query.page.offset + kept)
             .with_table(self.table)
@@ -952,7 +897,7 @@ fn parse_request(
     let request = MetricRequest::new(
         metric,
         range,
-        query_shape(bucket, time_zone, table, time_zones, Interface::Api)?,
+        query_shape(bucket, time_zone, table, time_zones)?,
         filters.into_boxed_slice(),
         parse_group_by(&group_by)?,
         limit.unwrap_or_default(),
@@ -972,18 +917,17 @@ pub(crate) fn parse_table(value: &str) -> Result<u64, Problem> {
 
 /// A query's shape from its parts: a series with a bucket, in the first of `time_zones` when no
 /// zone is named, a table with an order, else totals. A zone without a bucket, and a bucket with
-/// an order, are refused, worded as `interface` names them.
-pub(crate) fn query_shape(
+/// an order, are refused.
+fn query_shape(
     bucket: Option<scry_query::CalendarBucket>,
     time_zone: Option<TimeZone>,
     table: Option<TableOrder>,
     time_zones: &TimeZones,
-    interface: Interface,
 ) -> Result<QueryShape, Problem> {
     match (bucket, time_zone, table) {
         (Some(_), _, Some(_)) => Err(invalid(format!(
             "`{}` takes no `bucket`",
-            interface.table()
+            QueryParam::Order.as_str()
         ))),
         (Some(bucket), time_zone, None) => Ok(QueryShape::Series {
             bucket,
@@ -1093,7 +1037,7 @@ pub(crate) fn parse_value(param: &str, value: &str) -> Result<ColumnName, Proble
 }
 
 fn parse_order(value: &str) -> Result<ColumnName, Problem> {
-    parse_value(Interface::Api.order(), value)
+    parse_value(QueryParam::Order.as_str(), value)
 }
 
 fn parse_direction(value: &str) -> Result<SortDirection, Problem> {
@@ -1909,59 +1853,35 @@ mod tests {
 
     #[test]
     fn a_query_the_metric_refuses_is_a_problem_naming_the_parameter() {
-        for (extra, interface, detail) in [
+        for (extra, detail) in [
             (
                 "filter=project:a&group_by=billing",
-                Interface::Api,
-                "`filter` names `project`, but metric `test.calls` has no such dimension",
-            ),
-            (
-                "filter=project:a&group_by=billing",
-                Interface::Mcp,
                 "`filter` names `project`, but metric `test.calls` has no such dimension",
             ),
             (
                 "filter=project:a&group_by=billing&group_by=project",
-                Interface::Api,
                 "`group_by` names `project`, but metric `test.calls` has no such dimension",
             ),
             (
                 "group_by=model",
-                Interface::Api,
-                "`group_by` drops the dimension `billing`, which metric `test.calls` requires",
-            ),
-            (
-                "group_by=",
-                Interface::Mcp,
                 "`group_by` drops the dimension `billing`, which metric `test.calls` requires",
             ),
             (
                 "order=p90_ms",
-                Interface::Api,
                 "`order` names `p90_ms`, but metric `test.calls` has no such value",
             ),
             (
-                "order=p90_ms",
-                Interface::Mcp,
-                "`table.order` names `p90_ms`, but metric `test.calls` has no such value",
-            ),
-            (
                 "bucket=4294967295w",
-                Interface::Api,
                 "`bucket` is wider than the calendar from 1970 to 2106 holds",
             ),
         ] {
             let query = query(extra);
             let err = calls().compile(&query).expect_err(extra);
-            let problem = serde_json::to_value(compile_problem(
-                &err,
-                &query.shape,
-                interface,
-                RangeNames::RANGE,
-            ))
-            .expect("serializes");
+            let problem =
+                serde_json::to_value(compile_problem(&err, &query.shape, RangeNames::RANGE))
+                    .expect("serializes");
             assert_eq!(problem["status"], 400, "{extra}");
-            assert_eq!(problem["detail"], detail, "{extra} {interface:?}");
+            assert_eq!(problem["detail"], detail, "{extra}");
         }
 
         // A day holds 1,440 minutes; two hold more than the most buckets.
@@ -1972,13 +1892,8 @@ mod tests {
         };
         let err = calls().compile(&two_days).expect_err("too many buckets");
         assert_eq!(
-            serde_json::to_value(compile_problem(
-                &err,
-                &two_days.shape,
-                Interface::Api,
-                RangeNames::RANGE,
-            ))
-            .expect("serializes")["detail"],
+            serde_json::to_value(compile_problem(&err, &two_days.shape, RangeNames::RANGE,))
+                .expect("serializes")["detail"],
             "`bucket` cuts the range from `from` to `to` into more than 2000 buckets: widen the \
              bucket or narrow the range"
         );
@@ -1997,13 +1912,8 @@ mod tests {
         };
         let detail = |query: MetricQuery| {
             let err = calls().compile(&query).expect_err("refused");
-            serde_json::to_value(compile_problem(
-                &err,
-                &query.shape,
-                Interface::Api,
-                RangeNames::RANGE,
-            ))
-            .expect("serializes")["detail"]
+            serde_json::to_value(compile_problem(&err, &query.shape, RangeNames::RANGE))
+                .expect("serializes")["detail"]
                 .clone()
         };
         assert_eq!(

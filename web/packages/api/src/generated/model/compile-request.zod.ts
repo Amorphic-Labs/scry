@@ -26,7 +26,7 @@ export const CompileRequest = zod.object({
 }).describe('The value of one typed placeholder of a monitor\'s SQL, such as `{repeats:UInt32}`.')).describe('The values of its placeholders, one per name.'),
   "source": zod.enum(['sql']),
   "sql": zod.string().describe('The statement, without a FORMAT clause.')
-}).describe('One ClickHouse SELECT over the views and tables `query_sql` reads, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('The metric query, as a metric monitor holds it; a SQL query has nothing to compile.')
+}).describe('One ClickHouse SELECT over the views and tables `GET /api/v0/schema` lists, run as its reader with\neach of its parameters bound; the views read the run\'s range, which scry sends as the\nsettings `SQL_scry_from` and `SQL_scry_to`. A threshold monitor\'s rows name a `value`\ncolumn, and a `samples` column when it has a minimum count.')]).describe('The metric query, as a metric monitor holds it; a SQL query has nothing to compile.')
 }).describe('The metric query to compile to the SQL monitor query that reads the same rows.')
 
 export type CompileRequest = zod.input<typeof CompileRequest>;

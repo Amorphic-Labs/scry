@@ -19,9 +19,7 @@ use utoipa::{IntoParams, ToSchema};
 use super::{ListRange, Params, RangeParams};
 use crate::caller::Caller;
 use crate::counter::{Counted, UsageRead};
-use crate::metrics::{
-    Interface, compile_problem, invalid, parse_filter, parse_time_zone, set_once,
-};
+use crate::metrics::{compile_problem, invalid, parse_filter, parse_time_zone, set_once};
 use crate::normalize::run_off_workers;
 use crate::pipeline::{HistoryImport, read_history_import};
 use crate::problem::RangeNames;
@@ -321,7 +319,7 @@ pub(crate) async fn usage_total(
         };
         shape
             .bucket_bound(range)
-            .map_err(|error| compile_problem(&error, &shape, Interface::Api, RangeNames::RANGE))?;
+            .map_err(|error| compile_problem(&error, &shape, RangeNames::RANGE))?;
     }
     let tenant = app.reader_tenant(caller).await?;
     let (counted, read) = UsageRead::start(&app, tenant, params.table)?;

@@ -518,7 +518,7 @@ pub struct ClickHouse {
     /// The site's feature reader on the database. Its profile is read-only and sets the output
     /// format `fetch` decodes, so the client sends no settings of its own.
     feature: Client,
-    /// The site's reader on the database, which MCP's `query_sql` runs as. Like `feature`, it
+    /// The site's reader on the database, which `query_sql` runs as. Like `feature`, it
     /// sends no settings, which its read-only profile would refuse.
     pub(crate) reader: Client,
     /// The tenant the site's readers are pinned to, once read: their profile fixes it, so it can't

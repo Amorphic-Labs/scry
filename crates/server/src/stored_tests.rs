@@ -14,10 +14,14 @@ mod counter;
 mod deletions;
 mod expiry;
 mod forks;
+mod metric_pages;
 mod purge;
 mod rankings;
 mod request;
+mod routes;
+mod sessions;
 mod slow_thresholds;
+mod sql;
 mod status_line;
 mod uncounted;
 
@@ -1728,7 +1732,15 @@ fn app_on(stores: Arc<Stores>, tenant: TenantId) -> Arc<App> {
 
 /// Replaces the local agent's snapshot with the sessions a test observes.
 pub(crate) fn set_states(app: &mut Arc<App>, sessions: &[(&str, scry_schema::SessionState)]) {
-    let table = scry_agent::StateTable {
+    let table = state_table(sessions);
+    Arc::get_mut(app).unwrap().states.tables = watch::Sender::new(Arc::new(table)).subscribe();
+}
+
+/// The sessions in one pass of a test agent.
+pub(crate) fn state_table(
+    sessions: &[(&str, scry_schema::SessionState)],
+) -> scry_agent::StateTable {
+    scry_agent::StateTable {
         number: 1,
         sessions: sessions
             .iter()
@@ -1747,8 +1759,7 @@ pub(crate) fn set_states(app: &mut Arc<App>, sessions: &[(&str, scry_schema::Ses
                 )
             })
             .collect(),
-    };
-    Arc::get_mut(app).unwrap().states.tables = watch::Sender::new(Arc::new(table)).subscribe();
+    }
 }
 
 /// The API's state on `stores`, running no cursors, as `tenant`, with `registry`.

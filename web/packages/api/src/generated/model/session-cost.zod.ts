@@ -64,7 +64,7 @@ export const SessionCost = zod.object({
   "unknown": zod.string()
 }).describe('Exact cost by billing kind in dollars.'),
   "cwd": zod.string().nullable().describe('Its working folder; null when unknown or before its facts are stored.'),
-  "first_prompt": zod.string().nullable().describe('The first line a person typed into it, for the web app to show in the title\'s place; null\nwhen it has a title or no readable prompt, for a subagent, and in every MCP answer.'),
+  "first_prompt": zod.string().nullable().describe('The first line a person typed into it, for the web app to show in the title\'s place; null\nwhen it has a title or no readable prompt, and for a subagent.'),
   "harness": zod.string().describe('The harness that ran it, such as `claude-code`.'),
   "is_deleted": zod.boolean().describe('Whether it was deleted and only its usage was kept, so it has no page, and no title, folder\nor turns.'),
   "llm_call_count": zod.int().min(sessionCostLlmCallCountMin).describe('Its model calls in the range.'),

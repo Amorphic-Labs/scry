@@ -20,7 +20,7 @@ export const queryResultReadOneRowsReadMax = 9007199254740991;
 export const QueryResult = zod.object({
   "column_types": zod.array(zod.string()).describe('Each column\'s ClickHouse type, such as `DateTime64(9, \'UTC\')`, in the order of `columns`:\na metric query\'s dimensions are `String`, `samples` is `UInt64` and `value` is\n`Nullable(Float64)`.'),
   "columns": zod.array(zod.string()).describe('The column names, in the query\'s order: the dimensions a metric query keeps, then\n`samples` and `value`.'),
-  "is_truncated": zod.boolean().describe('Whether rows past the request\'s row or byte limit, or an MCP answer\'s byte budget, were\ndropped.'),
+  "is_truncated": zod.boolean().describe('Whether rows past the request\'s row or byte limit were dropped.'),
   "read": zod.union([zod.object({
   "bytes_read": zod.int().min(queryResultReadOneBytesReadMin).max(queryResultReadOneBytesReadMax).describe('The bytes it read, uncompressed.'),
   "elapsed_ms": zod.int().min(queryResultReadOneElapsedMsMin).max(queryResultReadOneElapsedMsMax).describe('How long it ran, in milliseconds.'),

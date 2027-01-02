@@ -297,7 +297,7 @@ const STUCK: &str = "00000000-0000-4000-8000-00000000001a";
 const CLICKHOUSE_MEMORY: &str = "00000000-0000-4000-8000-00000000000f";
 
 /// Two sessions, as the API spells their ids.
-const SESSION: &str = "000000000000000000000000000000a1";
+pub(crate) const SESSION: &str = "000000000000000000000000000000a1";
 const OTHER_SESSION: &str = "000000000000000000000000000000a2";
 
 /// An alert `insert_alert` writes.
@@ -410,7 +410,7 @@ fn inbox_uri(now: DateTime<Utc>) -> String {
 
 /// The API's state on a database of its own, labelled `label`, as the site's tenant, installed
 /// so it holds its built-in monitors; the database lives as long as the guard returned with it.
-async fn installed_app(label: &str) -> (DedicatedDatabase, Arc<App>) {
+pub(crate) async fn installed_app(label: &str) -> (DedicatedDatabase, Arc<App>) {
     let database = DedicatedDatabase::new(label);
     let TestStores {
         clickhouse,
@@ -437,7 +437,7 @@ async fn installed_app(label: &str) -> (DedicatedDatabase, Arc<App>) {
 /// Writes the inbox's fixture, at `now`: an open wait in `SESSION`, a labelled session, the
 /// stuck monitor's alerts 1 to 6, the second acknowledged before it fired, and an open alert of a
 /// `resource` monitor.
-async fn write_inbox(app: &mut Arc<App>, now: DateTime<Utc>) {
+pub(crate) async fn write_inbox(app: &mut Arc<App>, now: DateTime<Utc>) {
     let tenant = site_tenant();
     let minutes_ago = |minutes: i64| now - TimeDelta::minutes(minutes);
     crate::stored_tests::set_states(
