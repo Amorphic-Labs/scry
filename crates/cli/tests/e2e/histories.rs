@@ -455,19 +455,19 @@ fn the_total_agrees_with_the_histories_even_when_only_a_fork_survives() {
     // The line view drops marked copies. Without the original those calls survive only in
     // the fork's list, which also names the session that first made each request.
     let harness = Harness::ClaudeCode;
-    let history = History::invent(harness, &[Trouble::Fork], 3);
+    let mut history = History::invent(harness, &[Trouble::Fork], 3);
     let [_, fork] = history.files.as_slice() else {
         panic!("original and fork")
     };
     written.append(harness, &fork.path, &fork.bytes, &fork.bytes);
-    let mut line_totals = expected;
-    let original = &history.calls[0].session;
-    for (session, totals) in history.totals() {
+    for totals in history.totals().into_values() {
         expected += totals;
-        if session != original {
-            line_totals += totals;
-            written.totals.insert(stored_id(harness, session), totals);
-        }
+    }
+    history.calls.retain(|call| call.file == 1);
+    written.expect(harness, &history);
+    let mut line_totals = Totals::default();
+    for &totals in written.totals.values() {
+        line_totals += totals;
     }
     written.site.start();
     written.wait_until_read();
