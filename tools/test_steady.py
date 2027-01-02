@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,29 @@ import mistakes
 import steady
 import test_issues
 import test_policy
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/release"))
+import first_attempts
+
+
+class History(unittest.TestCase):
+    @patch("first_attempts.fetch")
+    def test_only_a_displaced_pending_run_leaves_the_window(self, fetch):
+        def run(number, conclusion="cancelled"):
+            return dict(id=number, status="completed", conclusion=conclusion, run_attempt=1,
+                        created_at=number, updated_at=number + 1, head_sha=str(number))
+
+        fetch.side_effect = [
+            {"workflow_runs": [run(6, "success"), run(5), run(4), run(2), run(1, "skipped")]},
+            {"total_count": 0}, {"total_count": 1},
+        ]
+        self.assertEqual(first_attempts.window(), (
+            [(6, "success"), (4, "cancelled"), (2, "cancelled"), (1, "skipped")], [5]))
+
+    @patch("first_attempts.window")
+    def test_a_short_window_cannot_pass(self, window):
+        window.return_value = ([(i, "success") for i in range(49)], [])
+        self.assertTrue(first_attempts.main())
 
 
 class Policy(unittest.TestCase):

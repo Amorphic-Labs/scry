@@ -37,6 +37,8 @@ case "$1 $2" in
         cp "$4" "$STATE/files/" ;;
     "release edit") sed -i 's/true/false/' "$STATE/release" ;;
     "api "*/issues\?*) cat "$STATE/issues.json" | json "$@" ;;
+    "api "*/actions/workflows/ci.yml/runs\?branch=main\&event=push\&per_page=100\&page=1) cat "$STATE/runs.json" ;;
+    "api "*/actions/runs/*/attempts/1) echo '{"status":"completed","conclusion":"failure"}' ;;
     "api "*/deployment-branch-policies) cat "$STATE/branches.json" ;;
     "api "*/environments/*) cat "$STATE/${2##*/}.json" ;;
     "api "*/contents/.github\?ref=*) jq -n --arg sha "$(cat "$STATE/workflows-${2##*=}")" '[{name: "workflows", $sha}]' | json "$@" ;;
@@ -49,18 +51,20 @@ branches() { jq -n '{branch_policies: [$ARGS.positional[] | {name: ., type: "bra
 fresh() {
     rm -rf "$STATE"; mkdir -p "$STATE/files" "$STATE/signed"
     echo '[]' >"$STATE/issues.json"
+    jq -n '{workflow_runs: [range(50) | {id: ., run_attempt: 1, status: "completed", conclusion: "success"}]}' >"$STATE/runs.json"
     touch "$STATE/broken"; echo success >"$STATE/ci"
     echo same | tee "$STATE/workflows-main" >"$STATE/workflows-$GITHUB_SHA"
     branches main
     echo '{"protection_rules":[{"type":"required_reviewers"}],"can_admins_bypass":false}' >"$STATE/release.json"
 }
 # The tests go alike on a runner and here, in any locale.
-unset GITHUB_ACTIONS
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
 export LC_ALL=C GITHUB_SHA=0123456789abcdef GITHUB_REPOSITORY=someone/scry GITHUB_REF=refs/heads/main GITHUB_OUTPUT="$work/output" PUBLISH=true
 
 # A checkout whose README names the version.
 mkdir -p "$work/checkout/deploy/release"
 cp "$here"/*.sh "$work/checkout/deploy/release/"
+cp "$here/first_attempts.py" "$work/checkout/deploy/release/"
 printf 'version = "1.2.3"\n' >"$work/checkout/Cargo.toml"
 echo "https://example.com/scry/v1.2.3/llms-install.md" >"$work/checkout/README.md"
 ready="$work/checkout/deploy/release/ready.sh"
@@ -68,6 +72,15 @@ ready="$work/checkout/deploy/release/ready.sh"
 fresh
 passes "a commit that passed CI behind a guarded environment is ready" "$ready"
 grep -qx "version=1.2.3" "$work/output"
+sed -i '0,/"run_attempt": 1/s//"run_attempt": 2/' "$STATE/runs.json"
+passes "49 passes and one passing rerun" "$ready"
+sed -i '0,/"run_attempt": 1/s//"run_attempt": 2/' "$STATE/runs.json"
+refuses "two passing reruns block publication" "48 of 50" "$ready"
+passes "a dry run records the same first attempts" env PUBLISH=false "$ready"
+grep -q "::warning::cannot verify 49" "$work/out"
+rm "$STATE/runs.json"
+refuses "unavailable history blocks publication" "::error::cannot verify 49" "$ready"
+fresh
 echo '[{"title":"Unsteady test: records a row","number":42}]' >"$STATE/issues.json"
 refuses "an unsteady test blocks publication" "::error::open unsteady test issues: 42" "$ready"
 passes "a dry run reports the blocking issue" env PUBLISH=false "$ready"
