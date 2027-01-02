@@ -7,6 +7,7 @@ pub(crate) mod changes;
 pub(crate) mod pipeline_health;
 pub(crate) mod quota;
 pub(crate) mod sessions;
+pub(crate) mod status_line;
 pub(crate) mod tools;
 pub(crate) mod usage_cost;
 pub(crate) mod usage_total;

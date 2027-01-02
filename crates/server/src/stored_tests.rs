@@ -18,6 +18,7 @@ mod purge;
 mod rankings;
 mod request;
 mod slow_thresholds;
+mod status_line;
 mod uncounted;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1753,6 +1754,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
         activity: crate::api::sessions::activity::Reads::default(),
+        status_line: crate::api::status_line::Shared::default(),
     })
 }
 

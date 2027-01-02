@@ -110,6 +110,57 @@ async fn the_states_endpoint_returns_the_number_and_the_live_state_with_its_word
 }
 
 #[test]
+fn a_session_and_its_subagents_wait_once() {
+    use SessionState::{NeedsApproval, Working};
+    let since = chrono::DateTime::UNIX_EPOCH;
+    let id = |n| SessionId::from_bytes([n; 16]);
+    let asks = |child: Option<u8>| NeedsApproval {
+        since,
+        in_subagent: child.map(id),
+    };
+    let works = Working {
+        since,
+        can_see_approvals: false,
+    };
+    let table = StateTable {
+        number: 1,
+        sessions: [
+            (1, 1, asks(Some(2))),
+            (2, 1, asks(None)),
+            (3, 3, asks(None)),
+            // Its root is no longer in the table.
+            (4, 9, asks(None)),
+            (5, 5, works.clone()),
+            (6, 5, works.clone()),
+            (7, 7, works),
+        ]
+        .into_iter()
+        .map(|(session, root, state)| {
+            let session = scry_agent::LiveSession {
+                harness: HarnessKind::ClaudeCode,
+                native_id: session.to_string().parse().unwrap(),
+                root: id(root),
+                state,
+            };
+            (id(session.native_id.as_str().parse().unwrap()), session)
+        })
+        .collect(),
+    };
+    let listed = scry_pipeline::Listed::default();
+    let caller = Caller(scry_platform::Principal::Local);
+    let shown = |table| SessionStateTable::new(table, String::new(), caller, &listed);
+    let (waiting, unseen) = shown(&table).waiting();
+    let waiting: Vec<_> = waiting
+        .unwrap()
+        .into_values()
+        .map(|s| s.native_id)
+        .collect();
+    assert_eq!(waiting, ["1", "3", "4"]);
+    assert_eq!(unseen, 2);
+    assert!(shown(&StateTable::default()).waiting().0.is_none());
+}
+
+#[test]
 fn withholding_content_hides_the_command_but_preserves_the_work_kind() {
     let mut display = DisplayState::from(&SessionState::OwnWork {
         since: chrono::DateTime::UNIX_EPOCH,

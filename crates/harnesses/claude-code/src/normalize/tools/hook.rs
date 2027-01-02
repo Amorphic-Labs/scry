@@ -83,6 +83,10 @@ pub(crate) fn hook_fact(
     let ids = crate::capture::hook_ids(body);
     let session = ids.session?;
     let payload: Payload = serde_json::from_str(body).ok()?;
+    // A status line runs without scry's hooks, so it is no sign that approvals would be seen.
+    if payload.hook_event_name.as_str() == crate::status_line::STATUS_LINE {
+        return None;
+    }
     let key = id.as_str().parse().ok()?;
     let wait = EventId::derive_in(CoreTable::Wait, OWNER, &[&key]);
     let wakes = if payload.hook_event_name.as_str() == "Stop" {
@@ -215,6 +219,17 @@ mod tests {
         assert_eq!(hook.event, ClaudeCodeToolHookEvent::PreToolUse);
         assert_eq!(hook.tool_call_id, tool_call_id(&native("a")));
         assert!(hook.header.attributes.is_empty());
+    }
+
+    #[test]
+    fn a_status_line_is_no_evidence_that_hooks_see_approvals() {
+        let fact = |event: &str| {
+            let body = format!(r#"{{"hook_event_name":"{event}","session_id":"s-1"}}"#);
+            let id = "h-1".parse().expect("an id");
+            hook_fact(body.as_bytes(), &id, chrono::DateTime::UNIX_EPOCH).is_some()
+        };
+        assert!(fact("SessionStart"));
+        assert!(!fact("StatusLine"));
     }
 
     #[test]

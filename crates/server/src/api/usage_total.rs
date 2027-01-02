@@ -498,7 +498,7 @@ fn verification_lines(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     mod readings;
 
     use super::*;
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(UsageSum::from(sum).cost_usd, "9.007199254740993");
     }
 
-    fn history(start: DateTime<Utc>) -> Counted {
+    pub(crate) fn history(start: DateTime<Utc>) -> Counted {
         let [first, second] = [1, 2].map(|n| SessionId::from_bytes([n; 16]));
         let lists = [first, second].map(|session| {
             let mut list = CallList::new(session);

@@ -18,7 +18,7 @@ use crate::caller::Caller;
 use crate::{App, Problem};
 
 /// How far back a login's latest readings are read: a seven-day window's whole period and a day.
-const READINGS_DAYS: u32 = 8;
+pub(super) const READINGS_DAYS: u32 = 8;
 
 /// How far back an account's extra-usage readings are read: a monthly billing period and a day.
 const EXTRA_USAGE_DAYS: u32 = 32;

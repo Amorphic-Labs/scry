@@ -4501,6 +4501,58 @@
         "security": [{}]
       }
     },
+    "/api/v0/status-line": {
+      "get": {
+        "tags": ["sessions"],
+        "summary": "Reads what a status line shows: who waits, the day's cost and each login's quota.",
+        "description": "The sessions are as of now and the cost is that of the latest count. What the stores are asked\nbeside that is shared by every caller for 5 seconds.",
+        "operationId": "status_line",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "When the person's day began, RFC 3339 with an offset.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is known of each part",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusLine"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`from` isn't a time in the past, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The caller's tenant wasn't resolved",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/tools/error-groups": {
       "get": {
         "tags": ["tools"],
@@ -5743,6 +5795,28 @@
         "description": "Whether a session opened a pull request or only referenced it.",
         "enum": ["opened", "referenced"]
       },
+      "BilledCosts": {
+        "type": "object",
+        "required": ["metered", "overflow", "included", "unknown"],
+        "properties": {
+          "included": {
+            "type": "string",
+            "description": "Covered by a plan, so the cost isn't billed."
+          },
+          "metered": {
+            "type": "string",
+            "description": "Paid per token."
+          },
+          "overflow": {
+            "type": "string",
+            "description": "Past a plan's limit, paid as extra usage or credits."
+          },
+          "unknown": {
+            "type": "string",
+            "description": "No record shows how it is paid."
+          }
+        }
+      },
       "Billing": {
         "type": "object",
         "description": "How a session's provider bills it, from its harness's billing facet.",
@@ -6428,6 +6502,25 @@
         "type": "string",
         "description": "How sensitive a field is.",
         "enum": ["meta", "identity", "content", "secret"]
+      },
+      "DayCost": {
+        "type": "object",
+        "description": "A day's cost at list prices in US dollars, exact to fifteen decimal places.",
+        "required": ["cost_usd", "billing", "is_incomplete"],
+        "properties": {
+          "billing": {
+            "$ref": "#/components/schemas/BilledCosts",
+            "description": "The cost by how it is paid, which adds up to it."
+          },
+          "cost_usd": {
+            "type": ["string", "null"],
+            "description": "Null when calls were made and none has a price."
+          },
+          "is_incomplete": {
+            "type": "boolean",
+            "description": "Whether the cost may leave calls out: one has no price, history is being read or replayed,\nor reading or counting new calls last failed."
+          }
+        }
       },
       "DimensionInfo": {
         "type": "object",
@@ -9708,6 +9801,52 @@
           }
         }
       },
+      "QuotaReading": {
+        "type": "object",
+        "description": "One window's latest reading.",
+        "required": [
+          "harness",
+          "account",
+          "email",
+          "window",
+          "used_percent",
+          "resets_at",
+          "fetched_at"
+        ],
+        "properties": {
+          "account": {
+            "type": ["string", "null"],
+            "description": "The login's account, as the harness names it; null when unknown."
+          },
+          "email": {
+            "type": ["string", "null"],
+            "description": "The account's email, from its OTel calls; null when none names one."
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the provider computed the reading."
+          },
+          "harness": {
+            "type": "string",
+            "description": "The harness, such as `claude-code`."
+          },
+          "resets_at": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "When the window resets; null while it isn't open. Once it has passed, the reading says\nnothing about the period since."
+          },
+          "used_percent": {
+            "type": ["number", "null"],
+            "format": "double",
+            "description": "Its used share, 0 to 100, as the reading has it; null when it holds none."
+          },
+          "window": {
+            "type": "string",
+            "description": "The window, such as `five_hour`."
+          }
+        }
+      },
       "RankingPage": {
         "type": "object",
         "description": "Which rows this response includes from the full ranking.",
@@ -11882,6 +12021,46 @@
         "type": "string",
         "description": "How prominently to show the state.",
         "enum": ["your_turn", "running", "failed", "over"]
+      },
+      "StatusLine": {
+        "type": "object",
+        "description": "What a status line shows. A part that isn't known yet is null.",
+        "required": ["waiting", "unseen_approvals", "today", "quota"],
+        "properties": {
+          "quota": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/QuotaReading"
+            },
+            "description": "The latest reading of each login's windows, by harness, account and window. A login with\nnone in the last 8 days is absent."
+          },
+          "today": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DayCost",
+                "description": "The day's cost."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unseen_approvals": {
+            "type": "integer",
+            "description": "The working sessions that would wait unseen, as nothing reports their approval prompts.",
+            "minimum": 0
+          },
+          "waiting": {
+            "type": ["object", "null"],
+            "description": "The sessions that wait for a person, by id, as `GET /sessions/states` has them. A subagent\nisn't another: its approval or question is its session's state too, and a limit it hit is\nits session's to handle.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LiveSession"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
       },
       "StepDetail": {
         "oneOf": [

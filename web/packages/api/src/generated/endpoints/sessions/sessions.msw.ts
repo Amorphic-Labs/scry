@@ -26,6 +26,7 @@ import type {
   SessionPage,
   SessionStateTable,
   SessionTurnCosts,
+  StatusLine,
   TimelinePage,
   ToolContent
 } from '../../model';
@@ -41,12 +42,13 @@ import {
   getSearchResponseMock,
   getSessionStatesResponseMock,
   getSessionsResponseMock,
+  getStatusLineResponseMock,
   getTimelineResponseMock,
   getToolContentResponseMock,
   getTurnCostsResponseMock
 } from './sessions.faker.ts';
 
-export { getBucketsResponseMock, getRepositoriesResponseMock, getSessionsResponseMock, getSearchResponseMock, getListSessionsResponseMock, getSessionStatesResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock } from './sessions.faker.ts';
+export { getBucketsResponseMock, getRepositoriesResponseMock, getSessionsResponseMock, getSearchResponseMock, getListSessionsResponseMock, getSessionStatesResponseMock, getGetSessionResponseMock, getCallRequestResponseMock, getMessagesResponseMock, getRevealSecretsResponseMock, getTimelineResponseMock, getToolContentResponseMock, getTurnCostsResponseMock, getStatusLineResponseMock } from './sessions.faker.ts';
 
 
 export const getBucketsMockHandler = (overrideResponse?: ActivityBuckets | ((info: Parameters<HttpResponseResolver>[0]) => Promise<ActivityBuckets> | ActivityBuckets), options?: RequestHandlerOptions) => {
@@ -204,6 +206,18 @@ export const getTurnCostsMockHandler = (overrideResponse?: SessionTurnCosts | ((
       })
   }, options)
 }
+
+export const getStatusLineMockHandler = (overrideResponse?: StatusLine | ((info: Parameters<HttpResponseResolver>[0]) => Promise<StatusLine> | StatusLine), options?: RequestHandlerOptions) => {
+  return http.get('*/api/v0/status-line', async (info: Parameters<HttpResponseResolver>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getStatusLineResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
 export const getSessionsMock = () => [
   getBucketsMockHandler(),
   getRepositoriesMockHandler(),
@@ -217,5 +231,6 @@ export const getSessionsMock = () => [
   getRevealSecretsMockHandler(),
   getTimelineMockHandler(),
   getToolContentMockHandler(),
-  getTurnCostsMockHandler()
+  getTurnCostsMockHandler(),
+  getStatusLineMockHandler()
 ]

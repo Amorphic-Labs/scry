@@ -32,6 +32,7 @@ import {
   SessionPage,
   SessionStateTable,
   SessionTurnCosts,
+  StatusLine,
   TimelinePage,
   ToolContent
 } from '../../model';
@@ -47,6 +48,7 @@ import type {
   SearchParams,
   SecretSource,
   SessionsParams,
+  StatusLineParams,
   TimelineParams
 } from '../../model';
 
@@ -1965,6 +1967,138 @@ export function useTurnCosts<TData = Awaited<ReturnType<typeof turnCosts>>, TErr
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getTurnCostsQueryOptions(sessionId,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type statusLineResponse200 = {
+  data: StatusLine
+  status: 200
+}
+
+export type statusLineResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type statusLineResponse500 = {
+  data: Problem
+  status: 500
+}
+
+export type statusLineResponseSuccess = (statusLineResponse200) & {
+  headers: Headers;
+};
+export type statusLineResponseError = (statusLineResponse400 | statusLineResponse500) & {
+  headers: Headers;
+};
+
+export const getStatusLineUrl = (params: StatusLineParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v0/status-line?${stringifiedParams}` : `/api/v0/status-line`
+}
+
+/**
+ * The sessions are as of now and the cost is that of the latest count. What the stores are asked
+ * beside that is shared by every caller for 5 seconds.
+ * @summary Reads what a status line shows: who waits, the day's cost and each login's quota.
+ */
+export const statusLine = async (params: StatusLineParams, options?: Parameters<typeof apiFetch>[1]): Promise<statusLineResponseSuccess> => {
+
+  return apiFetch<statusLineResponseSuccess>(getStatusLineUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+    ,
+    schema: StatusLine
+  }
+);}
+
+
+
+
+
+export const getStatusLineQueryKey = (params?: StatusLineParams,) => {
+    return [
+    `/api/v0/status-line`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getStatusLineQueryOptions = <TData = Awaited<ReturnType<typeof statusLine>>, TError = ErrorType<Problem>>(params: StatusLineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof statusLine>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStatusLineQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof statusLine>>> = ({ signal }) => statusLine(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof statusLine>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type StatusLineQueryResult = NonNullable<Awaited<ReturnType<typeof statusLine>>>
+export type StatusLineQueryError = ErrorType<Problem>
+
+
+export function useStatusLine<TData = Awaited<ReturnType<typeof statusLine>>, TError = ErrorType<Problem>>(
+ params: StatusLineParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof statusLine>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof statusLine>>,
+          TError,
+          Awaited<ReturnType<typeof statusLine>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useStatusLine<TData = Awaited<ReturnType<typeof statusLine>>, TError = ErrorType<Problem>>(
+ params: StatusLineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof statusLine>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof statusLine>>,
+          TError,
+          Awaited<ReturnType<typeof statusLine>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useStatusLine<TData = Awaited<ReturnType<typeof statusLine>>, TError = ErrorType<Problem>>(
+ params: StatusLineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof statusLine>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Reads what a status line shows: who waits, the day's cost and each login's quota.
+ */
+
+export function useStatusLine<TData = Awaited<ReturnType<typeof statusLine>>, TError = ErrorType<Problem>>(
+ params: StatusLineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof statusLine>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getStatusLineQueryOptions(params,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

@@ -4186,6 +4186,52 @@ fn the_usage_caches_extra_usage_flags_say_why_it_is_off() {
 }
 
 #[test]
+fn a_status_line_writes_one_sample_per_window_when_it_was_received() {
+    let body = |limits: Value| {
+        json!({
+            "hook_event_name": "StatusLine", "session_id": "s-1", "account_uuid": ACCOUNT_UUID,
+            "rate_limits": limits,
+        })
+        .to_string()
+    };
+    let limits = json!({
+        "five_hour": { "used_percentage": 42.9, "resets_at": 1_793_650_000 },
+        "seven_day": { "used_percentage": 7, "resets_at": 1_794_000_000 },
+    });
+    let samples: Vec<_> = rows(&[hook(&body(limits), "h-1", received())])
+        .into_iter()
+        .map(|row| match row {
+            CoreRow::QuotaSample(sample) => sample,
+            row => panic!("another row: {row:?}"),
+        })
+        .collect();
+    let windows: Vec<_> = samples
+        .iter()
+        .map(|sample| (sample.window.as_str(), sample.used_basis_points))
+        .collect();
+    assert_eq!(
+        windows,
+        [("five_hour", Some(4200)), ("seven_day", Some(700))],
+        "rounded down"
+    );
+    for sample in &samples {
+        assert_eq!(sample.fetched_at, received());
+        assert_eq!(sample.account.as_deref(), Some(ACCOUNT_UUID));
+        assert_eq!(
+            sample.session_id,
+            Some(session_id(&"s-1".parse().expect("an id")))
+        );
+        assert_eq!(sample.source, scry_schema::QuotaSource::StatusLine);
+    }
+    assert_eq!(
+        samples[0].resets_at.map(|at| at.timestamp()),
+        Some(1_793_650_000)
+    );
+    let none = hook(&body(json!({})), "h-2", received());
+    assert_eq!(skip_rule(&none), Some("no_quota_window"));
+}
+
+#[test]
 fn a_usage_cache_without_a_window_is_skipped_as_no_quota_window() {
     let body = json!({ "fetchedAtMs": 1_793_638_800_000_i64, "utilization": {} });
     let empty = log_record(QUOTA, &body.to_string(), &[], received());

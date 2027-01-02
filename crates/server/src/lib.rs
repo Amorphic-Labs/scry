@@ -156,6 +156,7 @@ use crate::sign_in::SignInScheme;
         api::sessions::activity::sessions,
         api::sessions::activity::repositories,
         states::session_states,
+        api::status_line::status_line,
         api::sessions::get_session,
         api::sessions::timeline,
         api::sessions::turn_cost::turn_costs,
@@ -796,6 +797,7 @@ pub async fn run(
         pending_reprice: PendingReprice::default(),
         backtests: Semaphore::new(1),
         activity: crate::api::sessions::activity::Reads::default(),
+        status_line: api::status_line::Shared::default(),
     });
     // Before the sweep and expiry, which would queue the same purges, and the monitors, which would
     // match what is about to go.
@@ -1352,6 +1354,8 @@ pub(crate) struct App {
     pub(crate) backtests: Semaphore,
     /// Activity summaries currently being computed for dashboard readers.
     activity: api::sessions::activity::Reads,
+    /// What the answers to status lines share.
+    status_line: api::status_line::Shared,
 }
 
 impl App {
@@ -1416,6 +1420,7 @@ fn api_routes() -> Router<Arc<App>> {
         .route("/api/v0/metrics/{metric_id}", get(metrics::metric))
         .route("/api/v0/live", get(live::live))
         .route("/api/v0/sessions/states", get(states::session_states))
+        .route("/api/v0/status-line", get(api::status_line::status_line))
         .route(
             "/api/v0/monitors",
             get(monitors::list_monitors).post(monitors::create_monitor),

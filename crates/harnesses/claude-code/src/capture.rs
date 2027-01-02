@@ -45,7 +45,7 @@ pub(crate) fn config_dir() -> RootSpec {
 }
 
 /// The folder holding `.claude.json`: `CLAUDE_CONFIG_DIR`, else the home folder itself.
-fn global_config_dir() -> RootSpec {
+pub(crate) fn global_config_dir() -> RootSpec {
     RootSpec {
         env: CONFIG_DIR_ENV.into(),
         default: PathBuf::new(),

@@ -1,5 +1,6 @@
 //! Hook payloads to turn ends (`Stop`, `StopFailure`), which the transcript reports too, and
-//! session ends (`SessionEnd`, `SubagentStop`), which hooks own.
+//! session ends (`SessionEnd`, `SubagentStop`), which hooks own, and the quota Claude Code hands
+//! its status line command.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use super::{owner, session_id, turn_id};
 use crate::capture::lenient;
 use crate::normalize::Identity;
 use crate::normalize::inventory::{CONVERSATION_HOOK, HOOK_KINDS};
+use crate::status_line::{self, STATUS_LINE};
 
 /// Maps the hooks that end a turn or a session, the hook kinds this module reads.
 pub(crate) struct HookNormalizer(Identity);
@@ -49,7 +51,13 @@ struct Payload {
 }
 
 /// The hook events this normalizer maps: [`HookName`]'s variants but `Other`.
-pub(crate) const READ_HOOKS: [&str; 4] = ["Stop", "StopFailure", "SessionEnd", "SubagentStop"];
+pub(crate) const READ_HOOKS: [&str; 5] = [
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
+    "SubagentStop",
+    STATUS_LINE,
+];
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 enum HookName {
@@ -57,6 +65,7 @@ enum HookName {
     StopFailure,
     SessionEnd,
     SubagentStop,
+    StatusLine,
     #[serde(other)]
     Other,
 }
@@ -140,9 +149,19 @@ impl Normalizer for HookNormalizer {
                 // `SubagentStop` always names its agent.
                 None => return MapOutcome::Malformed,
             },
+            (HookName::StatusLine, _, Some(run)) => {
+                let Ok(line) = serde_json::from_str::<status_line::Record<'_>>(&log.body) else {
+                    return MapOutcome::Malformed;
+                };
+                let rows = super::quota::status_line_samples(record, &line, run, at);
+                return MappedRows::new(rows).map_or(
+                    MapOutcome::Skipped(super::quota::NO_QUOTA_WINDOW),
+                    MapOutcome::Mapped,
+                );
+            }
             // scry's capture hook names every run.
             (HookName::Stop | HookName::StopFailure, Some(_), None)
-            | (HookName::SessionEnd | HookName::SubagentStop, _, None) => {
+            | (HookName::SessionEnd | HookName::SubagentStop | HookName::StatusLine, _, None) => {
                 return MapOutcome::Malformed;
             }
             (HookName::Stop | HookName::StopFailure, None, _) => {

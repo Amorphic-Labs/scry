@@ -102,6 +102,8 @@ struct Tables {
     deletions: u64,
     changes: Changes,
     counting: bool,
+    /// Whether the last count failed, so the current one is older than it should be.
+    has_failed: bool,
     state: Option<UsageState>,
     // The last store revision for which this process received the changes in order.
     joined: i64,
@@ -430,6 +432,10 @@ impl Counter {
         tables.counting || !tables.changes.is_empty()
     }
 
+    pub(crate) fn has_failed(&self) -> bool {
+        self.tables.lock().expect("counter panicked").has_failed
+    }
+
     /// Recheck the selected number after the read. Even a pinned read must observe
     /// purges on other servers, and an old table must never claim to be caught up.
     pub(crate) fn check_read(
@@ -475,7 +481,10 @@ impl Counter {
                 ));
                 if let Err(error) = result {
                     tracing::warn!(%tenant, %error, "cannot count usage");
-                    counter.tables.lock().expect("counter panicked").counting = true;
+                    let mut tables = counter.tables.lock().expect("counter panicked");
+                    tables.counting = true;
+                    tables.has_failed = true;
+                    drop(tables);
                     // The stores include every drained batch. Start over on the next tick.
                     inputs = Inputs::default();
                 }
@@ -604,6 +613,7 @@ impl Counter {
                 tables.recent.push_back((monotonic_now() + KEEP, old));
             }
             tables.counting = false;
+            tables.has_failed = false;
             tables.state = state;
         }
     }

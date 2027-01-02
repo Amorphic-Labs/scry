@@ -1,6 +1,6 @@
 //! The local agent's numbered snapshots and the changes between them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::Json;
@@ -30,7 +30,7 @@ pub(crate) struct SessionStateTable {
 }
 
 #[derive(Serialize, ToSchema)]
-struct LiveSession {
+pub(crate) struct LiveSession {
     harness: String,
     native_id: String,
     root: String,
@@ -98,6 +98,43 @@ pub(crate) fn visible(
 }
 
 impl SessionStateTable {
+    /// The table as of now, as `caller` may see it.
+    pub(crate) fn now(app: &App, tenant: TenantId, caller: Caller) -> Self {
+        // Capture the feed position first. A racing change can repeat, but cannot be missed.
+        let last_event_id = app.live.latest_id().to_string();
+        let table = if tenant == app.states.0 {
+            Arc::clone(&app.states.1.borrow())
+        } else {
+            Arc::default()
+        };
+        Self::new(&table, last_event_id, caller, &app.deletions.listed())
+    }
+
+    /// The sessions a person started that wait for them, `None` before the first pass, and how
+    /// many work with approvals nothing reports. A subagent isn't another: its approval or
+    /// question is its session's state too, and a limit it hit is its session's to handle.
+    pub(crate) fn waiting(mut self) -> (Option<BTreeMap<String, LiveSession>>, usize) {
+        let roots: BTreeSet<_> = self.sessions.keys().cloned().collect();
+        let unseen = self.sessions.values().filter(|session| {
+            let state = &session.state.state;
+            matches!(
+                state,
+                SessionState::Working {
+                    can_see_approvals: false,
+                    ..
+                }
+            )
+        });
+        let unseen = unseen
+            .map(|session| &session.root)
+            .collect::<BTreeSet<_>>()
+            .len();
+        self.sessions.retain(|id, session| {
+            session.state.needs_person && (session.root == *id || !roots.contains(&session.root))
+        });
+        ((self.number > 0).then_some(self.sessions), unseen)
+    }
+
     fn new(
         table: &StateTable,
         last_event_id: String,
@@ -147,19 +184,7 @@ pub(crate) async fn session_states(
     caller: Caller,
 ) -> Result<Json<SessionStateTable>, Problem> {
     let tenant = app.tenant(caller).await?;
-    // Capture the feed position first. A racing change can repeat, but cannot be missed.
-    let last_event_id = app.live.latest_id().to_string();
-    let table = if tenant == app.states.0 {
-        Arc::clone(&app.states.1.borrow())
-    } else {
-        Arc::default()
-    };
-    Ok(Json(SessionStateTable::new(
-        &table,
-        last_event_id,
-        caller,
-        &app.deletions.listed(),
-    )))
+    Ok(Json(SessionStateTable::now(&app, tenant, caller)))
 }
 
 pub(crate) fn start(

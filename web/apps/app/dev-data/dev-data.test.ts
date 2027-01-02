@@ -42,6 +42,7 @@ import {
   SessionTurnCosts,
   SharedAccounts,
   SqlSchema,
+  StatusLine,
   TimelinePage,
   ToolContent,
   UncountedList,
@@ -119,6 +120,7 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
   return [
     ["/api/v0/health", Health],
     ["/api/v0/sessions/states", SessionStateTable],
+    [`/api/v0/status-line?from=${new Date(NOW_MS - DAY_MS).toISOString()}`, StatusLine],
     ["/api/v0/metrics", MetricList],
     ...metricReads,
     ["/api/v0/schema", SqlSchema],

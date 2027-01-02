@@ -538,13 +538,16 @@ const CURSOR_EVENTS: [&str; 6] = [
 ];
 
 /// The hook payloads' kinds: the hook events `scry hook claude-code` runs on
-/// (`capture/plan.rs` `HOOK_EVENTS`). The conversation module reads the hooks it maps (the ends),
+/// (`capture/plan.rs` `HOOK_EVENTS`) and the status line's record. The conversation module reads the hooks it maps (the ends),
 /// and the tools module every other, whose payload times a tool call, starts a permission wait or
 /// writes nothing. Recognized Cursor payloads are counted separately and skipped.
 pub(crate) static HOOK_KINDS: LazyLock<Arc<StreamInventory>> = LazyLock::new(|| {
     let conversation = id(CONVERSATION_HOOK);
     let tools = id(TOOLS_HOOK);
-    let kinds = crate::capture::HOOK_EVENTS.map(|hook| {
+    let events = crate::capture::HOOK_EVENTS
+        .into_iter()
+        .chain([crate::status_line::STATUS_LINE]);
+    let kinds = events.map(|hook| {
         let reader = if READ_HOOKS.contains(&hook) {
             &conversation
         } else {
@@ -559,8 +562,8 @@ pub(crate) static HOOK_KINDS: LazyLock<Arc<StreamInventory>> = LazyLock::new(|| 
         RawTable::Logs,
         stream(crate::HOOK),
         hook_kind,
-        tools,
-        kinds.into_iter().chain(
+        tools.clone(),
+        kinds.chain(
             CURSOR_EVENTS
                 .map(|event| (cursor_hook_kind(event), KindDeclaration::Skip(CURSOR_HOOK))),
         ),
@@ -1798,6 +1801,21 @@ mod tests {
             hook_payload(
                 "UserPromptSubmit",
                 json!({ "prompt": "Go on.", "source": "poll_event" }),
+            ),
+            hook(
+                &json!({
+                    "hook_event_name": "StatusLine", "session_id": "s-1", "account_uuid": "a-1",
+                    "rate_limits": {
+                        "five_hour": { "used_percentage": 42.9, "resets_at": 1_793_650_000 },
+                        "spend_limit": {
+                            "used_percentage": 1, "resets_at": 1_794_000_000, "used_usd": 1,
+                            "limit_usd": 100, "period": "monthly",
+                        },
+                    },
+                })
+                .to_string(),
+                "h-extra",
+                received(),
             ),
         ]
     }

@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use super::owner;
 use crate::normalize::Identity;
 use crate::normalize::inventory::{CONVERSATION_QUOTA, QUOTA_KINDS};
+use crate::status_line;
 
 /// Maps each cache snapshot the quota source emits; one that doesn't parse is malformed.
 pub(crate) struct QuotaNormalizer(Identity);
@@ -138,8 +139,49 @@ impl Normalizer for QuotaNormalizer {
     }
 }
 
+/// The rows of status line run `run`'s record `line`, one per window. Its figures carry no time, so
+/// `received_at` is the fetch time: the answer they came with is no newer.
+pub(super) fn status_line_samples(
+    record: RowContext<'_>,
+    line: &status_line::Record<'_>,
+    run: &NativeId,
+    received_at: DateTime<Utc>,
+) -> Vec<CoreRow> {
+    let sample = |window: status_line::Window| {
+        let name: NativeId = window
+            .name
+            .as_str()
+            .parse()
+            .expect("a window name is a native id");
+        let event_id = EventId::derive_in(CoreTable::QuotaSample, owner(), &[&name, run]);
+        CoreRow::QuotaSample(Box::new(QuotaSampleRow {
+            header: record.header(event_id, received_at, BTreeMap::new()),
+            harness: super::KIND.clone(),
+            session_id: Some(super::session_id(&line.session_id)),
+            account: line.account_uuid.as_ref().map(|id| id.as_str().into()),
+            window: window.name,
+            window_minutes: None,
+            used_basis_points: Some(window.used_percent * 100),
+            resets_at: Some(window.resets_at),
+            fetched_at: received_at,
+            source: QuotaSource::StatusLine,
+            claude_code_extra_usage_used_cents: None,
+            claude_code_extra_usage_is_enabled: None,
+            claude_code_extra_usage_disabled_reason: None,
+            claude_code_extra_usage_is_spend_limit_reached: None,
+            claude_code_extra_usage_is_user_disabled: None,
+            claude_code_extra_usage_monthly_limit_cents: None,
+            claude_code_extra_usage_currency: None,
+            codex_is_ordinary_usage_allowed: None,
+            codex_plan_type: None,
+            codex_has_credits: None,
+        }))
+    };
+    line.windows().into_iter().map(sample).collect()
+}
+
 /// A usage cache that holds no window, as for a login without a subscription.
-const NO_QUOTA_WINDOW: SkipRule = SkipRule {
+pub(super) const NO_QUOTA_WINDOW: SkipRule = SkipRule {
     name: RuleName::new("no_quota_window"),
     source: "Claude Code 2.1.312's usage cache holds a window object in `utilization` per limit \
              the account has",

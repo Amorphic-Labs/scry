@@ -7,6 +7,7 @@ mod link;
 mod live;
 mod normalize;
 mod request_hash;
+pub mod status_line;
 
 #[cfg(any(test, feature = "test-util"))]
 pub use capture::fixture;
@@ -22,7 +23,7 @@ use scry_pipeline::{
 pub(crate) const TRANSCRIPT: &str = "claude-code.transcript";
 /// OTLP logs, spans and metrics.
 pub(crate) const OTEL: &str = "claude-code.otel";
-/// Hook payloads.
+/// Hook payloads, and the quota Claude Code hands its status line command.
 pub(crate) const HOOK: &str = "claude-code.hook";
 /// Quota samples from `~/.claude.json` and the usage request.
 pub(crate) const QUOTA: &str = "claude-code.quota";

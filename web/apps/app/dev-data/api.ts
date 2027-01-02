@@ -22,6 +22,7 @@ import type {
   SessionListItem,
   LiveSession,
   SettleLoopHealth,
+  StatusLine,
   Tightness,
   UncountedRecord,
   UnreadPath,
@@ -239,6 +240,7 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
     },
   ],
   ["GET", /^\/api\/v0\/sessions$/, sessionPage],
+  ["GET", /^\/api\/v0\/status-line$/, statusLine],
   [
     "GET",
     /^\/api\/v0\/sessions\/states$/,
@@ -2635,16 +2637,63 @@ function extraUsage(world: World): ExtraUsage {
   };
 }
 
-function routeHint({ world, url }: RouteInput): { body: RouteHint } {
-  const wanted = url.searchParams.get("harness");
+function latestReadings(world: World): Fact[] {
   const latest = new Map<string, Fact>();
   for (const fact of world.quotaFacts) {
-    const key = `${fact.dims["account"] ?? ""}/${fact.dims["window"] ?? ""}`;
+    const key = JSON.stringify([fact.dims["harness"], fact.dims["account"], fact.dims["window"]]);
     const previous = latest.get(key);
     if (previous === undefined || fact.tsMs >= previous.tsMs) latest.set(key, fact);
   }
+  return [...latest.values()];
+}
+
+function statusLine({ world, url }: RouteInput): HandlerResult {
+  const from = Date.parse(url.searchParams.get("from") ?? "");
+  if (!(from <= world.nowMs)) {
+    return {
+      status: 400,
+      body: problem(400, "Invalid request", "/problems/invalid-request", null),
+    };
+  }
+  const facts = world.callFacts.filter((fact) => fact.tsMs >= from && fact.tsMs <= world.nowMs);
+  const total = usageSum(facts);
+  const paid = (kind: string) =>
+    usageSum(facts.filter((fact) => (fact.dims["billing_kind"] ?? "unknown") === kind)).cost_usd;
+  return {
+    body: {
+      // All running sessions in the synthetic state table are working with visible approvals.
+      waiting: {},
+      unseen_approvals: 0,
+      today: {
+        cost_usd:
+          total.unpriced_line_count > 0 && Number(total.cost_usd) === 0 ? null : total.cost_usd,
+        billing: {
+          metered: paid("metered"),
+          overflow: paid("overflow"),
+          included: paid("included"),
+          unknown: paid("unknown"),
+        },
+        is_incomplete: total.unpriced_line_count > 0 || historyImport(world).is_importing,
+      },
+      quota: latestReadings(world)
+        .filter((fact) => fact.tsMs >= world.nowMs - 8 * 24 * HOUR_MS)
+        .map((fact) => ({
+          harness: fact.dims["harness"] ?? "claude-code",
+          account: fact.dims["account"] ?? null,
+          email: fact.dims["email"] ?? null,
+          window: fact.dims["window"] ?? "seven_day",
+          used_percent: fact.values["used_percent"] ?? null,
+          resets_at: tightness(world, fact).resets_at,
+          fetched_at: iso(fact.tsMs),
+        })),
+    } satisfies StatusLine,
+  };
+}
+
+function routeHint({ world, url }: RouteInput): { body: RouteHint } {
+  const wanted = url.searchParams.get("harness");
   const byAccount = new Map<string, Fact[]>();
-  for (const fact of latest.values()) {
+  for (const fact of latestReadings(world)) {
     const account = fact.dims["account"] ?? "";
     byAccount.set(account, [...(byAccount.get(account) ?? []), fact]);
   }

@@ -2250,6 +2250,9 @@ const HOOK_EXECUTION_COMPLETE_EVENT: &[Field] = &[
 ///
 /// On a hook scry doesn't capture, which is a bug in the inventory.
 pub(super) fn hook(event: &str) -> Box<[Field]> {
+    if event == crate::status_line::STATUS_LINE {
+        return STATUS_LINE.into();
+    }
     let own: &[&[Field]] = match event {
         "Stop" => &[MODEL_HOOK, STOP_HOOK],
         "SubagentStop" => &[MODEL_HOOK, STOP_HOOK, SUBAGENT_STOP_HOOK],
@@ -2269,6 +2272,24 @@ pub(super) fn hook(event: &str) -> Box<[Field]> {
     };
     [&[HOOK_COMMON], own].concat().concat().into()
 }
+
+/// The fields of the record of a status line run (`status_line.rs`). `rate_limits` is a keyed
+/// object whose keys are window names.
+const STATUS_LINE: &[Field] = &[
+    Field::dropped("hook_event_name", "the record's kind"),
+    Field::column("session_id", "core_quota_sample.session_id"),
+    Field::column("account_uuid", "core_quota_sample.account"),
+    Field::keyed("rate_limits"),
+    Field::column(
+        "rate_limits.*.used_percentage",
+        "core_quota_sample.used_basis_points",
+    ),
+    Field::column("rate_limits.*.resets_at", "core_quota_sample.resets_at"),
+    // A gateway's spend limit, a window in dollars.
+    Field::gap("rate_limits.*.used_usd", "core_quota_sample.used_minor"),
+    Field::gap("rate_limits.*.limit_usd", "core_quota_sample.limit_minor"),
+    Field::gap("rate_limits.*.period", "core_quota_sample.window"),
+];
 
 /// The fields every hook payload carries. Its ids place the row it writes, a tool hook time, a
 /// wait, a turn end or a session end, declared here under the tool hook time's columns; a payload

@@ -71,6 +71,8 @@ string_enum! {
     pub enum QuotaSource {
         /// Claude Code's `cachedUsageUtilization` in `~/.claude.json`.
         CachedUsage => "cached_usage",
+        /// The figures Claude Code hands its status line command.
+        StatusLine => "status_line",
         /// Claude Code's usage request.
         UsageRequest => "usage_request",
         /// A Claude Code SDK stream's `rate_limit_event`.
