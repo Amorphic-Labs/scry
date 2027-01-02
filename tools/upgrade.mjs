@@ -81,7 +81,10 @@ async function run(browser, scenario) {
       method, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
       headers: { "Content-Type": "application/json", ...(key && { Authorization: "Bearer " + key }) },
     });
-    if (status) return assert.equal(response.status, status, path);
+    if (status) {
+      await response.body?.cancel();
+      return assert.equal(response.status, status, path);
+    }
     if (!response.ok) throw Error(`${path} ${response.status}: ${await response.text()}`);
     return response.json();
   }
@@ -205,12 +208,25 @@ async function run(browser, scenario) {
     await page.goto(url + "/query");
     await page.getByRole("region", { name: "Recent queries" }).getByText("SELECT 17").first().waitFor();
     await page.close();
+    await checkPages(detail);
+    console.log(scenario, "verified", Object.keys(actual).length, "sessions and settings");
+  }
+
+  async function checkPages(detail) {
+    await api("live", undefined, "GET", 200);
+    const { items } = await api(detail + "/timeline");
+    const step = kind => items.find(row => row.detail.kind === kind).id;
+    await api(detail + "/llm-calls/" + step("llm_call") + "/request");
+    await api(detail + "/tools/" + step("tool_call") + "/content");
+    for (const person of (await api("people")).items) await api("people/" + person.id);
+    const { query, group_by } = settings.custom;
+    await api("metrics/compile", { query, group_by });
     const monitor = "monitors/" + settings.custom.id;
     for (const path of [
       "alerts", "attention/mutes", "harnesses", "health", "metrics", "monitors/activity",
-      monitor + "/changes", monitor + "/runs", "people", "pipeline/history-import", "pipeline/lag",
+      monitor + "/changes", monitor + "/runs", monitor + "/matches", "pipeline/history-import", "pipeline/lag",
       "purges", "quota/extra-usage", "quota/route-hint", "schema", "shared-accounts",
-      detail + "/messages", detail + "/timeline", detail + "/turn-costs",
+      detail + "/messages", detail + "/turn-costs",
     ]) await api(path);
     const ranged = ["attention/inbox", "changes", "metrics/scry.tokens", "sessions",
       "tools/error-groups", "usage/sessions", "usage/figures?bucket=1h", "usage/work?group_by=repository",
@@ -221,7 +237,6 @@ async function run(browser, scenario) {
         "activity/sessions?pixels=100", "uncounted");
     }
     for (const path of ranged) await api(path + (path.includes("?") ? "&" : "?") + range);
-    console.log(scenario, "verified", Object.keys(actual).length, "sessions and settings");
   }
 
   const replays = async () => (await api("pipeline/replays")).items;
@@ -250,7 +265,7 @@ async function run(browser, scenario) {
 
   async function upgrade(crash) {
     const old = new Set(replaysBeforeStop.map(run => run.id));
-    const bumps = async () => (await replays()).filter(run =>
+    const newReplays = async () => (await replays()).filter(run =>
       !old.has(run.id) && ["version_bump", "all"].includes(run.trigger));
     let interrupted, progress;
     if (!install && alpha) execFileSync("just", ["services-up"], { stdio: "inherit" });
@@ -279,17 +294,20 @@ async function run(browser, scenario) {
       assert(finished > interrupted, "interruption must leave migrations unfinished");
     }
     // A release with no changed normalizer can have no automatic replay.
-    if (!alpha && !(await bumps()).length) cli("replay", "--all");
+    if (!alpha && !(await newReplays()).length) cli("replay", "--all");
     if (crash === "replay") {
-      await until("partial replay", async () => (await bumps()).some(r =>
-        r.steps_done > 0 && r.steps_done < r.steps_total && !r.ended_at), 25);
+      let partial;
+      await until("partial replay", async () => {
+        partial = (await newReplays()).find(r => r.steps_done > 0 && r.steps_done < r.steps_total && !r.ended_at);
+        return partial;
+      }, 25);
       await stop("SIGKILL");
-      console.log("killed during replay");
+      console.log("killed during replay after", partial.steps_done, "of", partial.steps_total, "steps");
       launch(candidate);
       await ready();
     }
     await until("version replay", async () => {
-      const runs = await bumps();
+      const runs = await newReplays();
       return runs.some(r => r.steps_done > 0) && runs.every(r => r.ended_at);
     });
     time("replay complete");
