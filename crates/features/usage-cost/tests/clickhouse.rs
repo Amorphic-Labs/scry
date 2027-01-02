@@ -1146,7 +1146,7 @@ fn read_figures(ch: &ClickHouse, tenant: TenantId, query: &FiguresQuery) -> Figu
             .into_iter()
             .map(|row| row.start)
             .collect();
-        Usage::read(&table, &series, grid, |cell| classes[&cell.session])
+        Usage::read(&table, &series, grid, &[], |cell| classes[&cell.session])
     };
     query.answer(
         &read(query.range),
@@ -1202,6 +1202,51 @@ fn every_page(reader: &ClickHouse, def: &MetricDef, query: &MetricQuery) -> Vec<
     }
 }
 
+/// These histories contain recorded calls and unlisted balances. The old
+/// query supplies all the groups and their order, even groups with no dated
+/// readings. Read the two parts independently to check every value.
+fn figure_rows(reader: &ClickHouse, def: &MetricDef, answer: &QueryAnswer) -> Vec<MetricRow> {
+    use scry_query::{EmptyBucket, MetricSource, QueryShape};
+    let mut rows = every_page(reader, def, &answer.query);
+    if !matches!(answer.query.shape, QueryShape::Series { .. }) {
+        assert_eq!(answer.undated, Vec::<MetricRow>::new());
+        return rows;
+    }
+    let by_source = |source: &str| {
+        let mut filtered = def.clone();
+        let MetricSource::Sql(sql) = &mut filtered.source else {
+            unreachable!("SQL reference")
+        };
+        *sql = sql
+            .replace(
+                "FROM llm_usage_lines",
+                &format!("FROM (SELECT * FROM llm_usage_lines WHERE source = '{source}')"),
+            )
+            .into();
+        filtered
+    };
+    let mut totals = answer.query.clone();
+    totals.shape = QueryShape::Totals;
+    assert_eq!(
+        answer.undated,
+        every_page(reader, &by_source("unlisted"), &totals)
+    );
+    let dated = every_page(reader, &by_source("recorded"), &answer.query);
+    let mut dated = dated.into_iter().peekable();
+    for row in &mut rows {
+        if let Some(point) =
+            dated.next_if(|r| r.dimensions == row.dimensions && r.start == row.start)
+        {
+            *row = point;
+        } else {
+            row.samples = 0;
+            row.values[0] = (def.values[0].empty_bucket == EmptyBucket::Zero).then_some(0.0);
+        }
+    }
+    assert_eq!(dated.next(), None);
+    rows
+}
+
 /// Asserts each answer holds exactly the rows of every page its figure's own metric query
 /// returns.
 fn assert_each_answer_is_its_metrics(ch: &ClickHouse, tenant: TenantId, figures: &[FigureAnswer]) {
@@ -1211,7 +1256,7 @@ fn assert_each_answer_is_its_metrics(ch: &ClickHouse, tenant: TenantId, figures:
         for (part, answer) in query_answers(figure) {
             assert_eq!(
                 answer.rows,
-                every_page(&reader, &def, &answer.query),
+                figure_rows(&reader, &def, answer),
                 "{:?} {part}",
                 figure.figure
             );

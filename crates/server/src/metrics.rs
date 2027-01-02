@@ -273,6 +273,18 @@ pub(crate) struct MetricSeries {
     pub(crate) dimensions: Vec<Option<String>>,
     /// The points, by time: one per bucket of the range, or one for totals and tables.
     pub(crate) points: Vec<MetricPoint>,
+    /// Usage in the range whose local day is unknown. Excluded from the dated points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) undated: Option<UndatedUsage>,
+}
+
+/// The part of a counted series that cannot be assigned to a calendar bucket.
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub(crate) struct UndatedUsage {
+    /// Number of contributing samples.
+    pub(crate) samples: u64,
+    /// Values computed over the undated samples alone, in the metric's value order.
+    pub(crate) values: Vec<Option<f64>>,
 }
 
 /// One point.
@@ -572,7 +584,12 @@ impl MetricResponse {
         page: MetricPage,
         table: Option<u64>,
     ) -> Self {
-        let MetricPage { rows, next } = page;
+        let MetricPage {
+            rows,
+            next,
+            undated,
+        } = page;
+        let mut undated = undated.into_iter().peekable();
         let mut series: Vec<MetricSeries> = Vec::new();
         for MetricRow {
             start,
@@ -589,6 +606,12 @@ impl MetricResponse {
             match series.last_mut() {
                 Some(last) if *last.dimensions == *dimensions => last.points.push(point),
                 _ => series.push(MetricSeries {
+                    undated: undated
+                        .next_if(|row| row.dimensions == dimensions)
+                        .map(|row| UndatedUsage {
+                            samples: row.samples,
+                            values: row.values.into_vec(),
+                        }),
                     dimensions: dimensions.into_vec(),
                     points: vec![point],
                 }),

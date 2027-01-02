@@ -43,6 +43,24 @@ export const usageTotalTotalOutputReasoningMin = 0;
 
 export const usageTotalTotalUnpricedLineCountMin = 0;
 
+export const usageTotalUndatedOneCacheReadMin = 0;
+
+export const usageTotalUndatedOneCacheWrite1hMin = 0;
+
+export const usageTotalUndatedOneCacheWrite5mMin = 0;
+
+export const usageTotalUndatedOneCacheWriteUnspecifiedMin = 0;
+
+export const usageTotalUndatedOneCallsMin = 0;
+
+export const usageTotalUndatedOneInputUncachedMin = 0;
+
+export const usageTotalUndatedOneOutputMin = 0;
+
+export const usageTotalUndatedOneOutputReasoningMin = 0;
+
+export const usageTotalUndatedOneUnpricedLineCountMin = 0;
+
 export const usageTotalUnreadHistorySessionsReadyMin = 0;
 
 export const usageTotalUnreadHistorySessionsTotalMin = 0;
@@ -79,6 +97,18 @@ export const UsageTotal = zod.object({
   "output_reasoning": zod.int().min(usageTotalTotalOutputReasoningMin).describe('Reasoning tokens already included in output.'),
   "unpriced_line_count": zod.int().min(usageTotalTotalUnpricedLineCountMin).describe('Usage lines without a reading or a required rate.')
 }).describe('Every matching usage line, including remainders from running totals.'),
+  "undated": zod.union([zod.object({
+  "cache_read": zod.int().min(usageTotalUndatedOneCacheReadMin),
+  "cache_write_1h": zod.int().min(usageTotalUndatedOneCacheWrite1hMin),
+  "cache_write_5m": zod.int().min(usageTotalUndatedOneCacheWrite5mMin),
+  "cache_write_unspecified": zod.int().min(usageTotalUndatedOneCacheWriteUnspecifiedMin),
+  "calls": zod.int().min(usageTotalUndatedOneCallsMin).describe('Requests, counted once even with several iterations.'),
+  "cost_usd": zod.string().describe('Known costs in US dollars, exact to fifteen decimal places.'),
+  "input_uncached": zod.int().min(usageTotalUndatedOneInputUncachedMin),
+  "output": zod.int().min(usageTotalUndatedOneOutputMin),
+  "output_reasoning": zod.int().min(usageTotalUndatedOneOutputReasoningMin).describe('Reasoning tokens already included in output.'),
+  "unpriced_line_count": zod.int().min(usageTotalUndatedOneUnpricedLineCountMin).describe('Usage lines without a reading or a required rate.')
+}).describe('Usage in the total without a known local day, when a daily breakdown was requested.'),zod.null()]).optional(),
   "unread": zod.object({
   "history": zod.object({
   "is_importing": zod.boolean().describe('Whether enough history isn\'t ready for the pages\' totals to be partial: more than 5\nsessions, or more than a tenth of them in an install with fewer than 50.'),

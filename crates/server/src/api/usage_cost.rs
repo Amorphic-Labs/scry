@@ -1784,6 +1784,7 @@ impl UsageFigurePeriod {
         let response = |answer: usage_cost::QueryAnswer| {
             let page = MetricPage {
                 rows: answer.rows,
+                undated: answer.undated,
                 next: None,
             };
             MetricResponse::new(def, &answer.query, page, Some(table))

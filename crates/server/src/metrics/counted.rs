@@ -55,20 +55,45 @@ impl Counted {
     }
 }
 
-async fn grid(
-    app: &App,
-    query: &MetricQuery,
-) -> Result<(Vec<DateTime<Utc>>, Option<ReadStats>), Problem> {
-    let Some(calendar) = calendar(query) else {
-        return Ok((Vec::new(), None));
+#[derive(Default)]
+struct Grid {
+    starts: Vec<DateTime<Utc>>,
+    days: Vec<DateTime<Utc>>,
+}
+
+async fn grid(app: &App, query: &MetricQuery) -> Result<(Grid, Option<ReadStats>), Problem> {
+    let Some(buckets) = calendar(query) else {
+        return Ok((Grid::default(), None));
     };
-    let (rows, read) = app
+    let (rows, mut read) = app
         .stores
         .clickhouse
-        .fetch_read(ReaderPool::Shared, &calendar)
+        .fetch_read(ReaderPool::Shared, &buckets)
         .await
         .map_err(Problem::internal)?;
-    Ok((rows.into_iter().map(|row| row.start).collect(), read))
+    let starts: Vec<_> = rows.into_iter().map(|row| row.start).collect();
+    let mut daily = query.clone();
+    let scry_query::QueryShape::Series { bucket, .. } = &mut daily.shape else {
+        unreachable!("only a series has a calendar")
+    };
+    *bucket = "1d".parse().expect("a calendar day");
+    let days = if daily.shape == query.shape {
+        starts.clone()
+    } else {
+        let (days, stats) = app
+            .stores
+            .clickhouse
+            .fetch_read(ReaderPool::Shared, &calendar(&daily).expect("a series"))
+            .await
+            .map_err(Problem::internal)?;
+        if let (Some(read), Some(stats)) = (&mut read, stats) {
+            read.rows_read += stats.rows_read;
+            read.bytes_read += stats.bytes_read;
+            read.elapsed += stats.elapsed;
+        }
+        days.into_iter().map(|row| row.start).collect()
+    };
+    Ok((Grid { starts, days }, read))
 }
 
 async fn read<T: Send + 'static>(
@@ -111,7 +136,8 @@ pub(crate) async fn metric(
             | CountedMetric::CacheRebuildCost => Usage::requests(
                 &counted.table,
                 query.range,
-                grid,
+                grid.starts,
+                &grid.days,
                 measure,
                 class,
                 counted
@@ -119,7 +145,7 @@ pub(crate) async fn metric(
                     .iter()
                     .map(|(at, harness)| (DateTime::from_timestamp_nanos(*at), harness.as_str())),
             ),
-            _ => Usage::read(&counted.table, &query, grid, class),
+            _ => Usage::read(&counted.table, &query, grid.starts, &grid.days, class),
         };
         PageRead {
             page: usage.answer(&def, &query, Some(limit)),
@@ -136,7 +162,7 @@ pub(crate) async fn figures(
     query: FiguresQuery,
 ) -> Result<(FiguresAnswer, UsageRead), Problem> {
     let current = query.series_query(query.range);
-    let (starts, _) = grid(app, &current).await?;
+    let (calendar, _) = grid(app, &current).await?;
     let compared = if let Some(range) = query.compared {
         let series = query.series_query(range);
         let (grid, _) = grid(app, &series).await?;
@@ -146,9 +172,16 @@ pub(crate) async fn figures(
     };
     read(app, tenant, table, move |counted| {
         let class = |cell: &CellView| counted.attribution(cell);
-        let current = Usage::read(&counted.table, &current, starts, class);
-        let compared =
-            compared.map(|(series, grid)| Usage::read(&counted.table, &series, grid, class));
+        let current = Usage::read(
+            &counted.table,
+            &current,
+            calendar.starts,
+            &calendar.days,
+            class,
+        );
+        let compared = compared.map(|(series, grid)| {
+            Usage::read(&counted.table, &series, grid.starts, &grid.days, class)
+        });
         query.answer(&current, compared.as_ref(), counted.table.first_line_at())
     })
     .await

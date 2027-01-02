@@ -61,7 +61,7 @@ pub struct Usage<'a> {
 }
 
 struct Record<'a> {
-    bucket: usize,
+    bucket: Option<usize>,
     session: Option<SessionId>,
     session_id: String,
     iteration_of: Option<usize>,
@@ -153,7 +153,7 @@ impl Counts {
 }
 
 impl<'a> Record<'a> {
-    fn new(line: CountedCall<'a>, bucket: usize, class: Attribution<'a>) -> Self {
+    fn new(line: CountedCall<'a>, bucket: Option<usize>, class: Attribution<'a>) -> Self {
         let cell = line.cell;
         Self {
             bucket,
@@ -192,6 +192,22 @@ fn bucket(grid: &[DateTime<Utc>], at: DateTime<Utc>) -> usize {
     grid.partition_point(|&start| start <= at).saturating_sub(1)
 }
 
+fn dated_bucket(
+    grid: &[DateTime<Utc>],
+    days: &[DateTime<Utc>],
+    line: CountedCall<'_>,
+) -> Option<usize> {
+    // A running balance belongs to a day only if both readings fall on it.
+    // The first midnight may precede the requested range.
+    if !grid.is_empty() && line.cell.source != scry_schema::UsageSource::Recorded {
+        line.cell.day_by(|quarter| {
+            days.partition_point(|start| start.timestamp().div_euclid(900) <= quarter)
+                .checked_sub(1)
+        })?;
+    }
+    Some(bucket(grid, line.at))
+}
+
 impl<'a> Usage<'a> {
     /// Read every line once. A filter on kind must apply before counting the
     /// samples of a group that drops kind. Figures have no filters.
@@ -199,6 +215,7 @@ impl<'a> Usage<'a> {
         table: &'a CallTable,
         query: &MetricQuery,
         grid: Vec<DateTime<Utc>>,
+        days: &[DateTime<Utc>],
         attribution: impl Fn(&CellView) -> Attribution<'a>,
     ) -> Self {
         let kinds: BTreeSet<_> = query
@@ -217,7 +234,7 @@ impl<'a> Usage<'a> {
             let mut current = None;
             let mut iterations = Vec::new();
             for line in cell.filter(|l| range.contains(&l.at)) {
-                let index = bucket(&grid, line.at);
+                let index = dated_bucket(&grid, days, line);
                 if line.iteration_of.is_some() {
                     let mut record = Record::new(line, index, attribution(line.cell));
                     record.counts.add(line, selected);
@@ -245,6 +262,7 @@ impl<'a> Usage<'a> {
         table: &'a CallTable,
         range: TimeRange,
         grid: Vec<DateTime<Utc>>,
+        days: &[DateTime<Utc>],
         measure: Measure,
         attribution: impl Fn(&CellView) -> Attribution<'a>,
         aborted: impl Iterator<Item = (DateTime<Utc>, &'a str)>,
@@ -274,7 +292,7 @@ impl<'a> Usage<'a> {
                     if line.at < range.start() {
                         continue;
                     }
-                    let index = bucket(&grid, line.at);
+                    let index = dated_bucket(&grid, days, line);
                     let class = attribution(line.cell);
                     if measure == Measure::CacheRebuildCost {
                         if missed && class.harness == "claude-code" {
@@ -296,7 +314,7 @@ impl<'a> Usage<'a> {
             for (at, harness) in aborted.filter(|(at, _)| (range.start()..range.end()).contains(at))
             {
                 records.push(Record {
-                    bucket: bucket(&grid, at),
+                    bucket: Some(bucket(&grid, at)),
                     session: None,
                     session_id: String::new(),
                     iteration_of: None,
@@ -321,7 +339,7 @@ impl<'a> Usage<'a> {
     fn add_request(
         records: &mut Vec<Record<'a>>,
         lines: &[CountedCall<'a>],
-        index: usize,
+        index: Option<usize>,
         class: Attribution<'a>,
         measure: Measure,
         missed: bool,
@@ -382,7 +400,7 @@ impl<'a> Usage<'a> {
             .collect();
         let series = matches!(query.shape, QueryShape::Series { .. });
         let by_kind = dimensions.contains(&"kind");
-        let mut groups = BTreeMap::<Vec<Label<'_>>, BTreeMap<usize, Total>>::new();
+        let mut groups = BTreeMap::<Vec<Label<'_>>, BTreeMap<Option<usize>, Total>>::new();
         if series && dimensions.is_empty() {
             groups.insert(Vec::new(), BTreeMap::new());
         }
@@ -410,7 +428,7 @@ impl<'a> Usage<'a> {
                 let point = groups
                     .entry(key)
                     .or_default()
-                    .entry(if series { row.bucket } else { 0 })
+                    .entry(if series { row.bucket } else { Some(0) })
                     .or_default();
                 point.add(row, samples, amount, denominator);
             };
@@ -420,8 +438,8 @@ impl<'a> Usage<'a> {
         let mut groups: Vec<_> = groups.into_iter().collect();
         if let QueryShape::Table(order) = &query.shape {
             groups.sort_by(|(_, a), (_, b)| {
-                let a = a[&0].value(measure);
-                let b = b[&0].value(measure);
+                let a = a[&Some(0)].value(measure);
+                let b = b[&Some(0)].value(measure);
                 match (a, b) {
                     (Some(a), Some(b)) => match order.direction {
                         SortDirection::Ascending => a.total_cmp(&b),
@@ -449,25 +467,29 @@ impl<'a> Usage<'a> {
             std::slice::from_ref(&start)
         };
         let mut rows = Vec::new();
+        let mut undated = Vec::new();
         for (key, points) in groups.into_iter().skip(offset).take(size) {
+            let row = |start, point: &Total| MetricRow {
+                start,
+                dimensions: key.iter().map(Label::text).collect(),
+                samples: point.samples,
+                values: Box::new([point.value(measure)]),
+            };
+            if let Some(point) = points.get(&None) {
+                undated.push(row(start, point));
+            }
             for (i, &start) in starts.iter().enumerate() {
-                let empty = Total::default();
-                let point = points.get(&i).unwrap_or(&empty);
-                rows.push(MetricRow {
+                rows.push(row(
                     start,
-                    dimensions: key
-                        .iter()
-                        .map(|label| match label {
-                            Label::Known(s) => Some((*s).to_owned()),
-                            Label::Unknown => None,
-                        })
-                        .collect(),
-                    samples: point.samples,
-                    values: Box::new([point.value(measure)]),
-                });
+                    points.get(&Some(i)).unwrap_or(&Total::default()),
+                ));
             }
         }
-        MetricPage { rows, next }
+        MetricPage {
+            rows,
+            undated,
+            next,
+        }
     }
 }
 
@@ -476,6 +498,15 @@ impl<'a> Usage<'a> {
 enum Label<'a> {
     Known(&'a str),
     Unknown,
+}
+
+impl Label<'_> {
+    fn text(&self) -> Option<String> {
+        match self {
+            Self::Known(s) => Some((*s).to_owned()),
+            Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -582,7 +613,7 @@ mod tests {
         let range = TimeRange::new(time(0), time(100)).expect("range");
         let mut query = metric_query(range, None, &[("kind", "cache_read")]);
         query.group_by = Some(Box::new([]));
-        let usage = Usage::read(&table, &query, vec![], class);
+        let usage = Usage::read(&table, &query, vec![], &[], class);
         let rows = usage.answer(&crate::tokens(), &query, None).rows;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].samples, 1);
@@ -600,7 +631,13 @@ mod tests {
         let range = TimeRange::new(time(1), time(121)).expect("range");
         let mut query = metric_query(range, Some("1m"), &[("harness", "claude-code")]);
         query.group_by = Some(Box::new([]));
-        let usage = Usage::read(&table, &query, vec![time(0), time(60), time(120)], class);
+        let usage = Usage::read(
+            &table,
+            &query,
+            vec![time(0), time(60), time(120)],
+            &[time(0)],
+            class,
+        );
         let rows = usage.answer(&crate::tokens(), &query, None).rows;
         assert_eq!(
             rows.iter()
@@ -642,7 +679,7 @@ mod tests {
         let table = table(vec![request]);
         let range = TimeRange::new(time(0), time(100)).expect("range");
         let mut query = metric_query(range, None, &[]);
-        let usage = Usage::read(&table, &query, vec![], class);
+        let usage = Usage::read(&table, &query, vec![], &[], class);
         query.group_by = Some(Box::new([]));
         for (def, value) in [
             (crate::calls(), 1.0),
@@ -665,6 +702,7 @@ mod tests {
             &table,
             range,
             vec![],
+            &[],
             Measure::Coverage,
             class,
             [(time(5), "codex")].into_iter(),
@@ -695,6 +733,7 @@ mod tests {
             &table,
             range,
             vec![],
+            &[],
             Measure::CacheMisses,
             class,
             std::iter::empty(),
@@ -708,6 +747,7 @@ mod tests {
             &table,
             range,
             vec![],
+            &[],
             Measure::CacheRebuildCost,
             class,
             std::iter::empty(),

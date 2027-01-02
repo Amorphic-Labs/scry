@@ -627,7 +627,11 @@ impl CompiledMetric {
             size: self.page.size,
         });
         rows.truncate(len);
-        MetricPage { rows, next }
+        MetricPage {
+            rows,
+            next,
+            undated: Vec::new(),
+        }
     }
 }
 
@@ -636,6 +640,8 @@ impl CompiledMetric {
 pub struct MetricPage {
     /// The page's rows, in the statement's order, each series' rows consecutive.
     pub rows: Vec<MetricRow>,
+    /// Per-series range totals with no known local day, in the same order as the series.
+    pub undated: Vec<MetricRow>,
     /// The page after it, of the same size; `None` on the last.
     pub next: Option<Page>,
 }
@@ -2018,6 +2024,7 @@ mod tests {
                 compiled.page(rows(&["a", "b", "c"])),
                 MetricPage {
                     rows: rows(&["a", "b"]),
+                    undated: Vec::new(),
                     next: Some(Page {
                         offset: offset + 2,
                         size: PageSize::new(2).expect("a valid size"),
@@ -2029,6 +2036,7 @@ mod tests {
                 compiled.page(rows(&["a", "b"])),
                 MetricPage {
                     rows: rows(&["a", "b"]),
+                    undated: Vec::new(),
                     next: None,
                 },
                 "{offset}"

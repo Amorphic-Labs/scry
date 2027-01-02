@@ -7687,6 +7687,17 @@
               "$ref": "#/components/schemas/MetricPoint"
             },
             "description": "The points, by time: one per bucket of the range, or one for totals and tables."
+          },
+          "undated": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UndatedUsage",
+                "description": "Usage in the range whose local day is unknown. Excluded from the dated points."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -12714,6 +12725,27 @@
           }
         }
       },
+      "UndatedUsage": {
+        "type": "object",
+        "description": "The part of a counted series that cannot be assigned to a calendar bucket.",
+        "required": ["samples", "values"],
+        "properties": {
+          "samples": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of contributing samples.",
+            "minimum": 0
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": ["number", "null"],
+              "format": "double"
+            },
+            "description": "Values computed over the undated samples alone, in the metric's value order."
+          }
+        }
+      },
       "Unread": {
         "type": "object",
         "required": ["raw_records", "pending", "history", "replaying"],
@@ -12982,6 +13014,17 @@
           "total": {
             "$ref": "#/components/schemas/UsageSum",
             "description": "Every matching usage line, including remainders from running totals."
+          },
+          "undated": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsageSum",
+                "description": "Usage in the total without a known local day, when a daily breakdown was requested."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "unread": {
             "$ref": "#/components/schemas/Unread",

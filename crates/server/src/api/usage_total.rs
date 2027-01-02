@@ -36,6 +36,9 @@ pub(crate) struct UsageTotal {
     total: UsageSum,
     /// Nonempty local days in order, empty unless daily totals were requested.
     days: Vec<UsageDay>,
+    /// Usage in the total without a known local day, when a daily breakdown was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    undated: Option<UsageSum>,
     /// Current import progress, even when reading an older table.
     unread: Unread,
 }
@@ -206,7 +209,7 @@ impl UsageTotalParams {
         counted: &Counted,
         range: TimeRange,
         dates: &[String],
-    ) -> (UsageSum, Vec<UsageDay>) {
+    ) -> (UsageSum, Vec<UsageDay>, Option<UsageSum>) {
         let last = (range.end_ns() - 1).div_euclid(900_000_000_000);
         let first = last + 1 - i64::try_from(dates.len()).expect("a calendar fits in memory");
         let sums = counted.table.sum_by(range.start()..range.end(), |cell| {
@@ -217,6 +220,7 @@ impl UsageTotalParams {
         });
         let mut total = Sum::default();
         let mut days = Vec::new();
+        let mut undated = None;
         for (day, sum) in sums {
             total += sum;
             if let Some(day) = day {
@@ -224,9 +228,11 @@ impl UsageTotalParams {
                     day: day.to_owned(),
                     total: sum.into(),
                 });
+            } else if !dates.is_empty() {
+                undated = Some(sum.into());
             }
         }
-        (total.into(), days)
+        (total.into(), days, undated)
     }
 }
 
@@ -339,7 +345,7 @@ pub(crate) async fn usage_total(
         }),
         unread(&app, tenant)
     );
-    let ((total, days), permit) = sum?;
+    let ((total, days, undated), permit) = sum?;
     let mut unread = unread?;
     unread.pending = read.check(&app).await?;
     let response = run_off_workers(move || {
@@ -348,6 +354,7 @@ pub(crate) async fn usage_total(
             table: read.number.to_string(),
             total,
             days,
+            undated,
             unread,
         });
         ([(header::CACHE_CONTROL, "no-store")], body).into_response()
@@ -509,7 +516,8 @@ mod tests {
                     _ => vec![("filter".into(),choice.to_owned())],
                 };
                 let params = UsageTotalParams::parse(pairs, &time_zones(&["UTC"])).expect("filter");
-                let (total, days) = params.totals(&counted, range, &dates);
+                let (total, days, undated) = params.totals(&counted, range, &dates);
+                prop_assert_eq!(undated, None);
                 let mut expected = BTreeMap::<_,Sum>::new();
                 let mut all = Sum::default();
                 for call in counted.table.calls_in(from..to) {

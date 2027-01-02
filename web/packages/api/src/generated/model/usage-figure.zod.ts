@@ -10,50 +10,82 @@ import * as zod from 'zod';
 
 export const usageFigureComparedOneBucketsSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureComparedOneBucketsSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureComparedOneGroupingsOneHarnessBucketsSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureComparedOneGroupingsOneHarnessBucketsSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const usageFigureComparedOneGroupingsOneHarnessTotalSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureComparedOneGroupingsOneHarnessTotalSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureComparedOneGroupingsOneModelBucketsSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureComparedOneGroupingsOneModelBucketsSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const usageFigureComparedOneGroupingsOneModelTotalSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureComparedOneGroupingsOneModelTotalSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureComparedOneGroupingsOneOverallSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureComparedOneGroupingsOneOverallSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const usageFigureComparedOneHeadlineSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureComparedOneHeadlineSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureComparedOneTotalSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureComparedOneTotalSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const usageFigureCurrentBucketsSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureCurrentBucketsSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureCurrentGroupingsOneHarnessBucketsSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureCurrentGroupingsOneHarnessBucketsSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const usageFigureCurrentGroupingsOneHarnessTotalSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureCurrentGroupingsOneHarnessTotalSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureCurrentGroupingsOneModelBucketsSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureCurrentGroupingsOneModelBucketsSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const usageFigureCurrentGroupingsOneModelTotalSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureCurrentGroupingsOneModelTotalSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureCurrentGroupingsOneOverallSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureCurrentGroupingsOneOverallSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const usageFigureCurrentHeadlineSeriesItemPointsItemSamplesMin = 0;
 
+export const usageFigureCurrentHeadlineSeriesItemUndatedOneSamplesMin = 0;
+
 
 export const usageFigureCurrentTotalSeriesItemPointsItemSamplesMin = 0;
+
+export const usageFigureCurrentTotalSeriesItemUndatedOneSamplesMin = 0;
 
 
 export const UsageFigure = zod.object({
@@ -74,7 +106,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureComparedOneBucketsSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureComparedOneBucketsSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -104,7 +140,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureComparedOneGroupingsOneHarnessBucketsSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureComparedOneGroupingsOneHarnessBucketsSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -132,7 +172,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureComparedOneGroupingsOneHarnessTotalSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureComparedOneGroupingsOneHarnessTotalSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -162,7 +206,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureComparedOneGroupingsOneModelBucketsSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureComparedOneGroupingsOneModelBucketsSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -190,7 +238,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureComparedOneGroupingsOneModelTotalSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureComparedOneGroupingsOneModelTotalSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -219,7 +271,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureComparedOneGroupingsOneOverallSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureComparedOneGroupingsOneOverallSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -248,7 +304,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureComparedOneHeadlineSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureComparedOneHeadlineSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -276,7 +336,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureComparedOneTotalSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureComparedOneTotalSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -306,7 +370,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureCurrentBucketsSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureCurrentBucketsSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -336,7 +404,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureCurrentGroupingsOneHarnessBucketsSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureCurrentGroupingsOneHarnessBucketsSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -364,7 +436,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureCurrentGroupingsOneHarnessTotalSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureCurrentGroupingsOneHarnessTotalSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -394,7 +470,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureCurrentGroupingsOneModelBucketsSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureCurrentGroupingsOneModelBucketsSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -422,7 +502,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureCurrentGroupingsOneModelTotalSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureCurrentGroupingsOneModelTotalSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -451,7 +535,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureCurrentGroupingsOneOverallSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureCurrentGroupingsOneOverallSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -480,7 +568,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureCurrentHeadlineSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureCurrentHeadlineSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),
@@ -508,7 +600,11 @@ export const UsageFigure = zod.object({
   "samples": zod.int().min(usageFigureCurrentTotalSeriesItemPointsItemSamplesMin).describe('How many distinct samples (calls, tool calls, readings) the values were computed from.'),
   "start": zod.iso.datetime({"offset":true}).describe('The bucket\'s start, or the range\'s start for totals. A day or week starts at local\nmidnight, so the first may fall before the range\'s start.'),
   "values": zod.array(zod.number().nullable()).describe('The values, in the order of `values`: with no samples, 0 for a value whose `empty_bucket` is\n`zero` and null for a `gap`. Integers are exact below 2^53.')
-}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.')
+}).describe('One point.')).describe('The points, by time: one per bucket of the range, or one for totals and tables.'),
+  "undated": zod.union([zod.object({
+  "samples": zod.int().min(usageFigureCurrentTotalSeriesItemUndatedOneSamplesMin).describe('Number of contributing samples.'),
+  "values": zod.array(zod.number().nullable()).describe('Values computed over the undated samples alone, in the metric\'s value order.')
+}).describe('Usage in the range whose local day is unknown. Excluded from the dated points.'),zod.null()]).optional()
 }).describe('The points of one combination of the kept dimensions\' values.')).describe('The page\'s series: by their dimension values, or for a table in the table\'s order.'),
   "table": zod.string().nullish().describe('Decimal table identifier for a counted metric. Pass it back on later pages.'),
   "to": zod.iso.datetime({"offset":true}).describe('The range\'s end, excluded.'),

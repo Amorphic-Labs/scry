@@ -7,8 +7,8 @@ use crate::{
 };
 use chrono::{DateTime, Utc};
 use scry_query::{
-    CalendarBucket, ColumnName, CompileError, MetricDef, MetricQuery, MetricRow, PAGE_SIZE_MAX,
-    Page, PageSize, QueryShape, TimeRange, TimeZone,
+    CalendarBucket, ColumnName, CompileError, MetricDef, MetricPage, MetricQuery, MetricRow,
+    PAGE_SIZE_MAX, Page, PageSize, QueryShape, TimeRange, TimeZone,
 };
 use std::fmt;
 use thiserror::Error;
@@ -256,6 +256,8 @@ pub struct QueryAnswer {
     pub query: MetricQuery,
     /// The rows, ordered as the metric's compiled query orders them, every page's in turn.
     pub rows: Vec<MetricRow>,
+    /// Balances included in the range but absent from its dated points.
+    pub undated: Vec<MetricRow>,
 }
 
 impl FiguresQuery {
@@ -328,20 +330,24 @@ impl FiguresQuery {
             } else {
                 compared.expect("compared range")
             };
-            usage.answer(&figure.def(), query, None).rows
+            usage.answer(&figure.def(), query, None)
         })
     }
 
     fn assemble(
         &self,
         first: Option<DateTime<Utc>>,
-        read: impl Fn(Figure, Part, &MetricQuery) -> Vec<MetricRow>,
+        read: impl Fn(Figure, Part, &MetricQuery) -> MetricPage,
     ) -> FiguresAnswer {
         let period_answer = |figure: Figure, range| {
             let answer = |part| {
                 let query = self.query(figure, part, range);
-                let rows = read(figure, part, &query);
-                QueryAnswer { query, rows }
+                let MetricPage { rows, undated, .. } = read(figure, part, &query);
+                QueryAnswer {
+                    query,
+                    rows,
+                    undated,
+                }
             };
             PeriodAnswer {
                 total: answer(Part::Total),
@@ -517,12 +523,16 @@ mod tests {
                 .position(|&f| f == figure)
                 .expect("figure");
             let period = if metric.range == query.range { 1 } else { 2 };
-            vec![scry_query::MetricRow {
-                start: metric.range.start(),
-                dimensions: Box::new([Some(format!("{position}-{period}-{part:?}"))]),
-                samples: 1,
-                values: Box::new([Some(1.0)]),
-            }]
+            scry_query::MetricPage {
+                rows: vec![scry_query::MetricRow {
+                    start: metric.range.start(),
+                    dimensions: Box::new([Some(format!("{position}-{period}-{part:?}"))]),
+                    samples: 1,
+                    values: Box::new([Some(1.0)]),
+                }],
+                undated: Vec::new(),
+                next: None,
+            }
         });
         assert_eq!(first_line_at, Some(at("2026-10-13T00:00:00Z")));
         assert_eq!(figures.len(), Figure::ALL.len());
