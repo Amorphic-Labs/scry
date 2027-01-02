@@ -491,7 +491,7 @@ impl OwnerReplay {
         Self::new(
             ExtId::from(&harness.def().kind),
             Some(Arc::clone(harness)),
-            harness.normalizers(),
+            harness.storage_normalizers(),
             harness.linkers(),
         )
     }
@@ -563,9 +563,8 @@ impl OwnerReplay {
         record_session(&**self.harness.as_ref()?, record)
     }
 
-    /// Whether a purge of `tenant`'s `session` deletes `record`: a harness's of the session
-    /// ([`record_text_session`]), and a connector's whose rows name the session and, beside it,
-    /// only sessions on `deletions`, since the record holds the text of each session it names.
+    /// A harness record belongs to its [`record_text_session`] and its copy holder.
+    /// Delete a connector record only when every session whose text it holds is on `deletions`.
     fn is_purged_with(
         &self,
         record: &RawRecord,
@@ -577,7 +576,8 @@ impl OwnerReplay {
             return false;
         }
         if let Some(harness) = &self.harness {
-            return record_text_session(&**harness, record) == Some(session);
+            return record_text_session(&**harness, record) == Some(session)
+                || harness.call_holder(record) == Some(session);
         }
         let rows = record_rows(self.normalizers.iter().map(Arc::as_ref), record);
         let named: BTreeSet<SessionId> = rows.iter().filter_map(CoreRow::session_id).collect();
@@ -600,7 +600,13 @@ impl OwnerReplay {
     /// Whether `record` is `scope`'s: of its tenant, and of one of its sessions or, for a block
     /// step's scope, of none.
     fn is_in_scope(&self, record: &RawRecord, scope: &ReplayScope) -> bool {
-        record.tenant_id == scope.tenant_id() && scope.has_session(self.session_of(record))
+        record.tenant_id == scope.tenant_id()
+            && (scope.has_session(self.session_of(record))
+                || self
+                    .harness
+                    .as_ref()
+                    .and_then(|h| h.call_holder(record))
+                    .is_some_and(|s| scope.has_session(Some(s))))
     }
 
     /// The scope of a block step of `tenant_id`'s records in `blocks` of `raw_table`, the rows
@@ -1603,10 +1609,14 @@ impl Runner {
         let tail_stage_time = stopwatch.lap();
         let counts = writer.take_range_count_rows(harness);
         let rederived = swap_kind.rederived(sessions);
-        let staged = clickhouse
+        let mut staged = clickhouse
             .read_staged_swap(&scope)
             .await
             .map_err(ReplayError::Swap)?;
+        // A secret purge must also clear rows whose masked record no longer names a session.
+        if swap_kind == SwapKind::Replay {
+            staged.keep_unread_copies(&counts);
+        }
         swap(stores, queued, staged, rederived, &tail, swap_kind, counts).await?;
         let swap_time = stopwatch.lap();
 
@@ -2922,10 +2932,19 @@ impl<'r> Writer<'r> {
         let (stores, scope) = (self.stores, self.scope);
         let (normalizers, harness) = (owner.normalizers.clone(), owner.harness.clone());
         let mut counts = self.counts.remove(&table).unwrap_or_default();
+        let sessions = match scope {
+            ReplayScope::Sessions { session_ids, .. } => Some(session_ids.clone()),
+            _ => None,
+        };
         let (mapped, counts) = run_off_workers(move || {
-            let mapped = map_records(&normalizers, &records, &mut counts, |record| {
-                record_session(harness.as_deref()?, record)
-            });
+            let mapped = map_records(
+                &normalizers,
+                &records,
+                &mut counts,
+                harness.as_deref(),
+                None,
+                sessions.as_deref(),
+            );
             (mapped, counts)
         })
         .await;
@@ -3606,6 +3625,44 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::*;
+
+    #[test]
+    fn a_shared_reply_is_purged_with_either_session_and_a_subagents_only_with_it() {
+        let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+        let owner = OwnerReplay::harness(&harness);
+        let session = |name: &str| {
+            SessionId::derive(
+                scry_schema::Owner::Harness(&harness.def().kind),
+                &[&name.parse().expect("valid session")],
+            )
+        };
+        let record = |agent: Option<&str>| {
+            let body = serde_json::json!({
+                "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": "fork",
+                "requestSessionId": "original", "requestId": "call", "agentId": agent,
+                "isSidechain": agent.is_some(), "message": {"model": "m", "id": "message"}
+            });
+            let mut raw = crate::fixtures::transcript_record(
+                0,
+                1,
+                chrono::DateTime::UNIX_EPOCH,
+                &body.to_string(),
+                &[],
+            );
+            raw.stream = "claude-code.transcript".parse().expect("valid stream");
+            raw
+        };
+        let fork = record(None);
+        let child = record(Some("child"));
+        let purge =
+            |raw: &RawRecord, name| owner.is_purged_with(raw, raw.tenant_id, session(name), None);
+        assert!(purge(&fork, "original"));
+        assert!(purge(&fork, "fork"));
+        assert!(!purge(&fork, "child"));
+        assert!(purge(&child, "child"));
+        assert!(!purge(&child, "fork"));
+        assert!(!purge(&child, "original"));
+    }
 
     #[test]
     fn replay_announces_a_facts_change_for_each_session_in_the_batch() {

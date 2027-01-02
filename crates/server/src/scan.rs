@@ -65,8 +65,11 @@ impl Scan {
         live: &broadcast::Sender<LiveEvent>,
         blocks_max: NonZeroU64,
     ) -> Vec<Self> {
-        let normalizers: Vec<Arc<dyn Normalizer>> =
-            harness.normalizers().into_iter().map(Arc::from).collect();
+        let normalizers: Vec<Arc<dyn Normalizer>> = harness
+            .storage_normalizers()
+            .into_iter()
+            .map(Arc::from)
+            .collect();
         Self::per_table(
             &ExtId::from(&harness.def().kind),
             Some(harness),
@@ -145,23 +148,33 @@ impl Scan {
         self.key.key()
     }
 
-    /// Each normalizer's declared inputs in this scan's table, linked to this live cursor.
+    // The copy reader shares the stream's inventory and progress. Reporting
+    // it again would add a second input and live event for the same records.
+    fn reported_normalizers(&self) -> impl Iterator<Item = &dyn Normalizer> {
+        self.normalizers
+            .iter()
+            .map(Arc::as_ref)
+            .filter(|n| !n.reads_whole_stream())
+    }
+
+    /// Each reported normalizer's inputs in this scan's table, linked to this live cursor.
     pub(crate) fn normalizer_inputs(&self) -> impl Iterator<Item = NormalizerInput> + '_ {
-        self.normalizers.iter().map(|normalizer| NormalizerInput {
-            id: normalizer.id().to_string().into_boxed_str(),
-            version: normalizer.version(),
-            table: self.table.as_str().into(),
-            streams: normalizer
-                .inputs()
-                .iter()
-                .filter(|input| input.inventory.table() == self.table)
-                .map(|input| input.inventory.stream().to_string().into_boxed_str())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            scan_consumer: self.key().consumer().into_owned().into_boxed_str(),
-            scan_version: self.key().version(),
-        })
+        self.reported_normalizers()
+            .map(|normalizer| NormalizerInput {
+                id: normalizer.id().to_string().into_boxed_str(),
+                version: normalizer.version(),
+                table: self.table.as_str().into(),
+                streams: normalizer
+                    .inputs()
+                    .iter()
+                    .filter(|input| input.inventory.table() == self.table)
+                    .map(|input| input.inventory.stream().to_string().into_boxed_str())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                scan_consumer: self.key().consumer().into_owned().into_boxed_str(),
+                scan_version: self.key().version(),
+            })
     }
 
     /// The raw table this scan reads, with the streams it reads of it.
@@ -320,7 +333,7 @@ impl Scan {
     /// transcripts changed from which message, `transcripts`.
     fn announce(&self, done_hi: u64, transcripts: BTreeMap<(TenantId, SessionId), ThreadCursor>) {
         // No subscriber is fine: the events are only for live views.
-        for normalizer in &self.normalizers {
+        for normalizer in self.reported_normalizers() {
             let _ = self
                 .live
                 .send(LiveEvent::NormalizerProgress(NormalizerProgress {
@@ -426,9 +439,12 @@ pub(crate) fn owner_starts(
     connectors: &[Box<dyn Connector>],
     heads: &TableHeads,
 ) -> Result<Vec<OwnerStart>, ServerError> {
-    let owned = harnesses
-        .iter()
-        .map(|harness| (ExtId::from(&harness.def().kind), harness.normalizers()));
+    let owned = harnesses.iter().map(|harness| {
+        (
+            ExtId::from(&harness.def().kind),
+            harness.storage_normalizers(),
+        )
+    });
     let connected = connectors
         .iter()
         .map(|connector| (connector.id().clone(), connector.normalizers()));
@@ -736,6 +752,39 @@ mod tests {
             stream("synthetic.x"),
         ));
         [Arc::new(both), Arc::new(logs)]
+    }
+
+    #[test]
+    fn keeping_copies_adds_no_second_input_or_progress_event() {
+        let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+        let (live, mut events) = broadcast::channel(64);
+        let scans = Scan::for_harness(&harness, &live, NonZeroU64::MIN);
+        let scan = scans
+            .iter()
+            .find(|s| s.table == RawTable::Logs)
+            .expect("a log scan");
+        assert!(scan.normalizers.iter().any(|n| n.reads_whole_stream()));
+        let expected: Vec<_> = harness
+            .normalizers()
+            .iter()
+            .filter(|n| {
+                n.inputs()
+                    .iter()
+                    .any(|i| i.inventory.table() == RawTable::Logs)
+            })
+            .map(|n| n.id().to_string())
+            .collect();
+        let inputs: Vec<_> = scan
+            .normalizer_inputs()
+            .map(|i| i.id.into_string())
+            .collect();
+        assert_eq!(inputs, expected);
+        scan.announce(17, BTreeMap::new());
+        let mut progress = Vec::new();
+        while let Ok(LiveEvent::NormalizerProgress(p)) = events.try_recv() {
+            progress.push(p.normalizer);
+        }
+        assert_eq!(progress, expected);
     }
 
     #[test]

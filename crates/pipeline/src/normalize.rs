@@ -22,6 +22,12 @@ pub trait Normalizer: Send + Sync {
     /// The streams it reads, per raw table.
     fn inputs(&self) -> &[RawInput];
 
+    /// Whether this reader takes all records independently of the conversation's
+    /// kind declarations. The stream's accounting reader still counts each one.
+    fn reads_whole_stream(&self) -> bool {
+        false
+    }
+
     /// Maps one record: `record.raw()` is the record, and `record.header(..)` builds the
     /// columns that come from it.
     fn map(&self, record: RowContext<'_>) -> MapOutcome;

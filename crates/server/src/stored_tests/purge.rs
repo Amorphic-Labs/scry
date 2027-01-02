@@ -1537,6 +1537,28 @@ async fn a_secret_purge_leaves_no_stored_facts_row_of_its_session_on_disk() {
     assert_eq!(queued, [Unit::Session(session)]);
 }
 
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn one_secret_in_a_shared_reply_replays_both_sessions() {
+    let r = Replaying::new("purge-shared-copy").await;
+    let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+    let secret = fake_secret();
+    let reply = super::copies::reply("fork", Some("original")).replace("claude-opus-5-5", &secret);
+    r.insert_logs(&[Log {
+        stream: "claude-code.transcript".to_owned(),
+        ..Log::tagged(reply, &secret)
+    }])
+    .await;
+    r.normalize(&harness).await;
+    let api = app(&r, &[&harness]);
+    let body = serde_json::json!({ "rule": RULE, "value": secret }).to_string();
+    let (status, _, started) = send(&api, "POST", "/api/v0/purges/secrets", Some(&body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    assert_eq!(started["target"]["session_count"], 2);
+    r.replay(&runner(&harness)).await;
+    assert_eq!(r.tables_holding(&secret).await, Vec::<String>::new());
+}
+
 // A secret in two sessions replays them in one batch, which deletes the stored call lines of each.
 #[tokio::test]
 #[ignore = "needs the services"]

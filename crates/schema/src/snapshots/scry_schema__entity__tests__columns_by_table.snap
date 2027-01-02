@@ -812,6 +812,39 @@ core_uncounted_record
   file identity
   line meta
   source_offset meta
+core_call_copy
+  tenant_id meta
+  event_id meta
+  ts meta
+  host meta
+  stream meta
+  harness_version meta
+  normalizer_version meta
+  raw_ref meta
+  attributes identity
+  session_id meta
+  source_id meta
+  kind meta
+  call_id meta
+  message_key meta
+  line_key meta
+  source_offset meta
+  part meta
+  model meta
+  input_uncached meta
+  cache_read meta
+  cache_write_5m meta
+  cache_write_1h meta
+  output meta
+  cache_write_unspecified meta
+  output_reasoning meta
+  source meta
+  origin meta
+  is_finished meta
+  copied_from meta
+  speed meta
+  service_tier meta
+  region meta
 core_quota_sample
   tenant_id meta
   event_id meta

@@ -135,7 +135,8 @@ impl RawRecord {
             return;
         }
         if !rows.iter_mut().any(|row| {
-            row.content_mut().is_some()
+            matches!(row, CoreRow::CallCopy(_))
+                || row.content_mut().is_some()
                 || row.labels_mut().next().is_some()
                 || row.label_attributes_mut().next().is_some()
         }) {
@@ -145,6 +146,16 @@ impl RawRecord {
             return;
         };
         for row in rows {
+            // A masked identifier cannot be priced. Keep the reading without it.
+            if let CoreRow::CallCopy(copy) = row {
+                let keep = |text: &str| !secrets.would_mask(text);
+                copy.model = copy.model.take().filter(|id| keep(id.as_str()));
+                copy.service_tier = copy.service_tier.take().filter(|id| keep(id.as_str()));
+                copy.region = copy.region.take().filter(|id| keep(id.as_str()));
+                let version = &mut copy.header.harness_version;
+                *version = version.take().filter(|id| keep(id.as_str()));
+                continue;
+            }
             row.labels_mut().for_each(|label| secrets.mask_label(label));
             row.label_attributes_mut()
                 .for_each(|label| secrets.mask_label(label));

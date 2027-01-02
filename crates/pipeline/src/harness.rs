@@ -75,6 +75,25 @@ pub trait Harness: Send + Sync {
         &[]
     }
 
+    /// Readers used for storage and replay. Conversation and tool consumers
+    /// use their own rows without also mapping the same calls into copies.
+    fn storage_normalizers(&self) -> Vec<Box<dyn Normalizer>> {
+        crate::calls::with_calls(self.normalizers(), &self.def().kind, self.call_streams())
+    }
+
+    /// The holder when this record contributes call evidence. A copied
+    /// response can be indexed under the session that requested it.
+    fn call_holder(&self, record: &RawRecord) -> Option<SessionId> {
+        let stream = self
+            .call_streams()
+            .iter()
+            .find(|s| s.stream == record.stream.as_str())?;
+        (stream.read)(&record.readable())
+            .ok()?
+            .first()
+            .map(|line| line.session)
+    }
+
     /// The harness's normalizers.
     fn normalizers(&self) -> Vec<Box<dyn Normalizer>>;
 

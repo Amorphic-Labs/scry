@@ -378,6 +378,20 @@ impl Normalized {
         if matches!(&record.signal, RawSignal::Log(log) if log.attributes.contains_key(OVERSIZED)) {
             return unread(None, RecordOutcome::Oversized);
         }
+        if normalizer.reads_whole_stream() {
+            let rows = match normalizer.map(RowContext::new(record, normalizer.version())) {
+                MapOutcome::Mapped(rows)
+                    if rows.as_slice().iter().all(CoreRow::has_storable_times) =>
+                {
+                    Some(rows)
+                }
+                _ => None,
+            };
+            return Self {
+                rows,
+                counted: None,
+            };
+        }
         let Some(kind) = inventory.kind_of(record) else {
             return unread(None, RecordOutcome::Malformed);
         };
