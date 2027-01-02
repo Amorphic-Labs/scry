@@ -130,9 +130,14 @@ impl Normalizer for CallNormalizer {
         let digest = content_digest(raw);
         let mut rows = Vec::with_capacity(lines.len());
         for (slot, line) in (0_u64..).zip(lines) {
+            let file = match &line.holds {
+                Held::Model(call) => call.position.map(|(file, _)| file),
+                _ => None,
+            };
             let source_id = EventId::for_call_copy(
                 &raw.stream,
                 line.session,
+                file,
                 raw.file_offset(),
                 &digest,
                 slot,
@@ -140,7 +145,7 @@ impl Normalizer for CallNormalizer {
             );
             let mut row = observation(ctx, source_id, &line);
             if let Held::Model(call) = line.holds {
-                if let Some((file, _)) = call.position {
+                if let Some(file) = file {
                     row.header
                         .attributes
                         .insert("scry.call_file".into(), file.to_string());
@@ -180,6 +185,7 @@ impl Normalizer for CallNormalizer {
                     iteration.header.event_id = EventId::for_call_copy(
                         &raw.stream,
                         line.session,
+                        file,
                         raw.file_offset(),
                         &digest,
                         slot,

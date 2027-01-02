@@ -323,6 +323,19 @@ async fn storage_keeps_versions_and_ordered_iterations_across_retries() {
                 |rows: &[CoreRow]| rows.iter().map(|r| r.header().event_id).collect::<Vec<_>>();
             let events = ids(&rows);
             assert_eq!(events, ids(&test_util::rows(&readers, &retry)));
+            // The same reply at the same offset can be corrected independently
+            // in each file. Both original positions must survive storage.
+            if rows
+                .iter()
+                .any(|row| row.header().attributes.contains_key("scry.call_file"))
+            {
+                let RawSignal::Log(log) = &mut retry.signal else {
+                    unreachable!()
+                };
+                log.attributes
+                    .insert(envelope::FILE_ID.into(), "other".into());
+                assert_ne!(events, ids(&test_util::rows(&readers, &retry)));
+            }
             assert_eq!(events.iter().collect::<HashSet<_>>().len(), rows.len());
             let observations: Vec<_> = rows
                 .iter()

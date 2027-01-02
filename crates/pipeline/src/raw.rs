@@ -68,7 +68,7 @@ impl RawRecord {
             .find_map(|key| Some((key, log.attributes.get(key)?.as_str())))?;
         let host = self.host.map_or_default(|id| id.to_string());
         let digest = RecordDigest::new([host.as_str(), kind, file]);
-        let id = EventId::for_call_copy(&self.stream, holder, None, &digest, 0, 0);
+        let id = EventId::for_call_copy(&self.stream, holder, None, None, &digest, 0, 0);
         Some((id, self.file_offset()?))
     }
 
@@ -376,6 +376,30 @@ mod tests {
             log.attributes = BTreeMap::from([(envelope::OFFSET.to_owned(), "7".to_owned())]);
         }
         line
+    }
+
+    #[test]
+    fn a_file_position_follows_the_identity_on_its_host_before_the_path() {
+        let position = |host, path: &str, id: Option<&str>| {
+            let mut raw = file_line("{}");
+            raw.host = Some(HostId::from_uuid(Uuid::from_u128(host)));
+            let RawSignal::Log(log) = &mut raw.signal else {
+                unreachable!()
+            };
+            log.attributes.insert(envelope::FILE.into(), path.into());
+            if let Some(id) = id {
+                log.attributes.insert(envelope::FILE_ID.into(), id.into());
+            }
+            raw.file_position(SessionId::from_bytes([1; 16]))
+                .expect("a position")
+        };
+        let first = position(1, "old", Some("file"));
+        assert_eq!(first.1, 7);
+        assert_eq!(first, position(1, "moved", Some("file")));
+        assert_ne!(first, position(2, "old", Some("file")));
+        assert_ne!(first, position(1, "old", Some("other")));
+        assert_ne!(first, position(1, "file", None));
+        assert_ne!(position(1, "old", None), position(1, "moved", None));
     }
 
     fn body(record: &RawRecord) -> &str {
