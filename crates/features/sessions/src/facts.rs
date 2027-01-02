@@ -299,8 +299,8 @@ fn prompt_tier_sql() -> String {
 /// placeholder binds, keyed `event_id`, with `has_row`: one row per session with a session row.
 fn header_sql(sessions: &str) -> String {
     let of_sessions = format!("event_id IN {sessions}");
-    // Claude Code's first copied line dates the session row to the original. Copies write
-    // no messages, so the first message dates the fork once it has work of its own.
+    // A marked copy can date a fork's session row to the original. Use the first new
+    // message in file order, even if the clock went back, else the earliest known time.
     // Each joined column is nullable, so a session with no fact reads null, not a default.
     format!(
         "(SELECT session.event_id AS event_id, true AS has_row, session.harness AS harness, \
@@ -330,7 +330,8 @@ fn header_sql(sessions: &str) -> String {
                 any(spawned_by) AS spawned_by, min(is_background) AS is_background \
             FROM {rows} GROUP BY event_id) AS session \
          LEFT JOIN {linked} AS linked ON linked.linked_session = session.event_id \
-         LEFT JOIN (SELECT session_id AS fork_id, toNullable(min(ts)) AS first_message \
+         LEFT JOIN (SELECT session_id AS fork_id, \
+            toNullable(argMin(ts, (isNull(source_offset), ifNull(source_offset, 0), ts))) AS first_message \
             FROM core_message WHERE {TENANT_PARAM_SQL} AND session_id IN (\
                 SELECT event_id FROM core_session WHERE {TENANT_PARAM_SQL} AND {of_sessions} \
                 AND stream = 'claude-code.transcript' AND relation = '{fork}') \
