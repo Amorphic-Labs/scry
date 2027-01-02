@@ -73,6 +73,9 @@ pub(crate) enum PassError {
     /// Reading how far the tenants' session purges reached failed.
     #[error("cannot read how far the session purges reached")]
     ReadPurgeReach(#[source] PostgresError),
+    /// Having the files written anew looked at again failed.
+    #[error("cannot note the range's lines of files written anew")]
+    NoteLines(#[source] PostgresError),
     /// Inserting the range's session blocks failed.
     #[error("cannot insert the range's session blocks")]
     InsertSessionBlocks(#[source] ClickHouseError),

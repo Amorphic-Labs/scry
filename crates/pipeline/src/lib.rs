@@ -21,6 +21,7 @@ mod live;
 mod normalize;
 mod raw;
 mod repair;
+mod replaced;
 mod shell;
 mod source;
 #[cfg(any(test, feature = "test-util"))]
@@ -60,6 +61,7 @@ pub use raw::{
     is_tracing_default_name,
 };
 pub use repair::repaired_line;
+pub use replaced::{HostReading, LINE_KEYS, Marks, REPLACED_RULE, Replacement};
 pub use shell::shell_row;
 pub use source::{
     Captured, Position, SinkClosedError, Source, SourceCtx, SourceDescriptor, SourceError,

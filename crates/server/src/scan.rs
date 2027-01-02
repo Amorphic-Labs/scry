@@ -36,6 +36,7 @@ use crate::normalize::{
 };
 use crate::pipeline::NormalizerInput;
 use crate::repeat::{PassError, Progress};
+use crate::replay::Readings;
 use crate::{ServerError, Stores};
 
 /// One cursor over one raw table and the normalizers that read the table through it: a
@@ -56,6 +57,8 @@ pub(crate) struct Scan {
     blocks: PassBlocks,
     /// The deleted sessions, none until [`Self::with_deletions`].
     deletions: Arc<Deletions>,
+    /// The files written anew, none until [`Self::with_readings`].
+    readings: Arc<Readings>,
 }
 
 impl Scan {
@@ -133,6 +136,7 @@ impl Scan {
                 blocks: PassBlocks::new(blocks_max),
                 counters: crate::counter::Counters::default(),
                 deletions: Arc::default(),
+                readings: Arc::default(),
             })
             .collect()
     }
@@ -141,6 +145,14 @@ impl Scan {
     pub(crate) fn with_deletions(self, deletions: &Arc<Deletions>) -> Self {
         Self {
             deletions: Arc::clone(deletions),
+            ..self
+        }
+    }
+
+    /// The scan, telling `readings` the files' lines it passes.
+    pub(crate) fn with_readings(self, readings: &Arc<Readings>) -> Self {
+        Self {
+            readings: Arc::clone(readings),
             ..self
         }
     }
@@ -226,6 +238,10 @@ impl Scan {
             return Ok(Progress::Idle);
         };
         let range = plan.range();
+        self.readings
+            .note(postgres, &records)
+            .await
+            .map_err(PassError::NoteLines)?;
 
         // A session purge keeps a connector's record that also names a session still stored, so a
         // connector's pass writes no row of a purged session from a record up to the block its
@@ -264,13 +280,7 @@ impl Scan {
         // maps the records this pass skips once the pass releases the cursor. The marks are read
         // under the lock, after the replay waited out every pass that read them before it marked
         // the session.
-        let replaying = match &self.harness {
-            Some(harness) => postgres
-                .read_replaying_sessions(&harness.def().kind)
-                .await
-                .map_err(PassError::ReadReplaying)?,
-            None => BTreeSet::new(),
-        };
+        let replaying = self.read_replaying_sessions(postgres).await?;
 
         // The first message of each session's rows in the range, from which its open pages read
         // the transcript again.
@@ -338,6 +348,20 @@ impl Scan {
 }
 
 impl Scan {
+    /// The harness's sessions a replay is rewriting.
+    async fn read_replaying_sessions(
+        &self,
+        postgres: &Postgres,
+    ) -> Result<BTreeSet<(TenantId, SessionId)>, PassError> {
+        let Some(harness) = &self.harness else {
+            return Ok(BTreeSet::new());
+        };
+        postgres
+            .read_replaying_sessions(&harness.def().kind)
+            .await
+            .map_err(PassError::ReadReplaying)
+    }
+
     /// Drops the raw records on the blocking thread before the pass starts writing.
     async fn map_records(
         &self,

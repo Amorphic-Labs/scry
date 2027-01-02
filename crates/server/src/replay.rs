@@ -3,6 +3,8 @@
 //! loopback port that no Tailscale Service fronts, or by itself when a normalizer's version
 //! changes; one runner works through every run's steps in turn.
 
+mod readings;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -50,6 +52,7 @@ use tracing::{debug, info, warn};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+pub(crate) use self::readings::Readings;
 use crate::api;
 use crate::caller::Caller;
 use crate::deletions::Deletions;
@@ -705,6 +708,8 @@ pub(crate) struct Runner {
     /// The deleted sessions, which a session purge adds its session to; none lists no session, so
     /// one that goes on after its purge is stored again.
     deletions: Option<Arc<Deletions>>,
+    /// The files written anew, which the scans follow too.
+    readings: Arc<Readings>,
 }
 
 impl Runner {
@@ -738,6 +743,7 @@ impl Runner {
             links_swept_on: Mutex::default(),
             live: None,
             deletions: None,
+            readings: Arc::default(),
         }
     }
 
@@ -940,6 +946,11 @@ impl Runner {
         Ok(None)
     }
 
+    /// The files written anew, which the runner shares with the scans.
+    pub(crate) const fn readings(&self) -> &Arc<Readings> {
+        &self.readings
+    }
+
     /// The scan passes' permits, which the runner shares with the scans.
     pub(crate) const fn permits(&self) -> &Arc<Semaphore> {
         &self.permits
@@ -950,7 +961,8 @@ impl Runner {
         self.owners.iter().map(|owner| owner.id.clone()).collect()
     }
 
-    /// A [`pass`](Self::pass) as its loop runs it: on every poll while a run needs one or the last
+    /// A [`pass`](Self::pass) as its loop runs it, after a look at the files written anew
+    /// ([`Self::replace_records`]): on every poll while a run needs one or the last
     /// one failed, otherwise once per [`UPKEEP_EVERY`], since a pass with no run left still reads
     /// ClickHouse's mutations and parts.
     pub(crate) async fn poll(&self, stores: &Stores) -> Result<Progress, ReplayError> {
@@ -965,7 +977,10 @@ impl Runner {
             return Ok(Progress::Idle);
         }
         *last_pass = None;
+        let replaced = self.replace_records(stores).await;
+        // A file that can't be looked at holds up no replay or purge.
         let progress = self.pass(stores).await?;
+        replaced?;
         *last_pass = Some(monotonic_now());
         drop(last_pass);
         Ok(progress)
@@ -3648,6 +3663,15 @@ pub(crate) enum ReplayError {
     /// Marking the ended replay runs compacted failed.
     #[error("cannot mark the replay runs compacted")]
     MarkCompacted(#[source] PostgresError),
+    /// Reading what the agents said of files written anew, or where their lines are, failed.
+    #[error("cannot read the files written anew")]
+    ReadReadings(#[source] ClickHouseError),
+    /// Storing or reading the known files written anew failed.
+    #[error("cannot store the files written anew")]
+    StoreReadings(#[source] PostgresError),
+    /// Marking the records a file written anew replaced failed.
+    #[error("cannot mark the replaced records")]
+    MarkReplaced(#[source] ClickHouseError),
     /// Queuing every day's slow thresholds after a purge or replay ended failed.
     #[error("cannot queue every day's slow thresholds")]
     QueueEveryDay(#[source] link::QueueEveryDayError),

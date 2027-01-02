@@ -14,6 +14,7 @@ mod counter;
 mod deletions;
 mod expiry;
 mod purge;
+mod readings;
 mod request;
 mod slow_thresholds;
 mod uncounted;

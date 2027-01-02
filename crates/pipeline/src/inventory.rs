@@ -8,8 +8,8 @@ use scry_schema::{CoreRow, NormalizerId, RawTable, RecordKind, StreamName};
 use crate::envelope::OVERSIZED;
 use crate::fields::extra_fields;
 use crate::{
-    ExtraField, Field, MapOutcome, MappedRows, Normalizer, RawRecord, RawSignal, RowContext,
-    SkipRule, SkippedRecord,
+    ExtraField, Field, MapOutcome, MappedRows, Normalizer, REPLACED_RULE, RawRecord, RawSignal,
+    RowContext, SkipRule, SkippedRecord,
 };
 
 /// Declares the record kinds a normalizer reads from `Variant => "name"` pairs.
@@ -340,7 +340,8 @@ impl Normalized {
     /// record's kind, and counts it and finds its extra fields when it accounts for that kind,
     /// or owns the stream and nobody reads the record. A record of a stream `normalizer` doesn't
     /// read writes and counts nothing. A mapped record with a row that holds a time a core row
-    /// can't store counts as malformed and writes no rows.
+    /// can't store counts as malformed and writes no rows. A record that a later reading of its file
+    /// replaced ([`RawRecord::is_replaced`]) writes no rows either, and counts as skipped.
     pub fn new(normalizer: &dyn Normalizer, record: &RawRecord) -> Self {
         let table = record.signal.table();
         let Some(inventory) = normalizer
@@ -375,16 +376,18 @@ impl Normalized {
                 }),
             }
         };
+        if record.is_replaced() {
+            return unread(
+                inventory.kind_of(record),
+                RecordOutcome::Skipped(REPLACED_RULE),
+            );
+        }
         if matches!(&record.signal, RawSignal::Log(log) if log.attributes.contains_key(OVERSIZED)) {
             return unread(None, RecordOutcome::Oversized);
         }
         if normalizer.reads_whole_stream() {
-            let rows = match normalizer.map(RowContext::new(record, normalizer.version())) {
-                MapOutcome::Mapped(rows)
-                    if rows.as_slice().iter().all(CoreRow::has_storable_times) =>
-                {
-                    Some(rows)
-                }
+            let rows = match map_storable(normalizer, record) {
+                MapOutcome::Mapped(rows) => Some(rows),
                 _ => None,
             };
             return Self {
@@ -411,14 +414,7 @@ impl Normalized {
         };
 
         // A reader maps the record; only the accounting normalizer's outcome counts.
-        let (rows, outcome) = match normalizer.map(RowContext::new(record, normalizer.version())) {
-            // A time no core row can store comes from bad input, and its insert would fail every
-            // retry of the range.
-            MapOutcome::Mapped(rows)
-                if !rows.as_slice().iter().all(CoreRow::has_storable_times) =>
-            {
-                (None, RecordOutcome::Malformed)
-            }
+        let (rows, outcome) = match map_storable(normalizer, record) {
             MapOutcome::Mapped(rows) => {
                 let outcome = rows
                     .copy_rule
@@ -448,6 +444,17 @@ impl Normalized {
                 },
             }),
         }
+    }
+}
+
+/// What `normalizer` makes of `record`. A time no core row can store comes from bad input, and its
+/// insert would fail every retry of the range, so a record that gives one is malformed.
+fn map_storable(normalizer: &dyn Normalizer, record: &RawRecord) -> MapOutcome {
+    match normalizer.map(RowContext::new(record, normalizer.version())) {
+        MapOutcome::Mapped(rows) if !rows.as_slice().iter().all(CoreRow::has_storable_times) => {
+            MapOutcome::Malformed
+        }
+        outcome => outcome,
     }
 }
 

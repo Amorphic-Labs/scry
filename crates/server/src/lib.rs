@@ -548,6 +548,9 @@ pub enum ServerError {
     /// Retiring the recorded index versions of the streams no harness reads failed.
     #[error("cannot retire the recorded index versions of streams no harness reads")]
     RetireStaleIndexVersions(#[source] PostgresError),
+    /// Reading the known files written anew failed.
+    #[error("cannot read the files written anew")]
+    ReadReadings(#[source] PostgresError),
     /// Taking back the purges expiry had queued before this start failed.
     #[error("cannot take back the expired sessions' queued purges")]
     WithdrawExpiry(#[source] PostgresError),
@@ -698,7 +701,8 @@ async fn read_time_zones(stores: &Stores, config: &ServerConfig) -> Result<TimeZ
 /// fails ([`ServerError::SeedPrices`]), when taking back the purges session expiry had queued
 /// fails ([`ServerError::WithdrawExpiry`]), or when filling a list of deleted sessions that was
 /// never written or deleting again what a restored backup brought back does
-/// ([`ServerError::ListDeletions`]). Fails after serving when a listener fails
+/// ([`ServerError::ListDeletions`]), or when reading the known files written anew fails
+/// ([`ServerError::ReadReadings`]). Fails after serving when a listener fails
 /// ([`ServerError::Serve`], [`ServerError::ServeAdmin`]), once the loops have stopped.
 pub async fn run(
     stores: Stores,
@@ -757,6 +761,9 @@ pub async fn run(
     start_scans(&stores, &harnesses, &connectors).await?;
     expiry::withdraw_queued(&stores).await?;
     prepare_deletions(&stores, local, &deletions, &loops.runner).await?;
+
+    // Before the scans, which tell the runner the lines of these files they pass.
+    loops.runner.load_readings(&stores).await?;
 
     // Prepare the link tables before any enqueue.
     link::prepare(&stores, &consumers, &running).await?;
@@ -1179,7 +1186,8 @@ impl LoopSet {
         }
     }
 
-    /// Follow deletions and publish the stored copies before each scan advances.
+    /// Follow deletions and the runner's files written anew, and publish the stored copies before
+    /// each scan advances.
     fn follow(
         self,
         runner: Runner,
@@ -1190,7 +1198,11 @@ impl LoopSet {
         let scans = self
             .scans
             .into_iter()
-            .map(|scan| scan.with_deletions(deletions).with_counters(counters))
+            .map(|scan| {
+                scan.with_deletions(deletions)
+                    .with_readings(runner.readings())
+                    .with_counters(counters)
+            })
             .collect();
         listeners.open_feeds.send_replace(0);
         (

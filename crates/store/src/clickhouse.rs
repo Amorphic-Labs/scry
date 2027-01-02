@@ -1512,8 +1512,8 @@ impl ClickHouse {
 
     /// The log records of `tenant` in `range`, under any of its paths, as [`Self::read_raw`]
     /// reads, orders and bounds them: a link rule's raw lines. `blocks` holds every record wanted, and `read_times` may
-    /// bound their read time too. Nothing within the bounds is left out, so a file's records
-    /// captured twice are each returned.
+    /// bound their read time too. Nothing within the bounds is left out but a replaced record
+    /// ([`RawRecord::is_replaced`]), so a file's records captured twice are each returned.
     pub async fn read_raw_file_range(
         &self,
         tenant: TenantId,
@@ -1547,7 +1547,7 @@ impl ClickHouse {
                         .param("last", *range.offsets.end()),
                 )
             },
-            &|_| true,
+            &|record| !record.is_replaced(),
             budget_bytes,
         )
         .await

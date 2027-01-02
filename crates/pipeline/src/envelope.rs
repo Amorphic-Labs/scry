@@ -75,6 +75,9 @@ pub const FILE_ID: &str = "scry.file_id";
 /// Log: the id of the reading a file line belongs to, once its file was written anew
 /// ([`crate::FileReading`]). Absent on a line of a file's first reading.
 pub const READING: &str = "scry.reading";
+/// Log: the id of the reading that replaced this record's, as the server marks the record once it
+/// has proof ([`crate::Replacement`]). No sender sets it.
+pub const REPLACED: &str = "scry.replaced";
 /// The event name of the log on [`AGENT_STREAM`] whose body is a [`crate::ClosedReading`].
 pub const READING_CLOSED: &str = "scry.reading_closed";
 /// Log: the row watermark, for database surfaces.

@@ -11,5 +11,6 @@ pub mod mcp;
 pub mod monitors;
 pub mod pipeline_health;
 pub mod purge;
+pub mod readings;
 pub mod replay;
 pub mod secrets;

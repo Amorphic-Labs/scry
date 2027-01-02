@@ -34,6 +34,7 @@ use crate::server::pipeline_health::ClickHouseMemory;
 use crate::server::purge::{
     PartitionId, PartitionRewrite, PurgeReach, PurgedTable, TablePartition,
 };
+use crate::server::readings::IS_DUE;
 use crate::token::{DedupToken, replay_counts_token};
 use crate::{
     BlockRange, ClickHouse, ClickHouseError, CursorKey, CursorRow, InsertCoreError, PlannedCursor,
@@ -2750,7 +2751,18 @@ impl Postgres {
         trigger: &ReplayTrigger,
     ) -> Result<StartedReplay, PostgresError> {
         let mut tx = self.pool.begin().await.map_err(|e| self.error(e))?;
-        let replay = self.insert_replay(&mut tx, trigger).await?;
+        let replay = self.start_replay_in(&mut tx, trigger).await?;
+        tx.commit().await.map_err(|e| self.error(e))?;
+        Ok(replay)
+    }
+
+    /// [`Self::start_replay`] on `tx`.
+    pub(crate) async fn start_replay_in(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        trigger: &ReplayTrigger,
+    ) -> Result<StartedReplay, PostgresError> {
+        let replay = self.insert_replay(tx, trigger).await?;
         if let ReplayTrigger::Session {
             tenant_id,
             harness,
@@ -2762,9 +2774,8 @@ impl Postgres {
                 harness: harness.clone(),
                 session_id: *session_id,
             };
-            self.list_steps_in(&mut tx, replay.replay, &[step]).await?;
+            self.list_steps_in(tx, replay.replay, &[step]).await?;
         }
-        tx.commit().await.map_err(|e| self.error(e))?;
         Ok(replay)
     }
 
@@ -2875,12 +2886,14 @@ impl Postgres {
             .map_err(|e| self.error(e))
     }
 
-    /// Whether any run still needs the runner: one that hasn't ended, or an ended one
-    /// [`Self::read_uncompacted_replays`] returns.
+    /// Whether anything still needs the runner: a run that hasn't ended, an ended one
+    /// [`Self::read_uncompacted_replays`] returns, or a file reading
+    /// [`Self::read_due_readings`] returns.
     pub async fn has_replay_work(&self) -> Result<bool, PostgresError> {
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM replays r WHERE r.ended_at IS NULL \
-             OR (r.compacted_at IS NULL AND {ENDS_AT_LAST_STEP}))"
+             OR (r.compacted_at IS NULL AND {ENDS_AT_LAST_STEP})) \
+             OR EXISTS (SELECT 1 FROM file_readings WHERE {IS_DUE})"
         );
         sqlx::query_scalar(AssertSqlSafe(sql))
             .fetch_one(&self.pool)

@@ -57,7 +57,8 @@ impl RawRecord {
         log.attributes.get(envelope::OFFSET)?.parse().ok()
     }
 
-    /// File identity scoped to the capturing host. Older sources have only the path.
+    /// File identity scoped to the capturing host, and to the reading of a file written anew, whose
+    /// offsets count from its start again. Older sources have only the path.
     /// A hash lets retained counts keep the order without retaining the path.
     pub fn file_position(&self, holder: SessionId) -> Option<(EventId, u64)> {
         let RawSignal::Log(log) = &self.signal else {
@@ -67,7 +68,11 @@ impl RawRecord {
             .into_iter()
             .find_map(|key| Some((key, log.attributes.get(key)?.as_str())))?;
         let host = self.host.map_or_default(|id| id.to_string());
-        let digest = RecordDigest::new([host.as_str(), kind, file]);
+        let digest = RecordDigest::new(
+            [host.as_str(), kind, file]
+                .into_iter()
+                .chain(self.reading()),
+        );
         let id = EventId::for_call_copy(&self.stream, holder, None, None, &digest, 0, 0);
         Some((id, self.file_offset()?))
     }
@@ -400,6 +405,22 @@ mod tests {
         assert_ne!(first, position(1, "old", Some("other")));
         assert_ne!(first, position(1, "file", None));
         assert_ne!(position(1, "old", None), position(1, "moved", None));
+
+        // A file written anew counts its offsets from its start again.
+        let mut anew = file_line("{}");
+        let RawSignal::Log(log) = &mut anew.signal else {
+            unreachable!()
+        };
+        log.attributes
+            .insert(envelope::FILE_ID.into(), "file".into());
+        let of = |raw: &RawRecord| raw.file_position(SessionId::from_bytes([1; 16]));
+        let before = of(&anew);
+        let RawSignal::Log(log) = &mut anew.signal else {
+            unreachable!()
+        };
+        log.attributes
+            .insert(envelope::READING.into(), "anew".into());
+        assert_ne!(before, of(&anew));
     }
 
     fn body(record: &RawRecord) -> &str {
