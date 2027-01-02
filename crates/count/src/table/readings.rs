@@ -139,9 +139,16 @@ fn balances<'a>(
         // reading behind the listed calls. Keep the higher baseline for retries.
         if reset
             && (reading.file != prior.file
-                || listed
-                    .iter()
-                    .any(|call| call.at >= DateTime::from_timestamp_nanos(prior.at)))
+                || list.calls.iter().any(|row| {
+                    let detail = list.detail(row);
+                    !list.is_copied(row)
+                        && match row.position(detail) {
+                            Some((file, offset)) if Some(file) == prior.file => {
+                                offset > prior.offset
+                            }
+                            _ => row.at(detail) >= prior.at,
+                        }
+                }))
         {
             previous.insert(reading.series, prior);
             continue;

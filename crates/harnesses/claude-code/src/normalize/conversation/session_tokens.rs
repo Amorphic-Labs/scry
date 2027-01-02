@@ -101,6 +101,7 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
     if start.timestamp_nanos_opt().is_none() {
         return Err(UncountedReason::Damaged);
     }
+    let resumed = raw.resource.contains_key(crate::capture::RESUMED.as_str());
     let carried = total.is_carried(raw);
     for (model, usage) in total.model_usage {
         let series = format!("cost-state:{start}:{model}")
@@ -131,8 +132,8 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
                 tokens,
                 reasoning: 0,
                 parts: Box::default(),
-                // Without an observation time this is just a starting balance.
-                is_finished: at.is_some(),
+                // An undated or restored total is only a starting balance.
+                is_finished: at.is_some() && !resumed,
                 origin: LineOrigin::Own,
                 source: UsageSource::Unlisted,
                 speed: None,
@@ -141,7 +142,7 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
             }),
         };
         // Only a fresh series has a known zero. Repeated snapshots share this initial reading.
-        if !carried && at.is_some() && offset > 0 {
+        if !carried && !resumed && at.is_some() && offset > 0 {
             lines.push(reading(start, 0, model.clone(), Some(Tokens::default())));
         }
         // With no preceding time a restored total is a baseline only.

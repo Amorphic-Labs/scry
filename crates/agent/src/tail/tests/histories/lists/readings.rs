@@ -74,6 +74,38 @@ async fn a_late_reply_consumes_the_balance_without_adding_a_request_for_it() {
 }
 
 #[tokio::test]
+async fn a_resume_starts_at_the_first_total_even_after_a_timed_line() {
+    let name = HarnessName::ClaudeCode;
+    let history = import(
+        name,
+        &[
+            json!({"type":"system","sessionId":"a","subtype":"resume"}),
+            json!({"type":"user","sessionId":"a","timestamp":BEFORE}),
+            total(100),
+            reply("new", 10),
+            total(120),
+        ],
+    )
+    .await;
+    let counted = table(&history.records);
+    let calls = counted.calls(session_id(name, "a"));
+    assert_eq!(calls.iter().map(|c| c.sum.tokens[0]).sum::<u64>(), 20);
+}
+
+#[tokio::test]
+async fn a_reset_can_reach_the_same_total_again_after_a_listed_reply() {
+    let name = HarnessName::ClaudeCode;
+    let history = import(
+        name,
+        &[reply("one", 100), total(100), total(40), total(100)],
+    )
+    .await;
+    let counted = table(&history.records);
+    let calls = counted.calls(session_id(name, "a"));
+    assert_eq!(calls.iter().map(|c| c.sum.tokens[0]).sum::<u64>(), 200);
+}
+
+#[tokio::test]
 async fn a_fork_starts_at_its_first_reading_and_a_reset_has_no_day() {
     let mut copy = reply("copy", 100);
     copy["requestSessionId"] = json!("parent");
@@ -194,6 +226,7 @@ async fn only_the_recorded_reply_has_a_day_when_the_readings_straddle_local_midn
             .find(|c| c.cell.source == UsageSource::WorkedOut)
             .expect("the rise");
         assert_eq!(rise.sum.tokens[0], 7);
+        assert_eq!(rise.sum.calls, 0, "{name:?}");
         assert_eq!(rise.at, AFTER.parse::<DateTime<Utc>>().expect("time"));
         assert!(rise.cell.day_in(&Utc).is_some());
         assert_eq!(rise.cell.day_in(&kathmandu), None);

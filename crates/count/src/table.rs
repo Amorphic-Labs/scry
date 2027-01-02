@@ -223,7 +223,8 @@ impl Usage {
             at: row.at(detail),
             tokens: row.tokens(detail),
             reasoning: row.reasoning(detail),
-            first: true,
+            // A running total can include several replies without naming any of them.
+            first: detail.source == UsageSource::Recorded || row.total_offset(detail).is_none(),
         }
     }
 }
