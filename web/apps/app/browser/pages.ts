@@ -198,6 +198,9 @@ export async function load(page: Page, path: string, dataset: MockDataset): Prom
     // oxlint-disable-next-line no-await-in-loop -- as above
     await settle(page, inFlight);
   }
+  // Check the page where a reader starts. Left at its end, a row can lie half under the top bar,
+  // where axe measures its switch as too small to tap.
+  await page.evaluate(() => window.scrollTo(0, 0));
   return faults;
 }
 
