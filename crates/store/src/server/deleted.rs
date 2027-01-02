@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use clickhouse::Row;
 use clickhouse::query::Query;
+use scry_pipeline::ListReceipt;
 use scry_schema::{CALL_LINE_TABLE, CoreTable, HarnessKind, SessionId, TenantId};
 use serde::Deserialize;
 use sqlx::{Connection as _, FromRow, PgConnection};
@@ -162,6 +163,31 @@ impl NewestPurges {
 }
 
 impl Postgres {
+    /// What the list of deleted sessions held when [`Self::store_list_receipt`] last ran; `None`
+    /// before it first did.
+    pub async fn read_list_receipt(&self) -> Result<Option<ListReceipt>, PostgresError> {
+        let stored: Option<String> = sqlx::query_scalar(
+            "SELECT deletion_list::text FROM install WHERE deletion_list IS NOT NULL",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| self.error(e))?;
+        stored
+            .map(|json| serde_json::from_str(&json).map_err(|e| self.error(e)))
+            .transpose()
+    }
+
+    /// Keeps `receipt` beside the install's id, in place of an earlier one.
+    pub async fn store_list_receipt(&self, receipt: &ListReceipt) -> Result<(), PostgresError> {
+        let json = serde_json::to_string(receipt).map_err(|e| self.error(e))?;
+        sqlx::query("UPDATE install SET deletion_list = $1::jsonb")
+            .bind(json)
+            .execute(&self.pool)
+            .await
+            .map(drop)
+            .map_err(|e| self.error(e))
+    }
+
     /// `tenant`'s session purges whose rows aren't deleted yet.
     pub async fn read_pending_session_purges(
         &self,

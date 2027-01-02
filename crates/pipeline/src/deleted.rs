@@ -1,7 +1,7 @@
 //! The list of deleted sessions: a file outside the stores and their backups, which capture,
 //! normalizing and a restore follow, so a deleted session stays deleted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -14,10 +14,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use tokio::sync::watch;
+use uuid::Uuid;
 
 use crate::NewerFormatError;
 
 const ENTRY_FORMAT: u64 = 1;
+
+/// The file beside the list that holds its [`ListWitness`]. Its name shares nothing with the
+/// list's, so what moves or loses `deleted-sessions.*` leaves it.
+const WITNESS: &str = "last-deletion.json";
 
 /// A session to add to the list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +121,82 @@ impl Listed {
     }
 }
 
+/// What the list held at one time, kept apart from it, so a list that lost entries since is found
+/// out. Every list that grew out of that one starts with its bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListReceipt {
+    /// The number of its newest change, 0 when it held none.
+    pub last_number: u64,
+    /// How many sessions were deleted.
+    pub session_count: usize,
+    bytes: usize,
+    sha256: Sha256Hash,
+    /// The hash of the deleted sessions' ids, in their order.
+    sessions: Sha256Hash,
+}
+
+impl ListReceipt {
+    /// Whether the sessions of `listed` and `more` are the ones that were deleted.
+    pub fn is_met_by(&self, listed: &Listed, more: &[DeletedSession]) -> bool {
+        let sessions: BTreeSet<SessionId> = (listed.sessions.keys().copied())
+            .chain(more.iter().map(|deleted| deleted.session_id))
+            .collect();
+        hash_ids(&sessions) == self.sessions
+    }
+}
+
+fn hash_ids<'a>(sessions: impl IntoIterator<Item = &'a SessionId>) -> Sha256Hash {
+    let mut hasher = Sha256::new();
+    for session in sessions {
+        hasher.update(session.as_bytes());
+    }
+    Sha256Hash::from_bytes(hasher.finalize().into())
+}
+
+/// The newest [`ListReceipt`] of this folder's list, in a file beside it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListWitness {
+    /// Which copy of the list this is, drawn at random. Two machines that started from one list each
+    /// go on with their own, so the same number there says nothing about this one.
+    pub copy_id: Uuid,
+    /// The install the list belongs to, as its stores have it.
+    pub install_id: Uuid,
+    /// What the list held after its newest change.
+    pub receipt: ListReceipt,
+}
+
+impl ListWitness {
+    fn read(path: &Path) -> Result<Option<Self>, DeletedSessionsError> {
+        let text = match fs::read(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            read => read,
+        };
+        let error = |source| DeletedSessionsError::Read {
+            path: path.to_owned(),
+            source,
+        };
+        let text = text.map_err(error)?;
+        NewerFormatError::check(path, &text, ENTRY_FORMAT)?;
+        serde_json::from_slice(&text).map_err(|e| error(e.into()))
+    }
+
+    fn write(&self, path: &Path) -> Result<(), DeletedSessionsError> {
+        let replace = || {
+            let temp = path.with_extension("json.new");
+            let mut file = new_file(&temp)?;
+            serde_json::to_writer(&mut file, self)?;
+            file.sync_all()?;
+            fs::rename(temp, path)?;
+            path.parent()
+                .map_or(Ok(()), |dir| File::open(dir)?.sync_all())
+        };
+        replace().map_err(|source| DeletedSessionsError::Write {
+            path: path.to_owned(),
+            source,
+        })
+    }
+}
+
 /// The deleted sessions of one install, shared by the agent and the server. Its default keeps
 /// them in memory alone.
 #[derive(Debug, Default)]
@@ -124,6 +205,8 @@ pub struct DeletedSessions {
     listed: watch::Sender<Listed>,
     /// Held while a change is numbered and written.
     writing: Mutex<Journal>,
+    /// Locked only while `writing` is, or to read it.
+    witness: Mutex<Option<ListWitness>>,
 }
 
 const RECOVERY: &str = "Restore copies of deleted-sessions.jsonl and deleted-sessions.sha256, or \
@@ -202,6 +285,7 @@ impl DeletedSessions {
     /// Checks every entry before startup changes any files. The list itself must still be
     /// loaded after any previous writer has stopped.
     pub fn check_format(path: &Path) -> Result<(), DeletedSessionsError> {
+        ListWitness::read(&path.with_file_name(WITNESS))?;
         Self::read(path).map(drop)
     }
 
@@ -255,11 +339,66 @@ impl DeletedSessions {
                 .ok_or_else(|| DeletedSessionsError::Damaged { path: path.clone() })?;
             listed = parse_list(prefix)?;
         }
+        let witness = ListWitness::read(&path.with_file_name(WITNESS))?;
         Ok(Self {
             path: Some(path),
             listed: watch::Sender::new(listed),
             writing: Mutex::new(journal),
+            witness: Mutex::new(witness),
         })
+    }
+
+    /// What the list holds now, to keep elsewhere.
+    pub fn receipt(&self) -> ListReceipt {
+        let journal = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        journal.receipt(&self.listed.borrow())
+    }
+
+    /// Whether this list is the one `receipt` was taken of, or grew out of it. Blocks on the file's
+    /// read.
+    pub fn holds(&self, receipt: &ListReceipt) -> Result<bool, DeletedSessionsError> {
+        let written = {
+            let journal = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+            journal.bytes
+        };
+        if receipt.bytes > written {
+            return Ok(false);
+        }
+        let Some(path) = self.path.as_ref().filter(|_| receipt.bytes > 0) else {
+            return Ok(receipt.last_number <= self.listed.borrow().last_number);
+        };
+        let text = fs::read(path).map_err(|source| DeletedSessionsError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(text
+            .get(..receipt.bytes)
+            .is_some_and(|held| Sha256Hash::of(held) == receipt.sha256))
+    }
+
+    /// The witness in the list's folder; `None` before [`Self::witness_as`] wrote the first.
+    pub fn witness(&self) -> Option<ListWitness> {
+        let witness = self.witness.lock().unwrap_or_else(PoisonError::into_inner);
+        witness.clone()
+    }
+
+    /// Writes the witness of the list as it stands, as copy `copy_id` of install `install_id`. Each
+    /// change renews it while it matches the list. Blocks on the file's write.
+    pub fn witness_as(&self, copy_id: Uuid, install_id: Uuid) -> Result<(), DeletedSessionsError> {
+        let journal = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.renew_witness(ListWitness {
+            copy_id,
+            install_id,
+            receipt: journal.receipt(&self.listed.borrow()),
+        })
+    }
+
+    fn renew_witness(&self, renewed: ListWitness) -> Result<(), DeletedSessionsError> {
+        if let Some(path) = &self.path {
+            renewed.write(&path.with_file_name(WITNESS))?;
+        }
+        *self.witness.lock().unwrap_or_else(PoisonError::into_inner) = Some(renewed);
+        Ok(())
     }
 
     /// What the list holds now.
@@ -319,12 +458,13 @@ impl DeletedSessions {
         })
     }
 
-    /// Imports the last purge of each session into a new list as one change. A partial
-    /// import would make the next start skip every remaining session.
-    pub fn seed(&self, deleted: Vec<DeletedSession>) -> Result<(), DeletedSessionsError> {
+    /// Adds each of `deleted` the list lacks, all in one write. A partial import would make the
+    /// next start skip every remaining session.
+    pub fn import(&self, deleted: Vec<DeletedSession>) -> Result<(), DeletedSessionsError> {
         self.change(|listed| {
-            assert_eq!(listed.last_number, 0, "seeding an existing list");
-            deleted.into_iter().map(Change::Deleted)
+            let mut missing = deleted;
+            missing.retain(|deleted| listed.get(deleted.session_id).is_none());
+            missing.into_iter().map(Change::Deleted)
         })
         .map(drop)
     }
@@ -345,6 +485,9 @@ impl DeletedSessions {
         if lines.is_empty() {
             return Ok(false);
         }
+        // One that says otherwise is left as it is, since it may be all that shows a loss.
+        let before = journal.receipt(&self.listed.borrow());
+        let witness = self.witness().filter(|witness| witness.receipt == before);
         if let Some(path) = &self.path {
             journal
                 .append(path, &lines)
@@ -358,9 +501,16 @@ impl DeletedSessions {
                 listed.apply(line);
             }
         });
+        // After the change is whole on disk: a witness ahead of its list would say that it lost one.
+        let witnessed = witness.map_or(Ok(()), |witness| {
+            self.renew_witness(ListWitness {
+                receipt: journal.receipt(&self.listed.borrow()),
+                ..witness
+            })
+        });
         // Publish before another writer takes the next number.
         drop(journal);
-        Ok(true)
+        witnessed.map(|()| true)
     }
 }
 
@@ -410,6 +560,16 @@ impl Journal {
             bytes: committed.len(),
             digest: Sha256::new_with_prefix(committed),
         }))
+    }
+
+    fn receipt(&self, listed: &Listed) -> ListReceipt {
+        ListReceipt {
+            last_number: listed.last_number,
+            session_count: listed.sessions.len(),
+            bytes: self.bytes,
+            sha256: Sha256Hash::from_bytes(self.digest.clone().finalize().into()),
+            sessions: hash_ids(listed.sessions.keys()),
+        }
     }
 
     fn append(&mut self, path: &Path, lines: &[Line]) -> io::Result<()> {
@@ -585,6 +745,91 @@ mod tests {
         }
         fs::remove_file(&path).expect("removes");
         assert!(DeletedSessions::load(path).is_err());
+    }
+
+    #[test]
+    fn a_receipt_tells_a_list_that_grew_from_one_that_lost_entries() {
+        let dir = tempdir().expect("a temporary folder");
+        let path = dir.path().join("deleted-sessions.jsonl");
+        let load = || DeletedSessions::load(path.clone()).expect("loads");
+        let list = load();
+        let empty = list.receipt();
+        list.add(deleted(1, true)).expect("adds");
+        let one = list.receipt();
+        let copies = [&path, &path.with_extension("sha256")]
+            .map(|file| (file.clone(), fs::read(file).expect("reads")));
+        list.add(deleted(2, true)).expect("adds");
+        let two = list.receipt();
+        for receipt in [&empty, &one, &two] {
+            assert!(load().holds(receipt).expect("reads"), "{receipt:?}");
+        }
+
+        // An older pair put back, which then goes on by itself to the same number.
+        for (file, bytes) in &copies {
+            fs::write(file, bytes).expect("puts the copy back");
+        }
+        let older = load();
+        assert!(older.holds(&one).expect("reads"));
+        assert!(!older.holds(&two).expect("reads"));
+        assert!(!two.is_met_by(&older.listed(), &[]));
+        assert!(two.is_met_by(&older.listed(), &[deleted(2, false)]));
+        older.add(deleted(3, true)).expect("adds");
+        assert_eq!(older.receipt().last_number, two.last_number);
+        assert!(!older.holds(&two).expect("reads"), "an equal number");
+
+        for (file, _) in &copies {
+            fs::remove_file(file).expect("loses both files");
+        }
+        let lost = load();
+        assert!(lost.holds(&empty).expect("reads"));
+        assert!(!lost.holds(&one).expect("reads"));
+    }
+
+    #[test]
+    fn a_witness_follows_every_change_and_outlives_both_files_of_the_list() {
+        let dir = tempdir().expect("a temporary folder");
+        let path = dir.path().join("deleted-sessions.jsonl");
+        let load = || DeletedSessions::load(path.clone()).expect("loads");
+        let list = load();
+        list.add(deleted(1, true)).expect("adds");
+        assert_eq!(load().witness(), None, "nothing started here yet");
+        let (copy_id, install_id) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        list.witness_as(copy_id, install_id).expect("writes");
+        list.add(deleted(2, true)).expect("adds");
+        list.take_back(session(1), DateTime::UNIX_EPOCH)
+            .expect("takes back");
+        let witness = ListWitness {
+            copy_id,
+            install_id,
+            receipt: list.receipt(),
+        };
+        assert_eq!(load().witness().as_ref(), Some(&witness));
+        fs::remove_file(&path).expect("removes");
+        fs::remove_file(path.with_extension("sha256")).expect("removes");
+        let lost = load();
+        assert_eq!(lost.witness().as_ref(), Some(&witness));
+        assert!(!lost.holds(&witness.receipt).expect("reads"));
+        lost.add(deleted(3, true)).expect("adds");
+        assert_eq!(load().witness(), Some(witness), "it still shows the loss");
+    }
+
+    #[test]
+    fn a_witness_that_cannot_be_written_fails_a_deletion_that_still_counts() {
+        let dir = tempdir().expect("a temporary folder");
+        let path = dir.path().join("deleted-sessions.jsonl");
+        let list = DeletedSessions::load(path.clone()).expect("loads");
+        list.witness_as(Uuid::from_u128(1), Uuid::from_u128(2))
+            .expect("writes");
+        let blocked = dir.path().join("last-deletion.json.new");
+        fs::create_dir(&blocked).expect("blocks the write");
+        assert!(list.add(deleted(1, true)).is_err());
+        fs::remove_dir(blocked).expect("unblocks it");
+        list.add(deleted(1, true)).expect("is deleted already");
+        list.add(deleted(2, true)).expect("takes the next number");
+        let read = DeletedSessions::load(path).expect("reads");
+        assert_eq!(read.listed().sessions().count(), 2);
+        let receipt = read.witness().expect("a witness").receipt;
+        assert!(read.holds(&receipt).expect("reads"));
     }
 
     #[test]

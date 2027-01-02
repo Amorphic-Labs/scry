@@ -6,7 +6,7 @@ use std::path::Path;
 use scry_pipeline::{DeletedSession, DeletedSessions, DeletionCause};
 
 use super::*;
-use crate::deletions::Deletions;
+use crate::deletions::{Deletions, find_unlisted};
 use crate::expiry::BATCH_SESSIONS;
 
 /// The id of an event no other test writes.
@@ -852,6 +852,66 @@ async fn a_list_never_written_is_filled_from_the_purges_of_sessions_still_gone()
         .await
         .expect("reads the list");
     assert!(list.listed().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_list_that_lost_entries_gets_them_back_from_the_purges() {
+    let r = Replaying::new("deletions-unlisted").await;
+    let harness = events_harness(1);
+    r.insert(&["first:1:x", "second:1:y"]).await;
+    r.normalize(&harness).await;
+    let (list, deletions) = following();
+    for native in ["first", "second"] {
+        let status = r.ask_purge(&deletions, native, true).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+    let receipt = list.receipt();
+    r.replay(&runner(&harness).with_deletions(&deletions)).await;
+
+    let older = DeletedSessions::default();
+    older.add(deleted("first", false)).expect("lists");
+    let unlisted = find_unlisted(&r.stores, r.tenant_id(), &older)
+        .await
+        .expect("reads the purges");
+    let ids: Vec<SessionId> = unlisted.iter().map(|deleted| deleted.session_id).collect();
+    assert_eq!(ids, [EventsHarness::session("second")]);
+    assert!(!receipt.is_met_by(&older.listed(), &[]));
+    assert!(receipt.is_met_by(&older.listed(), &unlisted));
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn postgres_keeps_what_the_list_holds_after_each_change() {
+    let database = DedicatedDatabase::new("deletions-receipt");
+    let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
+    let (list, deletions) = following();
+    let mut app = Arc::into_inner(app_reading((*database).clone(), tenant).await)
+        .expect("the only reference");
+    app.deletions = deletions;
+    let app = Arc::new(app);
+    let postgres = &app.stores.postgres;
+    execute_as_owner(
+        postgres,
+        "INSERT INTO install (install_id) VALUES (gen_random_uuid())",
+    )
+    .await;
+    let read = async || postgres.read_list_receipt().await.expect("reads");
+    assert_eq!(read().await, None);
+
+    let (tracker, cancel) = (TaskTracker::new(), CancellationToken::new());
+    crate::deletions::spawn_receipts(&app, &tracker, &cancel);
+    for native in ["first", "second"] {
+        list.add(deleted(native, true)).expect("lists");
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while read().await != Some(list.receipt()) {}
+        })
+        .await
+        .expect("Postgres holds the newest receipt");
+    }
+    cancel.cancel();
+    tracker.close();
+    tracker.wait().await;
 }
 
 #[tokio::test]

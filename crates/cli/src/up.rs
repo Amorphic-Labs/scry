@@ -45,7 +45,7 @@ use crate::port_holder::PortHolder;
 use crate::secrets::Secrets;
 use crate::site::Site;
 use crate::status::answers_http_ok;
-use crate::{restore, upkeep};
+use crate::{deletion_list, restore, upkeep};
 
 /// How often `scry up` checks its containers.
 const SUPERVISE_EVERY: Duration = Duration::from_secs(15);
@@ -133,7 +133,7 @@ pub(crate) async fn up(site: &Site, mut kept: Vec<KeptListener>) -> anyhow::Resu
         };
         let started = async {
             start_stores(site, &secrets).await?;
-            let prepared = prepare_stores(site, &secrets).await?;
+            let prepared = prepare_stores(site, &secrets, &deleted_sessions).await?;
             start_collector(site, &secrets).await?;
             Ok(prepared)
         }
@@ -410,7 +410,13 @@ fn check_stores_healthy(containers: &[(Part, ContainerState)]) -> Result<(), Unh
 /// migrations, then ClickHouse's, whose readers read the install's tenant, records the install id
 /// in a store that lacks it, and returns the stores with that tenant, which the first run draws
 /// and stores in Postgres.
-async fn prepare_stores(site: &Site, secrets: &Secrets) -> anyhow::Result<(Stores, TenantId)> {
+///
+/// Last it checks that `deleted_sessions` lost nothing ([`deletion_list::check_complete`]).
+async fn prepare_stores(
+    site: &Site,
+    secrets: &Secrets,
+    deleted_sessions: &DeletedSessions,
+) -> anyhow::Result<(Stores, TenantId)> {
     let database = site.database();
     let postgres = Postgres::connect(&postgres_config(site, secrets), database.clone()).await?;
     let clickhouse = ClickHouse::new(&clickhouse_config(site, secrets), database);
@@ -421,6 +427,9 @@ async fn prepare_stores(site: &Site, secrets: &Secrets) -> anyhow::Result<(Store
         }
         checked => checked?,
     };
+    if let StoredInstallId::Agreed(install) = stored_id {
+        deletion_list::witness_first(deleted_sessions, install)?;
+    }
     if site.worktree().is_none() && postgres.has_migrated().await? {
         let pending = prepare_migrations(&clickhouse, &postgres, &sets).await?;
         if pending.is_empty() {
@@ -436,7 +445,7 @@ async fn prepare_stores(site: &Site, secrets: &Secrets) -> anyhow::Result<(Store
                 .context("cannot take the snapshot before migrating")?;
         }
     }
-    let tenant = backup::while_migrating(site, async {
+    let (tenant, install) = backup::while_migrating(site, async {
         postgres.migrate().await?;
         #[expect(
             clippy::disallowed_methods,
@@ -449,18 +458,19 @@ async fn prepare_stores(site: &Site, secrets: &Secrets) -> anyhow::Result<(Store
             clippy::disallowed_methods,
             reason = "a new install's id is drawn once and then read back from the stores"
         )]
-        stored_id
+        let install = stored_id
             .record(&clickhouse, &postgres, || {
                 InstallId::from_uuid(Uuid::new_v4())
             })
             .await?;
-        Ok(tenant)
+        Ok((tenant, install))
     })
     .await?;
     let stores = Stores {
         clickhouse,
         postgres,
     };
+    deletion_list::check_complete(site, deleted_sessions, &stores, tenant, install).await?;
     Ok((stores, tenant))
 }
 
@@ -1330,6 +1340,7 @@ pub(crate) async fn down(site: &Site, delete_data: bool) -> anyhow::Result<()> {
         drop_databases(&lock, site).await?;
         lock.clear_restoring()?;
         restore::forget_replaced(site)?;
+        deletion_list::forget(site)?;
     }
     // A supervising `up` takes a moment to see the mark, and a backup or a restore run after this
     // refuses until it ends.

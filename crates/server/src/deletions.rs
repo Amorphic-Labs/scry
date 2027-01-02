@@ -141,7 +141,7 @@ impl Deletions {
     /// Imports the previous purges together before serving requests.
     async fn import(&self, deleted: Vec<DeletedSession>) -> Result<(), DeletedSessionsError> {
         let list = Arc::clone(&self.list);
-        tokio::task::spawn_blocking(move || list.seed(deleted))
+        tokio::task::spawn_blocking(move || list.import(deleted))
             .await
             .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
     }
@@ -155,8 +155,7 @@ impl Deletions {
     }
 
     /// Fills a list that was never written, as on the first start of a release that keeps one or
-    /// after the file was lost, from `tenant`'s ended purges, leaving out a session that went on
-    /// since its purge and was stored again. One whose usage its purge kept still has it.
+    /// after the file was lost, with the deletions [`find_unlisted`] finds.
     pub(crate) async fn seed(
         &self,
         stores: &Stores,
@@ -165,22 +164,7 @@ impl Deletions {
         if self.list.listed().last_number() > 0 {
             return Ok(());
         }
-        let purges = stores
-            .postgres
-            .read_ended_session_purges(tenant)
-            .await
-            .map_err(FollowDeletionsError::ReadPurges)?;
-        let ids: Vec<SessionId> = purges.iter().map(|purge| purge.session_id).collect();
-        let stored = read_stored(stores, tenant, &ids).await?;
-        let counted = read_counted(stores, tenant, &ids).await?;
-        let deleted: Vec<DeletedSession> = purges
-            .into_iter()
-            .filter(|purge| !stored.contains(&purge.session_id))
-            .map(|purge| {
-                let keeps_usage = counted.contains(&purge.session_id);
-                deleted_by(purge, keeps_usage)
-            })
-            .collect();
+        let deleted = find_unlisted(stores, tenant, &self.list).await?;
         if deleted.is_empty() {
             return Ok(());
         }
@@ -302,6 +286,32 @@ impl Deletions {
         });
         Ok((deleted, queued))
     }
+}
+
+/// The deletions that `tenant`'s ended purges name and `list` lacks, leaving out a session that went
+/// on since its purge and was stored again. One whose usage its purge kept still has it.
+pub async fn find_unlisted(
+    stores: &Stores,
+    tenant: TenantId,
+    list: &DeletedSessions,
+) -> Result<Vec<DeletedSession>, FollowDeletionsError> {
+    let mut purges = stores
+        .postgres
+        .read_ended_session_purges(tenant)
+        .await
+        .map_err(FollowDeletionsError::ReadPurges)?;
+    purges.retain(|purge| list.listed().get(purge.session_id).is_none());
+    let ids: Vec<SessionId> = purges.iter().map(|purge| purge.session_id).collect();
+    let stored = read_stored(stores, tenant, &ids).await?;
+    let counted = read_counted(stores, tenant, &ids).await?;
+    Ok(purges
+        .into_iter()
+        .filter(|purge| !stored.contains(&purge.session_id))
+        .map(|purge| {
+            let keeps_usage = counted.contains(&purge.session_id);
+            deleted_by(purge, keeps_usage)
+        })
+        .collect())
 }
 
 /// Queues a purge of each of the first of `tenant`'s `returned` sessions, at most
@@ -481,6 +491,27 @@ pub(crate) fn spawn(
         )
         .instrument(info_span!("deletions")),
     );
+}
+
+/// Starts keeping what the list holds in Postgres too, after each change, until `cancel`. A write
+/// that fails leaves an older receipt, which the list still grew out of; the next change or start
+/// writes again.
+pub(crate) fn spawn_receipts(app: &Arc<App>, tracker: &TaskTracker, cancel: &CancellationToken) {
+    let (stores, list) = (Arc::clone(&app.stores), Arc::clone(&app.deletions.list));
+    let mut changes = list.subscribe();
+    tracker.spawn(cancel.clone().run_until_cancelled_owned(async move {
+        loop {
+            if let Err(error) = stores.postgres.store_list_receipt(&list.receipt()).await {
+                warn!(
+                    error = &error as &dyn std::error::Error,
+                    "cannot note in Postgres what the list of deleted sessions holds"
+                );
+            }
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }));
 }
 
 /// Following the list of deleted sessions failed, at the step the variant names; the next look

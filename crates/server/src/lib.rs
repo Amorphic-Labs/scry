@@ -87,7 +87,7 @@ pub use crate::api::pipeline_health::{
 };
 pub use crate::api::usage_cost::{HostPerson, record_host_person};
 pub use crate::api::usage_total::{VerificationCall, VerificationPage};
-pub use crate::deletions::FollowDeletionsError;
+pub use crate::deletions::{FollowDeletionsError, find_unlisted as find_unlisted_deletions};
 pub use crate::expiry::ExpiryError;
 pub use crate::features::migration_sets;
 pub use crate::health::PROBE_TIMEOUT as HEALTH_PROBE_TIMEOUT;
@@ -801,6 +801,7 @@ pub async fn run(
         .spawn(&app.stores, &app.open_feeds, &tracker, &cancel);
     reprice::spawn(&app, &live, &tracker, &cancel);
     deletions::spawn(&app, local, &tracker, &cancel);
+    deletions::spawn_receipts(&app, &tracker, &cancel);
     expiry::spawn(&app, &config, local, &tracker, &cancel);
     monitors::spawn_runner(&app, &live, &tracker, &cancel);
     report::spawn(&app, &config, &tracker, &cancel);

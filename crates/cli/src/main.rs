@@ -2,6 +2,7 @@
 
 mod backup;
 mod config;
+mod deletion_list;
 mod docker;
 mod files;
 mod fixture;
@@ -491,7 +492,7 @@ async fn manage_service(
 }
 
 /// Runs `scry purge`'s `command`: a purge on the server whose API listens on `port`, which takes the
-/// key `sign_in_key` reads, or the return of a deleted session, which needs no server.
+/// key `sign_in_key` reads, or a change to the list of deleted sessions, which needs no server.
 async fn purge(
     site: &Site,
     port: u16,
@@ -509,6 +510,12 @@ async fn purge(
             print(
                 "scry records the session again. The next start reads every session file again, so what \
                  its agent still holds of it comes back; start scry with `scry up` or its service.\n",
+            );
+        }
+        purge::PurgeCommand::ConfirmList => {
+            deletion_list::confirm(site)?;
+            print(
+                "The next start goes on with the list as it is; start scry with `scry up` or its service.\n",
             );
         }
     }

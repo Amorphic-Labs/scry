@@ -94,6 +94,17 @@ impl Site {
         self.dir.path().join("synthetic/sessions")
     }
 
+    /// The folder of this site that outlives its data.
+    fn run_dir(&self) -> PathBuf {
+        let state = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").expect("home")).join(".local/state")
+            });
+        state.join("scry/worktrees").join(&self.slug)
+    }
+
     /// The `n`th of the site's ten ports, as `scry` derives them from the slug with FNV-1a
     /// (`worktree_port_base` in `src/config.rs`): the agent's OTLP/HTTP is 1, the collector's
     /// OTLP/gRPC 2, the API 5.
@@ -1783,18 +1794,12 @@ fn late_logs_hooks_and_traces_leave_the_transcripts_tokens_intact() {
 )]
 fn a_damaged_list_can_be_rebuilt_from_finished_purges() {
     let mut site = Site::new("recover");
-    let home = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").expect("home")).join(".local/state")
-        });
-    let dir = home.join("scry/worktrees").join(&site.slug);
+    let dir = site.run_dir();
     let list = dir.join("deleted-sessions.jsonl");
     let checksum = list.with_extension("sha256");
     // A worktree keeps its list even when its databases are dropped.
     let saved = tempfile::tempdir_in(&dir).expect("a folder on the same disk");
-    for file in [&list, &checksum] {
+    for file in [&list, &checksum, &list.with_file_name("last-deletion.json")] {
         if file.exists() {
             fs::rename(file, saved.path().join(file.file_name().expect("a name")))
                 .expect("moves an earlier run's file");
@@ -1867,6 +1872,98 @@ fn a_damaged_list_can_be_rebuilt_from_finished_purges() {
     assert!(site.stop().success());
     fs::remove_file(list).expect("removes the test list");
     fs::remove_file(checksum).expect("removes its checksum");
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn a_start_that_lost_the_list_asks_before_it_reads_old_sessions() {
+    let mut site = Site::new("lost");
+    let list = site.run_dir().join("deleted-sessions.jsonl");
+    let pair = [list.clone(), list.with_extension("sha256")];
+    let witness = list.with_file_name("last-deletion.json");
+    // A worktree keeps them when its databases are dropped, an earlier run's too.
+    let forget = || {
+        for file in pair.iter().chain([&witness]) {
+            drop(fs::remove_file(file));
+        }
+    };
+    forget();
+    site.start();
+    let generated = Generated::new();
+    let mut roots = generated.transcripts.iter().filter(|t| !t.has_parent);
+    let gone = roots.next().expect("one session");
+    let kept = roots.next().expect("another session");
+    let path = |id: &str| site.sessions().join(format!("{id}.jsonl"));
+    let (gone_path, kept_path) = (path(&gone.session), path(&kept.session));
+    append(&gone_path, &gone.lines);
+    let stored =
+        |site: &Site| site.clickhouse("SELECT native_id FROM core_session ORDER BY native_id", &[]);
+    site.wait_for("the session arrives", || !stored(&site).is_empty());
+    let id = site.clickhouse("SELECT lower(hex(event_id)) FROM core_session", &[]);
+    let purge = site
+        .scry(&["purge", "session", id.trim()])
+        .output()
+        .expect("purges");
+    assert!(purge.status.success(), "{}", text(&purge));
+    site.wait_for("the purge finishes", || {
+        site.api("/api/v0/purges")["items"][0]["ended_at"].is_string()
+    });
+    // The new databases know of no purge, so only the witness is left to tell of the deletion.
+    assert!(site.stop().success());
+    let copies = pair
+        .clone()
+        .map(|file| fs::read(file).expect("reads the list"));
+    for file in &pair {
+        fs::remove_file(file).expect("loses the list");
+    }
+    for _ in 0..2 {
+        let refused = site.scry(&["up"]).output().expect("tries to start");
+        assert!(!refused.status.success());
+        let error = text(&refused);
+        assert!(
+            error.contains("that one held 1 session, this one 0. ")
+                && error.contains("scry purge confirm-list"),
+            "{error}"
+        );
+        assert_eq!(
+            site.clickhouse("SELECT count() FROM raw_otel_logs", &[]),
+            "0\n",
+            "nothing was read"
+        );
+    }
+
+    // The list put back is the whole of it, also beside stores it never knew.
+    for (file, bytes) in pair.iter().zip(&copies) {
+        fs::write(file, bytes).expect("puts the list back");
+    }
+    append(&kept_path, &kept.lines);
+    site.start();
+    site.wait_for("the other session arrives", || {
+        site.clickhouse("SELECT count() FROM core_session_end", &[]) == "1\n"
+            && is_caught_up(&site.api("/api/v0/pipeline/lag"))
+    });
+    assert_eq!(stored(&site).trim(), kept.session);
+    let unasked = site.scry(&["purge", "confirm-list"]).output();
+    assert!(!unasked.expect("runs").status.success(), "nothing asked");
+    assert!(site.stop().success());
+
+    for file in &pair {
+        fs::remove_file(file).expect("loses the list again");
+    }
+    let refused = site.scry(&["up"]).output().expect("tries to start");
+    assert!(!refused.status.success());
+    let confirmed = site.scry(&["purge", "confirm-list"]).output();
+    let confirmed = confirmed.expect("confirms");
+    assert!(confirmed.status.success(), "{}", text(&confirmed));
+    site.start();
+    site.wait_for("both sessions arrive", || {
+        stored(&site).lines().count() == 2
+    });
+    assert!(site.stop().success());
+    // The answer held for that list alone, which is the one scry knows now.
+    site.start();
+    assert!(site.stop().success());
+    forget();
 }
 
 #[test]
