@@ -91,8 +91,8 @@ pub(crate) struct Tool {
 pub(crate) struct Row {
     pub event: EventId,
     pub key: u32,
-    // Byte alignment saves four padding bytes on every row.
-    time: [u8; 8],
+    millis: i32,
+    offset: u32,
     pub detail: u32,
     read: u16,
     reasoning: u16,
@@ -101,6 +101,10 @@ pub(crate) struct Row {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Detail {
+    // File timestamps usually have millisecond precision. Keep the other
+    // nanoseconds and the common high part here so the offset fits in the row.
+    epoch: i64,
+    file: Option<(EventId, u32)>,
     pub has_request: bool,
     pub offset_high: Option<u32>,
     pub model: Option<ModelId>,
@@ -125,8 +129,13 @@ enum Reading {
 }
 
 impl Row {
-    pub(crate) fn at(&self) -> i64 {
-        i64::from_ne_bytes(self.time)
+    pub(crate) fn at(&self, detail: &Detail) -> i64 {
+        detail.epoch + i64::from(self.millis) * 1_000_000
+    }
+
+    pub(crate) fn position(&self, detail: &Detail) -> Option<(EventId, u64)> {
+        let (file, high) = detail.file?;
+        Some((file, (u64::from(high) << 32) | u64::from(self.offset)))
     }
 
     pub(crate) fn id(&self, detail: &Detail) -> CallKey {
@@ -172,7 +181,7 @@ impl Row {
 
     fn packed(at: i64, line: ModelCallLine) -> (Self, Detail) {
         let ModelCallLine {
-            position: _,
+            position,
             id,
             model,
             tokens,
@@ -196,10 +205,14 @@ impl Row {
         };
         let [low, high, upper, top] = reasoning.to_le_bytes();
         let mut read_high = 0;
+        let millis = i32::try_from(at / 1_000_000 % (1 << 31)).expect("low milliseconds");
         let mut row = Self {
             event: id.event(),
             key,
-            time: at.to_ne_bytes(),
+            millis,
+            offset: position.map_or(0, |(_, offset)| {
+                u32::try_from(offset & u64::from(u32::MAX)).expect("low word")
+            }),
             detail: 0,
             read: 0,
             reasoning: u16::from_le_bytes([low, high]),
@@ -222,6 +235,9 @@ impl Row {
         (
             row,
             Detail {
+                epoch: at - i64::from(millis) * 1_000_000,
+                file: position
+                    .map(|(file, offset)| (file, u32::try_from(offset >> 32).expect("high word"))),
                 has_request,
                 offset_high,
                 model,
@@ -438,7 +454,7 @@ impl CallList {
 
     pub(crate) fn is_copied(&self, row: &Row) -> bool {
         matches!(self.detail(row).origin, LineOrigin::Copied { .. })
-            || self.before_directive(row.at())
+            || self.before_directive(row.at(self.detail(row)))
     }
 
     pub(crate) fn before_directive(&self, at: i64) -> bool {

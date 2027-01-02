@@ -8,12 +8,13 @@ use std::sync::Arc;
 use scry_schema::{EventId, LlmCallId, SessionId, UsageSource};
 
 use crate::list::{Attribution, Detail, Row};
-use crate::{CallList, ClassId, LineOrigin, Marks};
+use crate::{CallList, ClassId, LineOrigin, Marks, UsageVersion};
 
 #[derive(Default)]
 pub(crate) struct Decisions<'a> {
     pub skip: Vec<bool>,
     pub winners: Vec<Winner<'a>>,
+    pub versions: Vec<UsageVersion>,
     pub tools: u64,
     pub marks: Marks,
     pub parent: Option<SessionId>,
@@ -40,6 +41,7 @@ struct Holder {
 
 #[derive(Clone, Copy)]
 struct Version<'a> {
+    position: Option<(EventId, u64)>,
     attribution: Attribution,
     holder: Holder,
     key: u32,
@@ -84,6 +86,24 @@ impl Version<'_> {
                 ..
             }
         )
+    }
+
+    fn finished_counts(self) -> Option<[u64; 6]> {
+        if self.detail.is_finished && self.detail.source == UsageSource::Recorded {
+            self.counts()
+        } else {
+            None
+        }
+    }
+
+    fn corrects(self, earlier: Self) -> bool {
+        self.holder.index == earlier.holder.index
+            && self
+                .position
+                .zip(earlier.position)
+                .is_some_and(|((file, at), (other, before))| file == other && at > before)
+            && self.finished_counts().is_some()
+            && earlier.finished_counts().is_some()
     }
 
     fn beats(self, other: Self) -> bool {
@@ -238,6 +258,7 @@ pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
             let list = &lists[i];
             let row = &list.calls[slot];
             versions.push(Version {
+                position: row.position(list.detail(row)),
                 attribution: list.attribution(row),
                 key: row.key,
                 holder: Holder {
@@ -443,7 +464,7 @@ impl Histories<'_> {
                     v.holder.index,
                     v.holder.copied,
                     v.row.total_offset(v.detail),
-                    v.row.at(),
+                    v.row.at(v.detail),
                     v.row,
                 )
             });
@@ -543,21 +564,31 @@ impl Histories<'_> {
         let (owner, uncertain) = self.owner(&holders, &named);
         let decision = &mut output[owner];
         decision.marks.owner_uncertain += u64::from(uncertain);
-        let mut best = versions
+        // A later finished line in the same file can correct even a larger
+        // reading. Remove superseded lines before comparing across files.
+        let latest: Vec<_> = versions
             .iter()
             .copied()
-            .filter(|&v| !versions.iter().any(|other| other.beats(v)));
+            .filter(|&v| !versions.iter().any(|other| other.corrects(v)))
+            .collect();
+        let mut best = latest
+            .iter()
+            .copied()
+            .filter(|&v| !latest.iter().any(|other| other.beats(v)));
         let rank = |v: &Version<'a>| {
             let counts = v.counts().unwrap_or_default();
+            // Clocks in different files cannot establish a last writer. Prefer
+            // more output, then more tokens overall, and retain both readings.
             (
                 v.detail.model.is_some(),
                 !v.retimed(),
-                v.row.at(),
+                counts[4],
                 counts.into_iter().sum::<u64>(),
                 counts,
                 v.row.reasoning(v.detail),
                 v.detail,
                 v.row.key,
+                v.holder.index,
             )
         };
         let winner = best
@@ -565,6 +596,13 @@ impl Histories<'_> {
             .max_by_key(rank)
             .expect("a finite set has a maximal version");
         if billing.disagree
+            || winner.finished_counts().is_some_and(|chosen| {
+                versions
+                    .iter()
+                    .filter(|v| v.holder.index != winner.holder.index || v.position.is_some())
+                    .filter_map(|v| v.finished_counts())
+                    .any(|n| n != chosen)
+            })
             || winner.detail.is_finished
                 && best.any(|v| {
                     v.counts() != winner.counts()
@@ -574,22 +612,28 @@ impl Histories<'_> {
                         || v.detail.region != winner.detail.region
                 })
         {
-            decision.marks.disagree += 1;
+            self.record_disagreement(versions, winner, decision);
         }
         let original = |v: &&Version<'_>| !v.retimed();
         let at = versions
             .iter()
             .filter(|v| v.holder.index == owner)
             .filter(original)
-            .map(|v| v.row.at())
+            .map(|v| v.row.at(v.detail))
             .min()
-            .or_else(|| versions.iter().filter(original).map(|v| v.row.at()).min())
+            .or_else(|| {
+                versions
+                    .iter()
+                    .filter(original)
+                    .map(|v| v.row.at(v.detail))
+                    .min()
+            })
             .unwrap_or_else(|| {
                 decision.marks.day_uncertain += 1;
                 versions
                     .iter()
                     .filter(|v| v.holder.index == owner)
-                    .map(|v| v.row.at())
+                    .map(|v| v.row.at(v.detail))
                     .min()
                     .expect("an owner holds a line")
             });
@@ -599,6 +643,25 @@ impl Histories<'_> {
             row: winner.row,
             detail: winner.detail,
         });
+    }
+
+    fn record_disagreement(
+        &self,
+        versions: &[Version<'_>],
+        winner: Version<'_>,
+        decision: &mut Decisions<'_>,
+    ) {
+        decision.marks.disagree += 1;
+        let start = decision.versions.len();
+        decision.versions.extend(versions.iter().filter_map(|v| {
+            Some(UsageVersion {
+                id: winner.row.id(winner.detail),
+                holder: self.lists[v.holder.index].session,
+                tokens: v.finished_counts()?,
+                selected: std::ptr::eq(v.row, winner.row),
+            })
+        }));
+        decision.versions[start..].sort_unstable();
     }
 }
 

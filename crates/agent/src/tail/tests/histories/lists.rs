@@ -338,6 +338,10 @@ async fn storage_keeps_versions_and_ordered_iterations_across_retries() {
                     continue;
                 };
                 assert_eq!(row.call_id, Some(call.id.event()));
+                if let Some((file, offset)) = call.position {
+                    assert_eq!(row.header.attributes["scry.call_file"], file.to_string());
+                    assert_eq!(row.source_offset, Some(offset));
+                }
                 assert_eq!(row.model, call.model);
                 assert_eq!(row.output, call.tokens.map(|t| u64::from(t.0[4])));
                 assert_eq!(row.output_reasoning, u64::from(call.reasoning));
@@ -395,6 +399,12 @@ fn copies_in_transcripts() {
         ("directive", "a", "a", "", 3),
         ("cut-original", "a", "", "", 3),
         ("disagree", "a", "", "disagree", 9),
+        ("write-order", "a", "", "disagree", 3),
+        ("codex-write-order", "a", "", "disagree", 3),
+        ("downward", "a", "", "disagree", 100),
+        ("offline", "?", "", "owner disagree", 140),
+        ("child-conflict", "a", "", "disagree", 9),
+        ("parent-duration", "aab", "", "", 10),
         ("retimed", "a", "", "original-day", 3),
         ("retimed-alone", "b", "", "day", 3),
         ("codex-tools", "a", "a", "", 3),
@@ -412,7 +422,15 @@ fn copies_in_transcripts() {
             .iter()
             .flat_map(|file| file.records(&*harness))
             .collect();
+        let reversed = table(&records.iter().rev().cloned().collect::<Vec<_>>());
         let table = table(&records);
+        assert_eq!(table, reversed, "{case}");
+        if mark.contains("disagree") {
+            check_disagreement(&table, case, output);
+        }
+        if case == "parent-duration" {
+            check_fork_duration(&table, &records);
+        }
         let mut actual = String::new();
         let mut invocations = String::new();
         let mut flags = Vec::new();
@@ -487,4 +505,38 @@ async fn known_miscounts_keep_their_per_session_totals_across_deliveries() {
             }
         }
     }
+}
+
+fn check_disagreement(table: &CallTable, case: &str, output: u64) {
+    let mut seen: Vec<_> = table
+        .sessions()
+        .flat_map(|id| table.disagreements(id))
+        .map(|v| (v.tokens[0], v.tokens[4], v.selected))
+        .collect();
+    seen.sort_unstable();
+    let variants = match case {
+        "downward" | "offline" => [(5, 100), (5, 140)],
+        _ => [(5, 9), (8, 3)],
+    };
+    assert_eq!(seen, variants.map(|(i, o)| (i, o, o == output)), "{case}");
+}
+
+fn check_fork_duration(before: &CallTable, records: &[RawRecord]) {
+    let parent = session_id(HarnessName::ClaudeCode, "a");
+    let fork = session_id(HarnessName::ClaudeCode, "b");
+    let calls = before.calls(parent);
+    assert_eq!((calls[1].at - calls[0].at).num_seconds(), 21);
+    assert_eq!(before.parent(fork), Some(parent));
+    let own = before.calls(fork);
+    assert_eq!(own.len(), 1);
+    assert_eq!((own[0].at - calls[0].at).num_days(), 1);
+    let remaining: Vec<_> = records
+        .iter()
+        .filter(|raw| read(raw).iter().any(|line| line.session == fork))
+        .cloned()
+        .collect();
+    let after = table(&remaining);
+    assert_eq!(after.sessions().collect::<Vec<_>>(), [fork]);
+    assert_eq!(after.calls(fork).len(), 3);
+    assert_eq!(after.calls(fork)[2], own[0]);
 }

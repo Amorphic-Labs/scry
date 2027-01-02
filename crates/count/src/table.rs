@@ -110,6 +110,19 @@ pub struct CountedCall<'a> {
     pub sum: Sum,
 }
 
+/// One finished version of a reply whose copies disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct UsageVersion {
+    /// The shared reply.
+    pub id: CallKey,
+    /// Session holding this version.
+    pub holder: SessionId,
+    /// The six token buckets, summed over iterations.
+    pub tokens: [u64; 6],
+    /// Whether this version contributed to the count.
+    pub selected: bool,
+}
+
 /// An immutable count, ordered by session id.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CallTable(BTreeMap<SessionId, Arc<Session>>);
@@ -119,6 +132,7 @@ struct Session {
     list: Arc<CallList>,
     parent: Option<SessionId>,
     marks: Marks,
+    versions: Vec<UsageVersion>,
     tools: u64,
     cells: Vec<Cell>,
 }
@@ -195,7 +209,7 @@ impl Usage {
     fn new(row: &Row, detail: &Detail) -> Self {
         Self {
             id: row.id(detail),
-            at: row.at(),
+            at: row.at(detail),
             tokens: row.tokens(detail),
             reasoning: row.reasoning(detail),
             first: true,
@@ -332,7 +346,7 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
     {
         for row in &list.calls {
             if let Some(offset) = row.total_offset(list.detail(row)) {
-                readings.insert(offset, row.at());
+                readings.insert(offset, row.at(list.detail(row)));
             }
         }
         if let Some(&start) = list.own_times.first() {
@@ -362,7 +376,7 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
             }
             let attribution = list.attribution(row);
             marks.disagree += u64::from(attribution.disagree);
-            builder.push(row, detail, attribution.class, row.at(), Some(i));
+            builder.push(row, detail, attribution.class, row.at(detail), Some(i));
         }
     }
     for winner in decisions.winners {
@@ -372,6 +386,7 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
         list: Arc::clone(list),
         parent: decisions.parent,
         marks,
+        versions: decisions.versions,
         tools: decisions.tools,
         cells: builder.cells,
     }
@@ -439,6 +454,11 @@ impl CallTable {
     /// Ownership and time ambiguities for one session.
     pub fn marks(&self, id: SessionId) -> Option<Marks> {
         self.0.get(&id).map(|s| s.marks)
+    }
+
+    /// Finished versions of disputed calls counted under this session.
+    pub fn disagreements(&self, id: SessionId) -> &[UsageVersion] {
+        self.0.get(&id).map_or(&[], |s| &s.versions)
     }
 
     /// Number of tool calls owned by this session.
