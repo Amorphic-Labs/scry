@@ -2754,7 +2754,7 @@ async fn a_metric_query_past_its_timeout_is_given_up() {
         filters: Box::new([]),
         group_by: Box::new([]),
     });
-    let limits = scry_store::server::mcp::SqlLimits {
+    let limits = scry_store::server::sql::SqlLimits {
         timeout: std::time::Duration::from_millis(200),
         ..PREVIEW_LIMITS
     };

@@ -1,4 +1,4 @@
-//! The MCP unit's store calls: `query_sql` as the site's reader user, and the tables it reads.
+//! SQL a person or a monitor wrote: `query_sql` as the site's reader user, and the tables it reads.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -211,7 +211,7 @@ pub enum DecodeAnswerError {
 }
 
 impl ClickHouse {
-    /// Runs `sql`, one read-only statement written by an MCP client or a monitor, with
+    /// Runs `sql`, one read-only statement written by a person or a monitor, with
     /// `params` bound, as the site's reader user, whose grants, profile and row policies confine it
     /// to `tenant`'s rows in core and feature tables and records views, the views reading `range`.
     /// Keeps the rows that fit `limits` and stops reading there; a query cut short, or still

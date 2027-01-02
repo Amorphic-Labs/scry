@@ -363,7 +363,7 @@ mod tests {
     use scry_query::TimeRange;
 
     use super::*;
-    use crate::server::mcp::SqlLimits;
+    use crate::server::sql::SqlLimits;
     use crate::test_util::{DedicatedDatabase, TestStores, random, site_tenant};
 
     /// A run of `tenant`'s at `at`.

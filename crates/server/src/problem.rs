@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use scry_query::InvalidTimeRangeError;
-use scry_store::server::mcp::QuerySqlError;
+use scry_store::server::sql::QuerySqlError;
 use serde::Serialize;
 use tracing::{debug, warn};
 use utoipa::ToSchema;
@@ -287,7 +287,7 @@ mod tests {
 
         let refused_sql = || QuerySqlError::Refused {
             database: scry_store::DatabaseName::for_target(&scry_store::Target::Install),
-            code: Some(scry_store::server::mcp::ErrorCode(241)),
+            code: Some(scry_store::server::sql::ErrorCode(241)),
             message: "Code: 241. DB::Exception: memory limit exceeded".to_owned(),
         };
         assert!(

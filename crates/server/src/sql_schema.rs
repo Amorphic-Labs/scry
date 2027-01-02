@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use scry_store::server::mcp::{ReadableColumn, ReadableTable};
+use scry_store::server::sql::{ReadableColumn, ReadableTable};
 use serde::Serialize;
 use utoipa::ToSchema;
 

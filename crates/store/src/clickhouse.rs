@@ -38,9 +38,9 @@ use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::clickhouse::raw::RawRow;
-use crate::server::mcp::QuerySqlError;
 use crate::server::purge::PurgedTable;
 use crate::server::replay::{ReplayScope, staging_table};
+use crate::server::sql::QuerySqlError;
 use crate::token::DedupToken;
 use crate::{
     ClickHouseConfig, DatabaseName, DaysSettlePass, Inserted, InvalidStoredValueError, Password,
@@ -4636,7 +4636,7 @@ mod tests {
         let sql = {
             let ch = Arc::clone(&ch);
             tokio::spawn(async move {
-                let limits = crate::server::mcp::SqlLimits {
+                let limits = crate::server::sql::SqlLimits {
                     rows: 10,
                     bytes: 1000,
                     timeout,
@@ -4668,7 +4668,7 @@ mod tests {
         );
         let sql = sql.await.expect("runs");
         assert!(
-            !matches!(sql, Err(crate::server::mcp::QuerySqlError::TimedOut { .. })),
+            !matches!(sql, Err(crate::server::sql::QuerySqlError::TimedOut { .. })),
             "{sql:?}"
         );
     }
@@ -4718,7 +4718,7 @@ mod tests {
         let sql = {
             let ch = Arc::clone(&ch);
             tokio::spawn(async move {
-                let limits = crate::server::mcp::SqlLimits {
+                let limits = crate::server::sql::SqlLimits {
                     rows: 10,
                     bytes: 1000,
                     timeout: Duration::from_secs(10),
@@ -4743,7 +4743,7 @@ mod tests {
         assert!(is_busy(&metric), "{metric:?}");
         let sql = joined(sql).await.expect_err("no turn");
         assert!(
-            matches!(sql, crate::server::mcp::QuerySqlError::WaitForTurn { .. }) && is_busy(&sql),
+            matches!(sql, crate::server::sql::QuerySqlError::WaitForTurn { .. }) && is_busy(&sql),
             "{sql:?}"
         );
 

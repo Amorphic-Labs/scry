@@ -158,7 +158,8 @@ impl DatabaseName {
     }
 
     /// The site's reader: a ClickHouse user and settings profile that read only the site's tenant,
-    /// for MCP's `query_sql`. Users are server-wide, so each site's are named after its database.
+    /// for the SQL a person or a monitor wrote. Users are server-wide, so each site's are named
+    /// after its database.
     pub fn reader_user(&self) -> String {
         format!("{}_reader", self.0)
     }

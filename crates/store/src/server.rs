@@ -7,9 +7,9 @@
 pub mod counter;
 pub mod deleted;
 pub mod expiry;
-pub mod mcp;
 pub mod monitors;
 pub mod pipeline_health;
 pub mod purge;
 pub mod replay;
 pub mod secrets;
+pub mod sql;

@@ -13,8 +13,8 @@ use scry_query::{
     TENANT_SQL, TimeRange,
 };
 use scry_schema::{MonitorRunRow, ReadStats, TenantId};
-use scry_store::server::mcp::{ErrorCode, QuerySqlError, SqlLimits};
 use scry_store::server::monitors::{FenceGeneration, FetchTenantsError, MonitorRunLock};
+use scry_store::server::sql::{ErrorCode, QuerySqlError, SqlLimits};
 use scry_store::{
     CheckReaderTenantError, ClickHouseQueryError, FetchMetricAnswerError, MetricAnswer,
     PostgresError, PostgresQueryError,
@@ -1773,7 +1773,7 @@ fn resolution_statement(alert_id: Uuid, now: DateTime<Utc>) -> Statement {
 mod tests {
     use super::*;
     use scry_query::{MetricRow, Registry};
-    use scry_store::server::mcp::DecodeAnswerError;
+    use scry_store::server::sql::DecodeAnswerError;
     use scry_store::{DatabaseName, Target};
 
     use crate::monitors::tests::{at_least, critical, harness, metric, monitor};
