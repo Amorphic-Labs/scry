@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use backon::Retryable;
 use listenfd::ListenFd;
-use scry_agent::{AgentConfig, FreeBytesReader, Receiving, Runtime};
+use scry_agent::{AgentConfig, FreeBytesReader, Receiving, Runtime, SpoolAction};
 use scry_connector_scry::Scry;
 use scry_connector_t3code::T3Code;
 use scry_harness_antigravity::Antigravity;
@@ -72,6 +72,29 @@ const UP_LOCK: &str = "up.lock";
 /// once both stores are restored; `up` refuses to start on the half-restored stores it marks.
 const RESTORE_MARK: &str = "restoring";
 
+// Taking the locks creates files and clearing the stop mark deletes one. Check first.
+async fn check_formats(site: &Site, action: SpoolAction) -> anyhow::Result<()> {
+    let spool = site.spool_dir();
+    let deleted = site.deleted_sessions_path();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = scry_agent::check_spool_format(&spool, action) {
+            if action == SpoolAction::Delete
+                && matches!(error, scry_agent::StateError::NewerFormat(_))
+            {
+                bail!(
+                    "{error}\n       To discard pending records, stop the scry service if installed, \
+                     run `scry down`, move \"{}\" aside and retry `scry down --delete-data`.",
+                    spool.display()
+                );
+            }
+            return Err(error.into());
+        }
+        DeletedSessions::check_format(&deleted)?;
+        Ok(())
+    })
+    .await?
+}
+
 /// Waits for any running `scry down` to end, and for an `up` that a finished down stopped to end,
 /// starts the agent's receivers on the listeners
 /// systemd `kept` or new ones, which spool what they receive meanwhile, waits for Docker, starts
@@ -81,6 +104,7 @@ const RESTORE_MARK: &str = "restoring";
 /// worktree starts only its own collector against the dev stores, which `just services-up`
 /// starts.
 pub(crate) async fn up(site: &Site, mut kept: Vec<KeptListener>) -> anyhow::Result<()> {
+    check_formats(site, SpoolAction::Read).await?;
     let _running = take_up_lock_clearing_downs_mark(site).await?;
     let ran = async {
         // Closed first, so a port the config now gives another role is free for its check and
@@ -1272,6 +1296,9 @@ fn next_step(down: DownState, parts: &[Part], containers: &[(Part, ContainerStat
 /// touches only its own collector, its queue, its agent's state and its databases, never the dev
 /// stores' containers.
 pub(crate) async fn down(site: &Site, delete_data: bool) -> anyhow::Result<()> {
+    if delete_data {
+        check_formats(site, SpoolAction::Delete).await?;
+    }
     files::write(site)?;
     let lock = DownLock::take(site).await?;
     let mut args = vec!["--profile", "collector", "down"];
