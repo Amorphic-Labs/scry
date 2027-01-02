@@ -490,5 +490,12 @@ it("pins matching usage and keeps local days on the same table", () => {
   expect(total.cost_usd).toMatch(/^\d+\.\d{15}$/);
   expect(sumOf(days, (day) => day.total.calls)).toBe(total.calls);
   expect(UsageTotal.parse(read(world, `${path}&table=${table}`).body).total).toEqual(total);
-  expect(read(world, `${path}&table=0`).status).toBe(410);
+  const gone = read(world, `${path}&table=0`);
+  expect(gone.status).toBe(410);
+  expect(Problem.parse(gone.body).detail).toContain("without `table`");
+  expect(read(world, `${path}&table=-1`).status).toBe(400);
+  expect(read(world, `${path}&table=18446744073709551616`).status).toBe(400);
+  expect(read(world, `${path}&table=1&table=1`).status).toBe(400);
+  const logins = UsageTotal.parse(read(world, `${path}&filter=account_kind:login`).body);
+  expect(logins.total).toEqual(total);
 });

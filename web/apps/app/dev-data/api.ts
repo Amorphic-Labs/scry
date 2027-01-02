@@ -1261,8 +1261,24 @@ function usageSum(facts: readonly Fact[]): UsageSum {
 /** The data set has one fixed table. Its number pins reads for the life of the world. */
 function usageTotal({ world, url }: RouteInput): HandlerResult {
   const search = url.searchParams;
-  if ((search.get("table") ?? "1") !== "1") {
-    return { status: 410, body: problem(410, "Usage table gone", "/problems/table-gone", null) };
+  const [digits = "1", extra] = search.getAll("table");
+  const table = /^\d+$/.test(digits) ? BigInt(digits) : null;
+  if (extra !== undefined || table === null || table >= 2n ** 64n) {
+    return {
+      status: 400,
+      body: problem(400, "Invalid request", "/problems/invalid-request", "invalid table number"),
+    };
+  }
+  if (table !== 1n) {
+    return {
+      status: 410,
+      body: problem(
+        410,
+        "Usage table gone",
+        "/problems/table-gone",
+        "Read the latest usage without `table`, then refresh the view with the returned number.",
+      ),
+    };
   }
   const { fromMs, toMs } = rangeOf(url, world);
   const repository = search.get("repository")?.toLowerCase();
@@ -1271,7 +1287,8 @@ function usageTotal({ world, url }: RouteInput): HandlerResult {
   const facts = world.callFacts.filter((fact) => {
     if (fact.tsMs < fromMs || fact.tsMs >= toMs) return false;
     for (const key of dimensions) {
-      if (!filters.includes(`${key}:${fact.dims[key] ?? ""}`)) return false;
+      const value = fact.dims[key] ?? "";
+      if (value === "" || !filters.includes(`${key}:${value}`)) return false;
     }
     if (repository === undefined) return true;
     const id = fact.sessionId ?? "";
