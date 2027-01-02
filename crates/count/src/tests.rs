@@ -26,6 +26,7 @@ fn call(n: u32) -> ModelCallLine {
     // Distribute invented ids across the whole space like the hashes in files.
     let id = u128::from(n).wrapping_mul(0x9e37_79b9_7f4a_7c15_bf58_476d_1ce4_e5b9);
     ModelCallLine {
+        position: None,
         id: CallKey::Request {
             call: LlmCallId::from_bytes(id.to_be_bytes()),
             message: 1,

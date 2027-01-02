@@ -143,6 +143,7 @@ impl Reading<'_> {
             tier => tier.and_then(speed_of),
         };
         Ok(self.line(Held::Model(ModelCallLine {
+            position: None,
             id,
             model,
             tokens: call_tokens(usage.buckets(), None)?,

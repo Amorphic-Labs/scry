@@ -172,6 +172,7 @@ impl Row {
 
     fn packed(at: i64, line: ModelCallLine) -> (Self, Detail) {
         let ModelCallLine {
+            position: _,
             id,
             model,
             tokens,

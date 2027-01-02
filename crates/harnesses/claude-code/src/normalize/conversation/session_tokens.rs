@@ -124,6 +124,7 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
             session,
             at,
             holds: Held::Model(ModelCallLine {
+                position: None,
                 id: CallKey::RunningTotal { call, offset },
                 model: Some(model),
                 tokens,

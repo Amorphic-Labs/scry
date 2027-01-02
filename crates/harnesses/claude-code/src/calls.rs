@@ -187,6 +187,7 @@ fn model_call(
 ) -> Result<ModelCallLine, scry_schema::UncountedReason> {
     let stopped = reply.stop_reason.is_some();
     let mut call = ModelCallLine {
+        position: None,
         id,
         model: Some(model),
         tokens: None,
@@ -309,6 +310,7 @@ fn telemetry(raw: &RawRecord) -> CallReading {
         session: session_id(&native),
         at: log.timestamp,
         holds: Held::Model(ModelCallLine {
+            position: None,
             id: CallKey::Request { call, message: 0 },
             model: text("model").and_then(|s| s.parse().ok()),
             tokens: call_tokens(otel::readings(log)?, None)?,
