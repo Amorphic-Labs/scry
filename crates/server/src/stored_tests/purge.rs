@@ -1333,16 +1333,8 @@ async fn a_restart_cancels_a_pending_rewrite_that_would_move_raw_positions() {
         .execute()
         .await
         .expect("leaves the old rewrite pending");
-    let pending = async || {
-        client
-            .query(
-                "SELECT count() FROM system.mutations WHERE database = currentDatabase() \
-                 AND table = 'raw_otel_logs' AND NOT is_done",
-            )
-            .fetch_one::<u64>()
-            .await
-            .expect("counts pending mutations")
-    };
+    let pending =
+        || super::compaction::mutation_count(&r, "table = 'raw_otel_logs' AND NOT is_done");
     assert_eq!(pending().await, 1);
     crate::start_scans(&r.stores, std::slice::from_ref(&v1), &[])
         .await

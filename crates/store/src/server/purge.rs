@@ -1381,7 +1381,7 @@ impl ClickHouse {
     }
 
     /// Whether removing masked rows would change any surviving record's position. ClickHouse
-    /// 26.3 reads a missing _block_offset as the row's current part offset. MutateTask keeps only
+    /// 26.3 reads a missing `_block_offset` as the row's current part offset. `MutateTask` keeps only
     /// offsets already on disk, so removing an earlier row would redirect raw references and
     /// saved secret matches. Check only masked parts missing that column. Their survivors start
     /// at zero without gaps exactly when the greatest offset is less than their count.
