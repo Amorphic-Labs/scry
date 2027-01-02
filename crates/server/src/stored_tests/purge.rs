@@ -1324,11 +1324,9 @@ async fn a_restart_cancels_a_pending_rewrite_that_would_move_raw_positions() {
             .expect("counts pending mutations")
     };
     assert_eq!(pending().await, 1);
-    r.stores
-        .clickhouse
-        .cancel_unsafe_raw_rewrites()
+    crate::start_scans(&r.stores, std::slice::from_ref(&v1), &[])
         .await
-        .expect("cancels the old rewrite");
+        .expect("prepares the scans");
     assert_eq!(pending().await, 0);
     super::compaction::set_merges(&r, "START", &tables).await;
     r.replay(&runner(&v1)).await;

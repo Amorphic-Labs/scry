@@ -677,7 +677,8 @@ async fn read_time_zones(stores: &Stores, config: &ServerConfig) -> Result<TimeZ
 /// connector and raw table, the replay runner, one cursor loop per linker, table and pass, one
 /// settle loop per linker and the monitor runner.
 ///
-/// Fails before serving when reading the raw tables' heads, finding a raw table a scan reads,
+/// Fails before serving when cancelling unsafe raw rewrites ([`ServerError::CancelRawRewrites`]),
+/// reading the raw tables' heads, finding a raw table a scan reads,
 /// starting the scans or retiring the recorded index versions of streams no harness reads fails
 /// ([`ServerError::ReadScanHeads`], [`ServerError::MissingRawTable`], [`ServerError::StartScans`],
 /// [`ServerError::RetireStaleIndexVersions`]), when `core_link` holds a newer linker version than
@@ -707,11 +708,6 @@ pub async fn run(
     // Ours, so a failed listener stops the loops without cancelling the caller's other tasks.
     let cancel = cancel.child_token();
     let stores = Arc::new(stores);
-    stores
-        .clickhouse
-        .cancel_unsafe_raw_rewrites()
-        .await
-        .map_err(ServerError::CancelRawRewrites)?;
     let registry = registry().map_err(ServerError::Registry)?;
     let time_zones = read_time_zones(&stores, &config).await?;
     let config = Arc::new(config);
@@ -885,6 +881,11 @@ async fn start_scans(
     harnesses: &[Arc<dyn Harness>],
     connectors: &[Box<dyn Connector>],
 ) -> Result<(), ServerError> {
+    stores
+        .clickhouse
+        .cancel_unsafe_raw_rewrites()
+        .await
+        .map_err(ServerError::CancelRawRewrites)?;
     let heads = stores
         .clickhouse
         .read_heads()

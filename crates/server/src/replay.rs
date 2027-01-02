@@ -2594,8 +2594,8 @@ async fn swap(
     rederive_sharing_sessions(stores, queued, tenant, &sharing).await
 }
 
-/// Submits `rewrite` of `partition` while no settle pass deletes superseded batches. Returns why
-/// ClickHouse refused it, if it did.
+/// Submits `rewrite` of `partition`, holding off settle passes on the tables they write. Returns
+/// why ClickHouse refused it, if it did.
 async fn submit_rewrite(
     Stores {
         clickhouse,
