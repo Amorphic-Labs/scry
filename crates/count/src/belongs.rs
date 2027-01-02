@@ -149,6 +149,80 @@ fn repeated<T: Copy>(
     hits
 }
 
+// Older Codex rollouts identify a reply by the cumulative buckets at its
+// end. One file can omit replies another file lists between the same two
+// totals. Replace the coarser inference only if the entire interval agrees.
+#[derive(Default)]
+struct Snapshot {
+    reply: Option<(EventId, crate::Tokens)>,
+    gap: Option<usize>,
+    tokens: [u64; 6],
+}
+
+fn skip_explained_gaps(list: &CallList, skip: &mut [bool]) {
+    if !list
+        .details
+        .iter()
+        .any(|(d, _)| d.offset_high.is_some() && d.source == UsageSource::WorkedOut)
+    {
+        return;
+    }
+    let mut files = BTreeMap::<_, BTreeMap<_, Snapshot>>::new();
+    for (slot, row) in list.calls.iter().enumerate() {
+        let detail = list.detail(row);
+        if detail.offset_high.is_none() || list.is_copied(row) {
+            continue;
+        }
+        let Some((file, offset)) = row.position(detail) else {
+            continue;
+        };
+        let reading = files.entry(file).or_default().entry(offset).or_default();
+        let Some(tokens) = row.tokens(detail) else {
+            return;
+        };
+        match detail.source {
+            UsageSource::Recorded if reading.reply.is_none() => {
+                reading.reply = Some((row.event, tokens));
+            }
+            UsageSource::WorkedOut if reading.gap.is_none() => reading.gap = Some(slot),
+            // A reset or conflicting versions at one position break the chain.
+            _ => return,
+        }
+        for (n, amount) in reading.tokens.iter_mut().zip(tokens.0) {
+            *n += u64::from(amount);
+        }
+    }
+    for (file, readings) in &files {
+        for (before, after) in readings.values().zip(readings.values().skip(1)) {
+            let (Some(start), Some(end), Some(gap)) = (before.reply, after.reply, after.gap) else {
+                continue;
+            };
+            for (other, copy) in &files {
+                if file == other {
+                    continue;
+                }
+                let interval = copy.values().skip_while(|r| r.reply != Some(start)).skip(1);
+                let mut total = [0_u64; 6];
+                let mut intermediate = false;
+                for reading in interval {
+                    let Some(reply) = reading.reply else { break };
+                    if reply == start {
+                        break;
+                    }
+                    for (n, amount) in total.iter_mut().zip(reading.tokens) {
+                        *n += amount;
+                    }
+                    if reply == end {
+                        skip[gap] |= intermediate && total == after.tokens;
+                        break;
+                    }
+                    intermediate = true;
+                }
+            }
+        }
+    }
+}
+
 fn skip_fallbacks(
     list: &CallList,
     decision: &mut Decisions<'_>,
@@ -162,6 +236,7 @@ fn skip_fallbacks(
     }) {
         return;
     }
+    skip_explained_gaps(list, &mut decision.skip);
     for (slot, row) in list.calls.iter().enumerate() {
         let detail = list.detail(row);
         let same_model = match detail.origin {
@@ -171,7 +246,7 @@ fn skip_fallbacks(
             // A fork can keep either or both of those lines.
             LineOrigin::Own | LineOrigin::Copied { .. } => {
                 if let crate::CallKey::RunningTotal { call, .. } = row.id(detail) {
-                    decision.skip[slot] = covered(&call);
+                    decision.skip[slot] |= covered(&call);
                 }
                 continue;
             }

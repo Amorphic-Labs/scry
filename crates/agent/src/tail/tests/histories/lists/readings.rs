@@ -287,3 +287,46 @@ fn compaction_balances_match_the_stand_ins_unlisted_reply() {
     assert_eq!(sum.calls, 2);
     assert_eq!(sum.tokens[..5], expected);
 }
+
+#[tokio::test]
+async fn a_full_codex_copy_replaces_the_gap_in_a_sparse_copy() {
+    let name = HarnessName::Codex;
+    let text = |at| json!({"type":"response_item","timestamp":at,"payload":{"type":"message","role":"assistant"}});
+    let mut lines = vec![
+        json!({"type":"session_meta","timestamp":BEFORE,"payload":{"id":"a","cli_version":"0.170.0"}}),
+        json!({"type":"turn_context","timestamp":BEFORE,"payload":{"model":"gpt-test"}}),
+        text(BEFORE),
+        codex_total(10, 10),
+        text(AFTER),
+        codex_total(20, 3),
+    ];
+    let sparse = import(name, &lines).await;
+    lines.splice(4..4, [text(BEFORE), codex_total(17, 7)]);
+    let input = |records: &[RawRecord]| {
+        table(records)
+            .calls(session_id(name, "a"))
+            .iter()
+            .map(|c| c.sum.tokens[0])
+            .sum::<u64>()
+    };
+    assert_eq!(input(&sparse.records), 20);
+    // The other copy may itself infer two of the seven tokens.
+    for visible in [7, 5] {
+        lines[5] = codex_total(17, visible);
+        let mut full = import(name, &lines).await;
+        for record in &mut full.records {
+            let RawSignal::Log(log) = &mut record.signal else {
+                unreachable!()
+            };
+            log.attributes
+                .insert(envelope::FILE_ID.into(), "second-file".into());
+        }
+        assert_eq!(input(&full.records), 20);
+        let together = [(&sparse, &full), (&full, &sparse)].map(|(a, b)| {
+            let mut records = a.records.clone();
+            records.extend_from_slice(&b.records);
+            input(&records)
+        });
+        assert_eq!(together, [20, 20]);
+    }
+}

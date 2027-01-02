@@ -225,7 +225,13 @@ fn rollout(raw: &RawRecord) -> CallReading {
         _ => from.is_some() || inherited_copy,
     };
     let reading = Reading {
-        position: if matches!(&item, Payload::TokenUsageRecord { .. }) {
+        position: if matches!(
+            &item,
+            Payload::TokenUsageRecord { .. }
+                | Payload::EventMsg {
+                    payload: Event::TokenCount { .. }
+                }
+        ) {
             raw.file_position(session)
         } else {
             None
