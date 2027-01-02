@@ -1159,6 +1159,22 @@ async fn a_pass_rerun_after_some_chunks_landed_writes_every_other_row_once() {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_scan_can_read_the_session_fixture_in_its_block_range() {
+    // The scan decodes every row before filtering by tenant. Seed the other test's rows
+    // inside the range so the read covers them even when tests run one at a time.
+    let n = Normalizing::new().await;
+    let app = app(site_tenant()).await;
+    let fixture = crate::api::sessions::tests::stored::seed(&app).await;
+    let child = fixture.child.parse().expect("session id");
+    let rows = n.ends(*site_tenant().as_uuid()).await;
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, CoreRow::SessionEnd(end) if end.session_id == child))
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_pass_over_a_range_without_its_streams_finishes_unread_and_the_next_misses_no_row() {
     let n = Normalizing::new().await;
     let scan = n.scan(blocks(1000));
