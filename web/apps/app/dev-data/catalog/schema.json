@@ -181,6 +181,141 @@
           "type": "FixedString(16)"
         },
         {
+          "name": "source_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "kind",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "call_id",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "message_key",
+          "type": "UInt32"
+        },
+        {
+          "name": "line_key",
+          "type": "UInt32"
+        },
+        {
+          "name": "source_offset",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "part",
+          "type": "UInt32"
+        },
+        {
+          "name": "model",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "input_uncached",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_read",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_5m",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_1h",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "output",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "cache_write_unspecified",
+          "type": "Nullable(UInt64)"
+        },
+        {
+          "name": "output_reasoning",
+          "type": "UInt64"
+        },
+        {
+          "name": "source",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "origin",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "is_finished",
+          "type": "Bool"
+        },
+        {
+          "name": "copied_from",
+          "type": "Nullable(FixedString(16))"
+        },
+        {
+          "name": "speed",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "service_tier",
+          "type": "LowCardinality(Nullable(String))"
+        },
+        {
+          "name": "region",
+          "type": "LowCardinality(Nullable(String))"
+        }
+      ],
+      "engine": "ReplacingMergeTree",
+      "name": "core_call_copy",
+      "sorting_key": "tenant_id, session_id, event_id"
+    },
+    {
+      "columns": [
+        {
+          "name": "tenant_id",
+          "type": "UUID"
+        },
+        {
+          "name": "event_id",
+          "type": "FixedString(16)"
+        },
+        {
+          "name": "ts",
+          "type": "DateTime64(9, 'UTC')"
+        },
+        {
+          "name": "host",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "stream",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "harness_version",
+          "type": "LowCardinality(String)"
+        },
+        {
+          "name": "normalizer_version",
+          "type": "UInt32"
+        },
+        {
+          "name": "raw_ref",
+          "type": "Tuple(`table` LowCardinality(String), block UInt64, offset UInt64)"
+        },
+        {
+          "name": "attributes",
+          "type": "Map(LowCardinality(String), String)"
+        },
+        {
+          "name": "session_id",
+          "type": "FixedString(16)"
+        },
+        {
           "name": "agent_id",
           "type": "Nullable(String)"
         },
