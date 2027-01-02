@@ -675,7 +675,7 @@ describe("tokens", () => {
     const current = { ...period, buckets: { ...tokensTotal, series } };
     const compared = { ...period, buckets: { ...tokensTotal, series: series.slice(0, 2) } };
     expect(undatedLine({ ...tokens, current, compared })).toBe(
-      "Time charts omit 15 undated tokens (3 in the comparison) included in totals.",
+      "Charts over time leave out 15 tokens and 3 tokens of the comparison whose time isn’t known. The totals include them.",
     );
   });
 

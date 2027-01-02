@@ -954,9 +954,7 @@ export function UsagePage() {
           : {})}
       >
         {undated !== null && (
-          <p className="px-5 py-2 text-xs text-muted-foreground tabular-nums max-sm:px-3">
-            {undated}
-          </p>
+          <p className="pb-2 text-xs text-muted-foreground tabular-nums">{undated}</p>
         )}
         <ChartTitleRow
           title={isPhone ? groupPicker : chartTitle}

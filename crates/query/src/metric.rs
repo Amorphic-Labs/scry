@@ -711,7 +711,7 @@ pub struct MetricRow {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CompileError {
     /// A count has no equivalent statement over stored lines.
-    #[error("this metric reads the usage count and has no SQL. Use a metric query instead")]
+    #[error("this figure comes from scry's own count and has no SQL. Use a metric query instead")]
     NoSql,
     /// The range reaches outside what ClickHouse's calendar functions compute without
     /// wrapping.

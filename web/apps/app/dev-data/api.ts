@@ -529,7 +529,8 @@ function compileMetric(body: unknown): HandlerResult {
         errors: [
           {
             field: "/query/metric_id",
-            message: "this metric reads the usage count and has no SQL. Use a metric query instead",
+            message:
+              "this figure comes from scry's own count and has no SQL. Use a metric query instead",
           },
         ],
       },
