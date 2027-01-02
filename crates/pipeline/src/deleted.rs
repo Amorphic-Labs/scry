@@ -182,6 +182,12 @@ impl DeletedSessions {
     }
 
     fn read(path: &Path) -> Result<String, DeletedSessionsError> {
+        // The next first append replaces a previous writer's interrupted first write.
+        Self::read_entries(&path.with_extension("jsonl.new"))?;
+        Self::read_entries(path)
+    }
+
+    fn read_entries(path: &Path) -> Result<String, DeletedSessionsError> {
         let text = match fs::read_to_string(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
             Err(source) => {
@@ -462,6 +468,20 @@ mod tests {
         fn parse_never_panics(text in any::<String>()) {
             drop(parse(&text));
         }
+    }
+
+    #[test]
+    fn a_newer_first_write_survives_until_a_reader_understands_it() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("deleted-sessions.jsonl");
+        let pending = path.with_extension("jsonl.new");
+        let bytes = b"{\"format\":2}\n";
+        fs::write(&pending, bytes).unwrap();
+        assert!(matches!(
+            DeletedSessions::load(path),
+            Err(DeletedSessionsError::NewerFormat(_))
+        ));
+        assert_eq!(fs::read(pending).unwrap(), bytes);
     }
 
     #[test]
