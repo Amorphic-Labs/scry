@@ -1,12 +1,9 @@
-//! A session's root through its parents, for a session whose record names none, such as a fork,
-//! and for a subagent whose record names its parent, when that parent is a fork.
+//! A fork starts a separate conversation. Its subagents belong to its tree.
 
 use scry_pipeline::{LinkInput, Linker, Related};
-use scry_schema::{CoreTable, Link, LinkerId, UnitKind};
+use scry_schema::{CoreTable, Link, LinkerId, Relation, UnitKind};
 
-/// Links a session to its tree's root when its row names another root or none: a fork, or a
-/// fork's subagent. It links nothing for a root, for a session whose row already names the
-/// root, or until the sessions above it have arrived, when a late ancestor relinks it.
+/// Links a session to its tree's root when its row doesn't already name it.
 pub(crate) struct RootSession {
     id: LinkerId,
 }
@@ -27,7 +24,7 @@ impl Linker for RootSession {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn unit(&self) -> UnitKind {
@@ -43,9 +40,11 @@ impl Linker for RootSession {
         Related::SessionAncestors
     }
 
-    // A fork sits below the session it was forked from, so the climb goes past it.
     fn link(&self, input: &LinkInput<'_>) -> Vec<Link> {
-        input.root_session_edge(|_| false).into_iter().collect()
+        input
+            .root_session_edge(|session| session.relation == Some(Relation::Fork))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -94,20 +93,18 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_of_a_fork_links_to_the_first_session_once_every_ancestor_arrived() {
+    fn a_fork_of_a_fork_stays_a_root_even_when_every_ancestor_arrives() {
         let (root, middle, leaf) = (root(), fork("s-2", "s-1"), fork("s-3", "s-2"));
         assert_eq!(
             link_session(&RootSession::new(), &leaf, &middle),
             Vec::new(),
-            "the root is still missing"
+            "the middle fork is present"
         );
         let related: Vec<CoreRow> = middle.iter().chain(&root).cloned().collect();
         assert_eq!(
             link_session(&RootSession::new(), &leaf, &related),
-            [root_session_edge(
-                leaf[0].header().event_id,
-                root[0].session_id().expect("a session")
-            )]
+            Vec::new(),
+            "the first session is present too"
         );
         assert_eq!(
             link_session(&RootSession::new(), &root, &[]),
@@ -117,33 +114,44 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_of_a_subagent_links_to_the_root_the_subagent_names() {
+    fn a_fork_of_a_subagent_starts_its_own_tree() {
         let leaf = fork("s-f", "a-1");
-        // The subagent's row names the root, so the root's own row needn't have arrived.
         assert_eq!(
             link_session(&RootSession::new(), &leaf, &subagent("a-1", "s-1")),
-            [root_session_edge(
-                leaf[0].header().event_id,
-                root()[0].session_id().expect("a session")
-            )]
+            Vec::new()
         );
     }
 
     #[test]
-    fn a_subagent_of_a_fork_links_past_the_fork_its_line_names_once_the_root_arrived() {
-        // The subagent's line names the fork `s-f` as its root; the fork sits below `s-1`.
+    fn a_subagent_keeps_its_named_fork_as_root_when_the_original_arrives() {
         let (leaf, forked) = (subagent("a-9", "s-f"), fork("s-f", "s-1"));
         assert_eq!(
             link_session(&RootSession::new(), &leaf, &forked),
             Vec::new(),
-            "the fork's root is still missing"
+            "the subagent already names the fork as its root"
         );
         let related: Vec<CoreRow> = forked.iter().chain(&root()).cloned().collect();
         assert_eq!(
             link_session(&RootSession::new(), &leaf, &related),
+            Vec::new(),
+            "the original does not replace the fork"
+        );
+    }
+
+    #[test]
+    fn a_subagent_without_a_named_root_links_to_the_fork() {
+        let mut child = subagent("a-9", "s-f");
+        let CoreRow::Session(session) = &mut child[0] else {
+            panic!("a session row")
+        };
+        session.root_session_id = None;
+        let mut related = fork("s-f", "s-1");
+        related.extend(root());
+        assert_eq!(
+            link_session(&RootSession::new(), &child, &related),
             [root_session_edge(
-                leaf[0].header().event_id,
-                root()[0].session_id().expect("a session")
+                child[0].header().event_id,
+                related[0].session_id().expect("a session")
             )]
         );
     }

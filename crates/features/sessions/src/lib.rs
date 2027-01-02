@@ -22,9 +22,9 @@ pub use activity::{
 };
 pub use cursor::{Cursor, RootCursor};
 pub use facts::{
-    BillingRow, NormalizerVersionRow, SESSION_FACTS_READS, StoredArtifact, StoredSessionRow,
-    normalizer_versions, session_billing, session_facts_insert_sql, stale_session_facts_sql,
-    stored_sessions, stored_tree,
+    BillingRow, NormalizerVersionRow, SESSION_FACTS_READS, SessionTitleRow, StoredArtifact,
+    StoredSessionRow, normalizer_versions, session_billing, session_facts_insert_sql,
+    stale_session_facts_sql, stored_sessions, stored_title, stored_tree,
 };
 pub use first_prompt::{FirstPromptRow, first_prompts};
 pub use list::{

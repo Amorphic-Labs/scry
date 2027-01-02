@@ -128,12 +128,15 @@ pub(crate) fn linked_roots_sql(
 ) -> String {
     // Only a session with a parent or a named root can have a root edge, so the links read
     // are those sessions' units among the ones kept, never every link of the tenant.
+    // Startup rebuilds facts before the root linker catches up. Its old edges attached
+    // forks and their subagents to the original, even when it has since been deleted.
     let links = current_links_sql(
         tenant_condition,
         &format!(
             "unit IN (SELECT event_id FROM core_session WHERE {tenant_condition} \
              AND {session_condition} \
-             AND (parent_session_id IS NOT NULL OR root_session_id IS NOT NULL))"
+             AND (parent_session_id IS NOT NULL OR root_session_id IS NOT NULL)) \
+             AND NOT (linker = 'claude-code.root_session' AND linker_version = 1)"
         ),
     );
     format!(

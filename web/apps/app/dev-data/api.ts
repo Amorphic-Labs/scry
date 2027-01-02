@@ -1137,11 +1137,20 @@ function sessionDetail({ world, params, url }: RouteInput): HandlerResult {
   const record = world.sessions.get(params[0] ?? "");
   if (record === undefined) return NOT_FOUND;
   const isCodex = record.summary.harness === "codex";
+  const includeTree = url.searchParams.get("include_tree") === "true";
+  const original =
+    includeTree && record.summary.relation === "fork"
+      ? world.sessions.get(record.summary.parent_session_id ?? "")?.summary
+      : undefined;
   return {
     body: {
       session: record.summary,
       tree: record.tree,
-      root_tree: url.searchParams.get("include_tree") === "true" ? rootTree(world, record) : null,
+      root_tree: includeTree ? rootTree(world, record) : null,
+      fork_parent:
+        original === undefined
+          ? null
+          : { title: original.title, first_prompt: original.first_prompt },
       billing: {
         provider: isCodex ? "openai" : "anthropic",
         auth_mode: authModeOf(record),

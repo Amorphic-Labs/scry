@@ -107,6 +107,16 @@ fn link_health_reads_only_its_tenant_and_the_newest_batches() {
         ),
         &[],
     );
+    // Session 5 is a fork of 9, which roots its own tree and so needs no link.
+    ch.run(
+        &format!(
+            "INSERT INTO core_session (tenant_id, event_id, parent_session_id, relation) \
+             VALUES ('{a}', {}, {}, 'fork')",
+            id(5),
+            id(9)
+        ),
+        &[],
+    );
     // One insert per batch: a header row, then its edges, all carrying what the batch read: its
     // row count (`unit_version`) and their digest.
     let batch = |tenant: TenantId, unit, version, generation, (read, digest), children: &[u32]| {
