@@ -11,7 +11,7 @@ use scry_schema::{
 use crate::rows::{Attributes, Place};
 use crate::{LogRows, OTEL, OWNER, Reader, session_id, start_time};
 
-const REQUEST: &str = "grok_code.api_request";
+pub(super) const REQUEST: &str = "grok_code.api_request";
 const END: &str = "grok_code.session_end";
 
 fn kind(raw: &RawRecord) -> Option<RecordKind> {

@@ -361,6 +361,26 @@ fn each_response_line_names_the_call_it_writes_and_no_other_message_names_one() 
 }
 
 #[test]
+fn a_bad_stop_reason_leaves_the_placeholder_unfinished_and_valid_tools_intact() {
+    let mut block: Value =
+        serde_json::from_str(&answer("u", "req", None, &usage(3, 1, 0, 0, 0))).expect("a reply");
+    block["message"]["stop_reason"] = json!(false);
+    block["message"]["content"] = json!([null, {"type":"tool_use","id":"one"}]);
+    let records = transcript(&[block.to_string()]);
+    let lines = (crate::calls::STREAMS[0].read)(&records[0]).expect("a reply");
+    assert!(
+        lines
+            .iter()
+            .any(|line| matches!(&line.holds, scry_count::Held::Model(call) if !call.is_finished))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| matches!(line.holds, scry_count::Held::Tool { .. }))
+    );
+}
+
+#[test]
 fn a_streamed_response_is_one_call_whose_output_comes_from_its_stop_line() {
     // The thinking line, a tool result of a parallel call between them, then the stop line
     // (agentsview #1972); the run splits across two ranges.
@@ -901,6 +921,21 @@ fn a_reply_counts_without_a_request_id_or_input_tokens() {
     let gateway = usage(0, 5, 0, 0, 0);
     let first = without_request("u-1", &gateway);
     let second = without_request("u-2", &gateway);
+    let records = transcript(&[
+        first.to_string(),
+        second.to_string(),
+        prompt("prompt", "p", &json!("Again.")),
+        without_request("u-3", &gateway).to_string(),
+    ]);
+    let key = |record| {
+        let lines = (crate::calls::STREAMS[0].read)(record).expect("a reply");
+        let scry_count::Held::Model(call) = &lines[0].holds else {
+            panic!("a model call")
+        };
+        call.id
+    };
+    assert_eq!(key(&records[0]), key(&records[1]));
+    assert_ne!(key(&records[0]), key(&records[3]));
     let rows = rows(&transcript(&[first.to_string(), second.to_string()]));
     let [call] = calls(&rows)[..] else {
         panic!("one call for the one message: {rows:?}");
@@ -954,6 +989,16 @@ fn blocks_share_a_call_and_its_final_output_even_when_only_one_names_the_request
                 }
             }
             let mut records = transcript(&lines.iter().map(Value::to_string).collect::<Vec<_>>());
+            let keys: Vec<_> = records
+                .iter()
+                .flat_map(|raw| (crate::calls::STREAMS[0].read)(raw).expect("a reply"))
+                .filter_map(|line| match line.holds {
+                    scry_count::Held::Model(call) => Some(call.id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(keys.len(), 2);
+            assert_eq!(keys[0], keys[1], "{missing:?}, message {has_message}");
             for _ in 0..2 {
                 let mapped = rows(&records);
                 let [call] = calls(&mapped)[..] else {
@@ -4508,6 +4553,8 @@ proptest! {
         ];
         let _ = outcome(&log_record(OTEL, &body, &attributes, received()));
         let typed = format!(r#"{{"type":"assistant","uuid":"u","sessionId":"s","timestamp":"2026-11-02T17:00:00Z","message":{body}}}"#);
+        let _ = (crate::calls::STREAMS[0].read)(&record(TRANSCRIPT,&typed,0));
+        let _ = (crate::calls::STREAMS[1].read)(&log_record(OTEL,&body,&attributes,received()));
         let _ = outcome(&record(TRANSCRIPT, &typed, 0));
 
         // Arbitrary text where the person-turn check and the rendered attachment read it.
@@ -5305,4 +5352,33 @@ fn rebuilt_blocks(blocks: &str, results: &BTreeMap<EventId, &str>) -> String {
         block.insert("content".to_owned(), content);
     }
     blocks.to_string()
+}
+
+#[test]
+fn a_bad_cost_does_not_hide_usage_or_change_which_calls_the_event_can_cover() {
+    use scry_count::{Held, LineOrigin, Tokens};
+    for (request, origin) in [
+        (true, LineOrigin::Telemetry),
+        (false, LineOrigin::SessionTelemetry),
+    ] {
+        let mut attrs = vec![
+            ("event.name", "api_request"),
+            ("session.id", "s"),
+            ("event.timestamp", "2026-10-01T00:00:00Z"),
+            ("event.sequence", "1"),
+            ("query_source", "sdk"),
+            ("cost_usd", "bad"),
+            ("input_tokens", "8"),
+        ];
+        if request {
+            attrs.push(("request_id", "r"));
+        }
+        let lines = (crate::calls::STREAMS[1].read)(&log_record(OTEL, "", &attrs, received()))
+            .expect("usage");
+        let Held::Model(call) = &lines[0].holds else {
+            panic!("model")
+        };
+        assert_eq!(call.tokens, Some(Tokens([8, 0, 0, 0, 0, 0])));
+        assert_eq!(call.origin, origin);
+    }
 }

@@ -7,6 +7,7 @@ pub mod envelope;
 /// only on stem crates.
 pub use async_trait::async_trait;
 
+mod calls;
 mod cursor;
 mod deleted;
 mod expiry;
@@ -27,6 +28,7 @@ pub mod test_util;
 mod uncounted;
 mod unread;
 
+pub use calls::{CallReading, CallStream, call_tokens};
 pub use cursor::{AgentCursor, DatabaseCursor, FileContext, FileCursor, FileFingerprint};
 pub use deleted::{DeletedSession, DeletedSessions, DeletedSessionsError, DeletionCause, Listed};
 pub use expiry::{InvalidSessionExpiryError, SessionExpiry};

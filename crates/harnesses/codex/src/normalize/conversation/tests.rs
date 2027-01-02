@@ -1858,6 +1858,9 @@ proptest! {
         .into_iter()
         .map(|key| (key.to_owned(), value.clone()))
         .collect();
+        for stream in crate::calls::STREAMS{
+            let _=(stream.read)(&log(stream.stream,1,&body,attributes.clone(),attributes.clone()));
+        }
         for stream in [ROLLOUT, OTEL, HOOK, QUOTA] {
             let _ = outcomes(&log(stream, 1, &body, attributes.clone(), attributes.clone()));
         }
@@ -3336,4 +3339,35 @@ fn every_conversation_normalizer_is_at_its_version() {
     let expected = [("rollout", 12), ("otel", 12), ("hook", 6), ("quota", 3)]
         .map(|(name, version)| (format!("codex.conversation.{name}"), version));
     assert_eq!(versions, expected);
+}
+
+#[test]
+fn an_event_time_outside_nanoseconds_cannot_enter_a_call_list() {
+    let read = crate::calls::STREAMS[1].read;
+    let mut raw = otel_log_records(&fixture())
+        .into_iter()
+        .find(|raw| read(raw).is_ok_and(|lines| !lines.is_empty()))
+        .expect("a response");
+    let RawSignal::Log(log) = &mut raw.signal else {
+        unreachable!()
+    };
+    log.attributes
+        .insert("event.timestamp".into(), "2500-01-01T00:00:01Z".into());
+    assert!(read(&raw).is_err());
+}
+
+#[test]
+fn completed_events_cover_only_their_model() {
+    let records = otel_log_records(&fixture());
+    let lines: Vec<_> = records
+        .iter()
+        .flat_map(|raw| (crate::calls::STREAMS[1].read)(raw).expect("event"))
+        .collect();
+    assert_eq!(lines.len(), fixture().calls.len() + other_calls().len());
+    for line in lines {
+        let scry_count::Held::Model(call) = line.holds else {
+            panic!("model")
+        };
+        assert_eq!(call.origin, scry_count::LineOrigin::ModelTelemetry);
+    }
 }

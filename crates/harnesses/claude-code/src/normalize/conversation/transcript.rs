@@ -788,7 +788,7 @@ impl StopReason {
 
 /// The token counts of a call or of one of its iterations, as the API reports them.
 #[derive(Deserialize)]
-struct Counts {
+pub(crate) struct Counts {
     #[serde(default, deserialize_with = "token_count")]
     input_tokens: Option<u64>,
     #[serde(default, deserialize_with = "token_count")]
@@ -810,34 +810,34 @@ struct CacheCreation {
 }
 
 #[derive(Deserialize)]
-struct Usage {
+pub(crate) struct Usage {
     #[serde(flatten)]
-    counts: Counts,
+    pub(crate) counts: Counts,
     #[serde(default)]
-    output_tokens_details: Option<OutputTokensDetails>,
+    pub(crate) output_tokens_details: Option<OutputTokensDetails>,
     #[serde(default, deserialize_with = "lenient")]
-    service_tier: Option<ServiceTier>,
+    pub(crate) service_tier: Option<ServiceTier>,
     #[serde(default, deserialize_with = "lenient")]
-    inference_geo: Option<InferenceGeo>,
+    pub(crate) inference_geo: Option<InferenceGeo>,
     #[serde(default, deserialize_with = "lenient")]
-    speed: Option<Speed>,
+    pub(crate) speed: Option<Speed>,
     #[serde(default)]
-    iterations: Option<Vec<Iteration>>,
+    pub(crate) iterations: Option<Vec<Iteration>>,
 }
 
 /// What `output_tokens` is made of.
 #[derive(Deserialize)]
-struct OutputTokensDetails {
+pub(crate) struct OutputTokensDetails {
     #[serde(default, deserialize_with = "token_count")]
-    thinking_tokens: Option<u64>,
+    pub(crate) thinking_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
-struct Iteration {
+pub(crate) struct Iteration {
     #[serde(flatten)]
-    counts: Counts,
+    pub(crate) counts: Counts,
     #[serde(default, deserialize_with = "lenient")]
-    model: Option<ModelId>,
+    pub(crate) model: Option<ModelId>,
 }
 
 impl Iteration {
@@ -847,9 +847,9 @@ impl Iteration {
 }
 
 impl Usage {
-    /// Whether `message`, whose usage it is, names a count its model can't have taken or written
+    /// Whether the usage names a count the model can't have taken or written
     /// ([`call_tokens_max`]).
-    fn is_implausible(&self, message: &Message) -> bool {
+    pub(crate) fn is_implausible(&self, model: Option<&ModelId>) -> bool {
         let max = |model: Option<&ModelId>| call_tokens_max(model.map(ModelId::as_str));
         let thinking = self
             .output_tokens_details
@@ -857,13 +857,13 @@ impl Usage {
             .and_then(|details| details.thinking_tokens);
         // The call's own counts add up its iterations'.
         let iteration_count = self.iterations.as_ref().map_or(1, |all| all.len().max(1));
-        let call_max = max(message.model.as_ref()).saturating_mul(iteration_count as u64);
+        let call_max = max(model).saturating_mul(iteration_count as u64);
         self.counts
             .all()
             .chain(thinking)
             .any(|count| count > call_max)
             || self.iterations.iter().flatten().any(|iteration| {
-                let max = max(iteration.effective_model(message));
+                let max = max(iteration.model.as_ref().or(model));
                 iteration.counts.all().any(|count| count > max)
             })
     }
@@ -871,7 +871,7 @@ impl Usage {
     /// Each iteration with its buckets, output included. Claude Code writes the call's cache write
     /// split on each iteration; one that has only the total takes its split from the call's, where
     /// the iterations' totals add up to the call's and leave it only one.
-    fn iterations(&self) -> impl Iterator<Item = (&Iteration, TokenBuckets)> {
+    pub(crate) fn iterations(&self) -> impl Iterator<Item = (&Iteration, TokenBuckets)> {
         let iterations = self.iterations.as_deref().unwrap_or_default();
         let total = iterations.iter().try_fold(0_u64, |total, iteration| {
             total.checked_add(iteration.counts.cache_creation_input_tokens?)
@@ -928,7 +928,7 @@ impl Counts {
     }
 
     /// The buckets, output only when `with_output`.
-    fn buckets(&self, with_output: bool) -> TokenBuckets {
+    pub(crate) fn buckets(&self, with_output: bool) -> TokenBuckets {
         let cache_writes = self.cache_writes();
         TokenBuckets {
             input_uncached: self.input_tokens,
@@ -1037,6 +1037,37 @@ pub(crate) enum EntryShape {
     Original,
 }
 
+/// The launching tool named by a fork directive, among placeholders for parallel calls.
+pub(crate) fn fork_launcher(blocks: &[Value]) -> Option<NativeId> {
+    let (directive, results) = blocks.split_last()?;
+    // One placeholder per tool, including siblings the parent called in parallel.
+    let mut launcher = None;
+    for result in results {
+        let Some([content]) = result["content"].as_array().map(Vec::as_slice) else {
+            return None;
+        };
+        if result["type"] != "tool_result"
+            || result["tool_use_id"]
+                .as_str()
+                .is_none_or(|id| id.parse::<NativeId>().is_err())
+            || result.get("is_error").is_some()
+            || content["type"] != "text"
+        {
+            return None;
+        }
+        match content["text"].as_str() {
+            Some("Fork started — that fork is you.") => {
+                launcher = result["tool_use_id"].as_str()?.parse().ok();
+            }
+            Some(
+                "This is the parent's call, not yours. It may not have run yet, and its result goes to the parent.",
+            ) => {}
+            _ => return None,
+        }
+    }
+    launcher.filter(|_| directive["type"] == "text" && directive["text"].is_string())
+}
+
 impl EntryShape {
     /// The shape of transcript line `body` of `raw`.
     pub(crate) fn of(raw: &RawRecord, body: &str, role: MessageRole) -> Self {
@@ -1102,33 +1133,7 @@ impl<R> Entry<R> {
         {
             return false;
         }
-        let Some((directive, results)) = self.blocks().split_last() else {
-            return false;
-        };
-        // One placeholder per tool, including siblings the parent called in parallel.
-        let mut has_launch_placeholder = false;
-        for result in results {
-            let Some([content]) = result["content"].as_array().map(Vec::as_slice) else {
-                return false;
-            };
-            if result["type"] != "tool_result"
-                || result["tool_use_id"]
-                    .as_str()
-                    .is_none_or(|id| id.parse::<NativeId>().is_err())
-                || result.get("is_error").is_some()
-                || content["type"] != "text"
-            {
-                return false;
-            }
-            match content["text"].as_str() {
-                Some("Fork started — that fork is you.") => has_launch_placeholder = true,
-                Some(
-                    "This is the parent's call, not yours. It may not have run yet, and its result goes to the parent.",
-                ) => {}
-                _ => return false,
-            }
-        }
-        has_launch_placeholder && directive["type"] == "text" && directive["text"].is_string()
+        fork_launcher(self.blocks()).is_some()
     }
 
     fn blocks(&self) -> &[Value] {
@@ -1145,7 +1150,7 @@ impl<R> Entry<R> {
     fn written_call(&self) -> Option<WrittenCall<'_>> {
         let message = self.answer()?;
         let usage = message.usage.as_ref()?;
-        if usage.counts.all().next().is_none() || usage.is_implausible(message) {
+        if usage.counts.all().next().is_none() || usage.is_implausible(message.model.as_ref()) {
             return None;
         }
         Some(WrittenCall {
@@ -1162,7 +1167,7 @@ impl<R> Entry<R> {
             None => Some(UncountedReason::Damaged),
             Some(usage) if usage.counts.all().next().is_none() => Some(UncountedReason::Damaged),
             Some(usage) => usage
-                .is_implausible(answer)
+                .is_implausible(answer.model.as_ref())
                 .then_some(UncountedReason::ImplausibleTokens),
         }
     }

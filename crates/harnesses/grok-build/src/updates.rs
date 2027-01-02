@@ -393,13 +393,16 @@ impl Notification {
         self.meta
             .event_id
             .as_ref()
-            .and_then(|id| id.as_str().rsplit_once('-'))
-            .is_some_and(|(session, counter)| {
-                session.len() == 36
-                    && session != self.session.as_str()
-                    && counter.parse::<u64>().is_ok()
-            })
+            .is_some_and(|id| original_session(id, &self.session).is_some())
     }
+}
+
+pub(super) fn original_session(event: &NativeId, holder: &NativeId) -> Option<NativeId> {
+    let (session, counter) = event.as_str().rsplit_once('-')?;
+    counter.parse::<u64>().ok()?;
+    (session.len() == 36 && session != holder.as_str())
+        .then(|| session.parse().ok())
+        .flatten()
 }
 
 pub(super) fn ids(raw: &RawRecord, log: &RawLog) -> NativeIds {

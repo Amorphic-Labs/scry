@@ -63,9 +63,22 @@ pub struct DatabaseCursor {
 pub struct FileContext {
     harness_version: Option<HarnessVersion>,
     entries: BTreeMap<AttributeKey, String>,
+    // Keep the last time in the cursor. Sending it on every line would split every resource batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_time: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl FileContext {
+    /// Remember the file's latest timestamp. Stamp it only on lines that lack one.
+    pub fn remember_time(&mut self, at: Option<chrono::DateTime<chrono::Utc>>, key: &AttributeKey) {
+        self.remove(key);
+        if let Some(at) = at.filter(|t| t.timestamp_nanos_opt().is_some()) {
+            self.last_time = Some(at);
+        } else if let Some(last) = self.last_time {
+            self.set(key.clone(), last.to_rfc3339());
+        }
+    }
+
     /// Sets the harness version that wrote the file's later records.
     pub fn set_harness_version(&mut self, version: HarnessVersion) {
         self.harness_version = Some(version);
@@ -114,6 +127,22 @@ mod tests {
         context.remove(&tier);
         assert_eq!(context.get(&tier), None);
         assert_eq!(context.get(&mode), Some("fast"));
+    }
+
+    #[test]
+    fn a_cursor_without_a_timestamp_preserves_its_context_until_the_next_dated_line() {
+        let saved = r#"{"harness_version":"1.0.0","entries":{"synthetic.mode":"fast"}}"#;
+        let mut context: FileContext = serde_json::from_str(saved).expect("an older cursor");
+        let key: AttributeKey = "synthetic.preceding_time".parse().expect("valid key");
+        context.remember_time(None, &key);
+        assert_eq!(serde_json::to_string(&context).expect("a cursor"), saved);
+        let time = chrono::DateTime::UNIX_EPOCH;
+        context.remember_time(Some(time), &key);
+        assert_eq!(context.get(&key), None);
+        let saved = serde_json::to_vec(&context).expect("a cursor");
+        let mut resumed: FileContext = serde_json::from_slice(&saved).expect("a saved cursor");
+        resumed.remember_time(None, &key);
+        assert_eq!(resumed.get(&key), Some(time.to_rfc3339().as_str()));
     }
 
     #[test]

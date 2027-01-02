@@ -63,6 +63,7 @@ pub struct CallList {
     pub(crate) own_times: Box<[i64]>,
     pub(crate) copies_end: Option<i64>,
     pub(crate) copied_without_counts: bool,
+    pub(crate) covered: Box<[LlmCallId]>,
     pub(crate) calls: Box<[Row]>,
     pub(crate) details: Box<[(Detail, Attribution)]>,
     pub(crate) tools: Box<[Tool]>,
@@ -90,7 +91,7 @@ pub(crate) struct Row {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Detail {
     pub has_request: bool,
-    offset_high: Option<u32>,
+    pub offset_high: Option<u32>,
     pub model: Option<ModelId>,
     pub origin: LineOrigin,
     pub source: UsageSource,
@@ -237,6 +238,7 @@ impl CallList {
             own_times: Box::default(),
             copies_end: None,
             copied_without_counts: false,
+            covered: Box::default(),
             calls: Box::default(),
             details: Box::default(),
             tools: Box::default(),
@@ -251,6 +253,7 @@ impl CallList {
         let mut tools = Vec::new();
         let mut own_times = Vec::new();
         let mut copied = Vec::new();
+        let mut covered = Vec::new();
         let mut rows = Vec::new();
         let mut attributes = BTreeMap::new();
         for CallLine { session, at, holds } in lines {
@@ -278,6 +281,7 @@ impl CallList {
                 Held::LaunchedBy(tool) => next.launcher = next.launcher.max(Some(tool)),
                 Held::Own => own_times.push(at),
                 Held::CopiesEnd => next.copies_end = next.copies_end.max(Some(at)),
+                Held::CoveredTotal(id) => covered.push(id),
                 Held::CopiedWithoutCounts => next.copied_without_counts = true,
             }
         }
@@ -289,6 +293,7 @@ impl CallList {
             .into_keys()
             .map(|d| (d, Attribution::default()))
             .collect();
+        next.covered = covered.into();
         next.tools = tools.into();
         next.own_times = own_times.into();
         next.copied_tools = copied.into();
@@ -365,6 +370,7 @@ impl CallList {
             next.calls = merged.rows;
             next.details = merged.details;
         }
+        next.covered = union(next.covered, std::mem::take(&mut self.covered)).into();
         // All observations are copies only if even the latest unmarked one
         // precedes the directive. An explicit copy never needs its time.
         let mut tools = next.tools.into_vec();

@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"c","timestamp":"2026-01-01T00:00:00Z","uuid":"c-prompt","forkedFrom":{"sessionId":"a","messageUuid":"prompt"}}
+{"type":"assistant","timestamp":"2026-01-02T00:00:00Z","sessionId":"c","uuid":"line","requestId":"r","message":{"id":"c","model":"claude-haiku-5-5","usage":{"input_tokens":5,"output_tokens":3},"stop_reason":"end_turn","content":[]}}

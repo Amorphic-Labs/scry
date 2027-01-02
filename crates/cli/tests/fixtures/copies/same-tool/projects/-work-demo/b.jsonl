@@ -1,0 +1,1 @@
+{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","sessionId":"b","uuid":"line","requestId":"other","message":{"id":"other","model":"claude-haiku-5-5","usage":{"input_tokens":5,"output_tokens":3},"stop_reason":"end_turn","content":[{"type":"tool_use","id":"tool"}]}}

@@ -1,10 +1,11 @@
 //! Only shared ids need a choice. A small counting filter finds candidates in
 //! two linear scans. Collisions here only add work: the sort compares full ids.
 
-use std::collections::BTreeMap;
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use scry_schema::{EventId, SessionId, UsageSource};
+use scry_schema::{EventId, LlmCallId, SessionId, UsageSource};
 
 use crate::list::{Attribution, Detail, Row};
 use crate::{CallList, ClassId, LineOrigin, Marks};
@@ -75,6 +76,16 @@ impl Version<'_> {
         self.detail.has_request && self.row.total_offset(self.detail).is_none()
     }
 
+    fn retimed(self) -> bool {
+        matches!(
+            self.detail.origin,
+            LineOrigin::Copied {
+                has_new_time: true,
+                ..
+            }
+        )
+    }
+
     fn beats(self, other: Self) -> bool {
         let priority = |v: Self| {
             (
@@ -118,6 +129,41 @@ fn repeated<T: Copy>(
     hits
 }
 
+fn skip_fallbacks(
+    list: &CallList,
+    decision: &mut Decisions<'_>,
+    covered: impl Fn(&LlmCallId) -> bool,
+) {
+    if !list.details.iter().any(|(d, _)| {
+        matches!(
+            d.origin,
+            LineOrigin::SessionTelemetry | LineOrigin::ModelTelemetry
+        ) || d.offset_high.is_some()
+    }) {
+        return;
+    }
+    for (slot, row) in list.calls.iter().enumerate() {
+        let detail = list.detail(row);
+        let same_model = match detail.origin {
+            LineOrigin::SessionTelemetry => false,
+            LineOrigin::ModelTelemetry => true,
+            // The response may follow its total, even across a pause in capture.
+            // A fork can keep either or both of those lines.
+            LineOrigin::Own | LineOrigin::Copied { .. } => {
+                if let crate::CallKey::RunningTotal { call, .. } = row.id(detail) {
+                    decision.skip[slot] = covered(&call);
+                }
+                continue;
+            }
+            LineOrigin::Telemetry => continue,
+        };
+        decision.skip[slot] = list.details.iter().any(|(d, _)| {
+            matches!(d.origin, LineOrigin::Own | LineOrigin::Copied { .. })
+                && (!same_model || d.model == detail.model)
+        });
+    }
+}
+
 pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
     let find = |id| lists.binary_search_by_key(&id, |l| l.session).ok();
     let mut histories = Histories {
@@ -128,6 +174,14 @@ pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
             .collect(),
         shared: BTreeMap::new(),
     };
+    // The total id includes its thread. A sibling can hold the only surviving
+    // response, so look across holders when a total needs a match.
+    let covered = LazyCell::new(|| {
+        lists
+            .iter()
+            .flat_map(|list| list.covered.iter().copied())
+            .collect::<HashSet<_>>()
+    });
     let mut output: Vec<_> = lists
         .iter()
         .enumerate()
@@ -140,26 +194,7 @@ pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
                 ..Decisions::default()
             };
             decision.marks.copied_without_counts = list.copied_without_counts && parent.is_none();
-            if !list.details.iter().any(|(d, _)| {
-                matches!(
-                    d.origin,
-                    LineOrigin::SessionTelemetry | LineOrigin::ModelTelemetry
-                )
-            }) {
-                return decision;
-            }
-            for (slot, row) in list.calls.iter().enumerate() {
-                let detail = list.detail(row);
-                let same_model = match detail.origin {
-                    LineOrigin::SessionTelemetry => false,
-                    LineOrigin::ModelTelemetry => true,
-                    LineOrigin::Own | LineOrigin::Copied { .. } | LineOrigin::Telemetry => continue,
-                };
-                decision.skip[slot] = list.details.iter().any(|(d, _)| {
-                    matches!(d.origin, LineOrigin::Own | LineOrigin::Copied { .. })
-                        && (!same_model || d.model == detail.model)
-                });
-            }
+            skip_fallbacks(list, &mut decision, |id| covered.contains(id));
             decision
         })
         .collect();
@@ -371,32 +406,50 @@ impl Histories<'_> {
     }
 
     fn resolve<'a>(&mut self, mut versions: Vec<Version<'a>>, output: &mut [Decisions<'a>]) {
-        // Most shared ids have the same concrete request in every holder.
+        // A retimed Codex response can inherit the wrong turn's model.
+        // Only reconcile those copies within one thread.
+        let thread = |v: &Version<'_>| {
+            v.copied_from()
+                .unwrap_or(self.lists[v.holder.index].session)
+        };
+        let mut models = versions
+            .iter()
+            .filter(|v| !v.retimed())
+            .filter_map(|v| v.detail.model.as_ref());
         if versions.first().is_some_and(|first| {
-            versions.iter().all(|v| {
-                v.is_request() && v.key == first.key && v.detail.model == first.detail.model
-            })
+            versions
+                .iter()
+                .all(|v| v.is_request() && v.key == first.key)
+                && (versions
+                    .iter()
+                    .all(|v| v.detail.model == first.detail.model)
+                    || first.key == 0
+                        && versions.iter().all(|v| thread(v) == thread(first))
+                        && models.next().is_none_or(|model| models.all(|m| m == model)))
         }) {
             self.choose(&versions, output);
             return;
         }
-        // A repeated total counts once at the first file offset. Its id is
-        // scoped to the thread and cannot stand in for a provider request.
+        // Offsets order readings only within a holder. Choose the owner
+        // among the first readings, even when only copies remain.
         let mut billing = Attribution::default();
-        if let Some(mut first) = versions
+        let mut totals: Vec<_> = versions
             .extract_if(.., |v| v.row.total_offset(v.detail).is_some())
             .inspect(|v| billing = billing.join(v.attribution))
-            .min_by_key(|v| {
+            .collect();
+        if !totals.is_empty() {
+            totals.sort_unstable_by_key(|v| {
                 (
+                    v.holder.index,
+                    v.holder.copied,
                     v.row.total_offset(v.detail),
                     v.row.at(),
-                    v.holder.index,
                     v.row,
                 )
-            })
-        {
-            first.attribution = billing;
-            self.choose(&[first], output);
+            });
+            totals.dedup_by_key(|v| v.holder.index);
+            totals[0].attribution = billing;
+            self.choose(&totals, output);
         }
         // A seed lacks a message id. Prefer a matching holder or explicit
         // copy over the first unrelated message with the same request id.
@@ -497,6 +550,8 @@ impl Histories<'_> {
         let rank = |v: &Version<'a>| {
             let counts = v.counts().unwrap_or_default();
             (
+                v.detail.model.is_some(),
+                !v.retimed(),
                 v.row.at(),
                 counts.into_iter().sum::<u64>(),
                 counts,
@@ -521,15 +576,7 @@ impl Histories<'_> {
         {
             decision.marks.disagree += 1;
         }
-        let original = |v: &&Version<'_>| {
-            !matches!(
-                v.detail.origin,
-                LineOrigin::Copied {
-                    has_new_time: true,
-                    ..
-                }
-            )
-        };
+        let original = |v: &&Version<'_>| !v.retimed();
         let at = versions
             .iter()
             .filter(|v| v.holder.index == owner)

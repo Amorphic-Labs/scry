@@ -309,10 +309,13 @@ fn recorded_calls_belong_to_the_sessions_the_counter_found() {
             .join("tests/recordings");
         for scenario in test_util::recorded_scenarios(&recordings) {
             let files = test_util::recorded_files(&*harness, &scenario);
-            let records = files.iter().flat_map(|file| file.records(&*harness));
+            let records: Vec<_> = files
+                .iter()
+                .flat_map(|file| file.records(&*harness))
+                .collect();
             let mut writers = HashSet::new();
-            for record in records {
-                for row in test_util::rows(&normalizers, &record) {
+            for record in &records {
+                for row in test_util::rows(&normalizers, record) {
                     if let CoreRow::LlmCall(call) = row {
                         writers.insert((call.request_id.to_string(), call.step.session_id));
                     }
@@ -323,6 +326,7 @@ fn recorded_calls_belong_to_the_sessions_the_counter_found() {
                 bytes: file.text.into_bytes(),
             });
             let counted = CountedFiles::of(name, files);
+            lists::check_recording(name, &scenario, &records, &counted);
             for call in counted.calls {
                 assert!(
                     writers.remove(&(call.id, session_id(name, &call.session))),
@@ -426,7 +430,7 @@ async fn totals_hold_however_the_files_arrive() {
         .collect();
     let assert_same = |import: &Import, how: &str, compared: fn(Totals) -> Totals| {
         let totals = import.totals();
-        let counted = lists::from_rows(import);
+        let counted = lists::from_records(import);
         for Mixed {
             harness,
             seed,
@@ -624,13 +628,15 @@ async fn read_damaged(harness: HarnessName) {
         for record in &import.records {
             assert_no_row_from_half_a_line(&normalizers, record, seed);
         }
+        let listed = lists::damaged(&import);
         let counted = import.calls();
         for (damaged, originals) in histories.iter().zip(&originals) {
+            assert_intact_calls_count_once(damaged, originals, &listed);
             assert_intact_calls_count_once(damaged, originals, &counted);
         }
         seed += BATCH;
     }
-    println!("read {read_files} damaged files");
+    println!("read {read_files} damaged files of {harness:?}");
 }
 
 /// Damages `bytes` in one to three places.
@@ -697,6 +703,10 @@ fn assert_no_row_from_half_a_line(
         panic!("a tailed line is a log record")
     };
     if serde_json::from_str::<serde::de::IgnoredAny>(&log.body).is_err() {
+        assert!(
+            lists::read(&record).is_empty(),
+            "{DAMAGE_SEED}={seed}: call list from half a line"
+        );
         let rows = test_util::rows(normalizers, &record);
         assert!(
             rows.is_empty(),

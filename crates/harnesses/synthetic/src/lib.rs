@@ -9,6 +9,7 @@
 //! fields in a line or a log body, and as attributes on OTLP records. Each id is read on its
 //! own, from the body when it names it, else from the attribute.
 
+mod calls;
 mod generate;
 mod link;
 mod normalize;
@@ -113,6 +114,10 @@ impl Harness for Synthetic {
     // Every synthetic surface is a declared one that the agent reads itself.
     fn sources(&self, _roots: &Roots) -> Vec<Box<dyn Source>> {
         Vec::new()
+    }
+
+    fn call_streams(&self) -> &'static [scry_pipeline::CallStream] {
+        calls::STREAMS
     }
 
     fn normalizers(&self) -> Vec<Box<dyn Normalizer>> {

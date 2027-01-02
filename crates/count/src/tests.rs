@@ -55,6 +55,7 @@ fn lists_bytes(lists: &[Arc<CallList>]) -> usize {
     for list in lists {
         bytes += size_of::<CallList>() + 2 * size_of::<usize>();
         bytes += size_of_val(&*list.calls)
+            + size_of_val(&*list.covered)
             + size_of_val(&*list.own_times)
             + size_of_val(&*list.details)
             + size_of_val(&*list.tools)
@@ -597,6 +598,7 @@ fn distinct(mut line: CallLine, case: u8) -> CallLine {
                 CallKey::Message { message, .. } => *message = event(*message),
             }
         }
+        Held::CoveredTotal(id) => *id = LlmCallId::from_bytes(prefix(*id.as_bytes())),
         Held::Parent(id) => *id = holder(*id),
         Held::Tool { id, .. } | Held::LaunchedBy(id) => *id = event(*id),
         Held::Own | Held::CopiesEnd | Held::CopiedWithoutCounts => {}
@@ -1238,4 +1240,145 @@ fn local_hours_days_models_projects_and_sessions_keep_exact_money() {
             check(groups.into_values(), whole);
         }
     }
+}
+
+#[test]
+fn inherited_totals_count_only_while_their_response_is_missing() {
+    let call = LlmCallId::from_bytes(*call(1).id.event().as_bytes());
+    let copied = version(2, 2, |r| {
+        r.id = CallKey::RunningTotal { call, offset: 1 };
+        r.origin = copy(1);
+    });
+    let own = version(1, 1, |r| {
+        r.id = CallKey::RunningTotal {
+            call,
+            offset: 1 << 32,
+        }
+    });
+    assert_eq!(
+        table(&[own.clone(), copied.clone()]).calls(session(1))[0].at,
+        time(1)
+    );
+    let covered = line(1, 1, Held::CoveredTotal(call));
+    let complete = table(&[covered.clone(), held(1, 2), own]);
+    assert_eq!(complete.calls(session(1)).len(), 1);
+    let result = table(&[covered, held(1, 2), copied.clone()]);
+    assert_eq!(result.calls(session(2)), []);
+    assert_eq!(table(&[copied]).calls(session(2)).len(), 1);
+}
+
+#[test]
+fn after_deletion_a_shorter_copied_file_cannot_claim_an_older_forks_total() {
+    let inherited = |holder, offset| {
+        version(holder, 0, |r| {
+            r.origin = copy(1);
+            r.id = CallKey::RunningTotal {
+                call: LlmCallId::from_bytes(*r.id.event().as_bytes()),
+                offset,
+            };
+        })
+    };
+    let result = table(&[
+        inherited(2, 80),
+        inherited(3, 40),
+        line(2, 1, Held::Own),
+        line(3, 2, Held::Own),
+    ]);
+    assert_eq!(result.calls(session(2)).len(), 1);
+    assert_eq!(result.calls(session(3)), []);
+}
+
+#[test]
+fn a_fork_can_be_the_only_holder_of_a_response_another_fork_copied_as_a_total() {
+    let total = LlmCallId::from_bytes(*call(2).id.event().as_bytes());
+    let response = version(2, 2, |r| r.origin = copy(1));
+    let inherited = version(3, 3, |r| {
+        r.origin = copy(1);
+        r.id = CallKey::RunningTotal {
+            call: total,
+            offset: 42,
+        };
+    });
+    let result = table(&[response, line(2, 2, Held::CoveredTotal(total)), inherited]);
+    assert_eq!(result.calls(session(2)).len(), 1);
+    assert_eq!(result.calls(session(3)), []);
+}
+
+#[test]
+fn unrelated_responses_without_message_ids_keep_their_models() {
+    let response = |holder, origin, model: &str| {
+        version(holder, 1, |r| {
+            r.id = CallKey::Request {
+                call: LlmCallId::from_bytes(*r.id.event().as_bytes()),
+                message: 0,
+            };
+            r.origin = origin;
+            r.model = Some(model.parse().expect("a model"));
+        })
+    };
+    let own = response(1, LineOrigin::Own, "model-a");
+    for other in [
+        response(1, LineOrigin::Own, "model-b"),
+        response(2, copy(3), "model-b"),
+    ] {
+        let result = table(&[own.clone(), other]);
+        assert_eq!(
+            result
+                .sessions()
+                .map(|s| result.calls(s).len())
+                .sum::<usize>(),
+            2
+        );
+    }
+}
+
+#[test]
+fn a_response_copied_without_its_turn_keeps_its_original_model() {
+    let response = |holder, origin, missing| {
+        version(holder, 1, |v| {
+            if let CallKey::Request { message, .. } = &mut v.id {
+                *message = 0;
+            }
+            v.origin = origin;
+            if missing {
+                v.model = None;
+            }
+        })
+    };
+    let own = response(1, LineOrigin::Own, false);
+    for repeat in [
+        response(2, copy(1), true),
+        response(1, LineOrigin::Own, true),
+    ] {
+        let result = table(&[own.clone(), repeat]);
+        assert_eq!(result.calls(session(1)).len(), 1);
+        assert!(result.calls(session(1))[0].cell.model.is_some());
+        assert_eq!(result.calls(session(2)), []);
+    }
+}
+
+#[test]
+fn a_retimed_response_copied_under_a_different_turn_uses_the_originals_model() {
+    let response = |holder, origin, model: &str| {
+        version(holder, i64::from(holder), |v| {
+            if let CallKey::Request { message, .. } = &mut v.id {
+                *message = 0;
+            }
+            v.origin = origin;
+            v.model = Some(model.parse().expect("a model"));
+        })
+    };
+    let own = response(1, LineOrigin::Own, "original");
+    let copied = response(
+        2,
+        LineOrigin::Copied {
+            from: Some(session(1)),
+            has_new_time: true,
+        },
+        "later",
+    );
+    let expected = table(std::slice::from_ref(&own));
+    let result = table(&[own, copied]);
+    assert_eq!(result.calls(session(1)), expected.calls(session(1)));
+    assert_eq!(result.calls(session(2)), []);
 }

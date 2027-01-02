@@ -216,6 +216,125 @@ fn records(thread: &str, lines: &[String]) -> Vec<RawRecord> {
     rollout_records(Path::new(&path), &lines.join("\n"), 0)
 }
 
+fn readings(thread: &str, lines: &[String]) -> Vec<scry_count::ModelCallLine> {
+    records(thread, lines)
+        .iter()
+        .enumerate()
+        .flat_map(|(i, raw)| {
+            (crate::calls::STREAMS[0].read)(raw)
+                .unwrap_or_else(|error| panic!("line {i}: {error:?}"))
+        })
+        .filter_map(|line| match line.holds {
+            scry_count::Held::Model(call) => Some(call),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_fork_of_a_fork_keeps_each_total_in_the_thread_that_produced_it() {
+    let settings = |id| {
+        event(
+            0,
+            &json!({"type":"thread_settings_applied", "thread_id":id,
+        "thread_settings":{"model":"gpt-test"}}),
+        )
+    };
+    let parent = meta(0, "0.150.0", PARENT, None);
+    let first = token_count(0, FIRST, FIRST);
+    let second = token_count(0, FIRST.plus(SECOND), SECOND);
+    let root = readings(PARENT, &[parent.clone(), first.clone()]);
+    let fork = meta(0, "0.150.0", THREAD, Some(PARENT));
+    let child = readings(
+        THREAD,
+        &[
+            fork.clone(),
+            parent.clone(),
+            first.clone(),
+            settings(THREAD),
+            second.clone(),
+        ],
+    );
+    let nested = readings(
+        "grandchild",
+        &[
+            meta(0, "0.150.0", "grandchild", Some(THREAD)),
+            fork,
+            parent,
+            first.clone(),
+            settings(THREAD),
+            second,
+        ],
+    );
+    assert_eq!(nested.len(), 2);
+    assert_eq!(nested[0].id.event(), root[0].id.event());
+    assert_eq!(nested[1].id.event(), child[1].id.event());
+    let unrelated = readings("other", &[meta(0, "0.150.0", "other", None), first]);
+    assert_ne!(unrelated[0].id.event(), root[0].id.event());
+}
+
+#[test]
+fn a_damaged_running_total_leaves_the_recorded_response_intact() {
+    let record = line_at(
+        1,
+        "token_usage_record",
+        &json!({
+            "thread_id": THREAD, "turn_id": TURN, "response_id": "response",
+            "usage": FIRST.usage(), "thread_token_usage": {"total_tokens": 0}
+        }),
+    );
+    let calls = readings(THREAD, &[meta(0, "0.170.0", THREAD, None), record]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id.event(), call_id(&native("response")).into());
+}
+
+#[test]
+fn a_repeated_turn_start_cannot_claim_another_turns_model() {
+    let calls = readings(
+        THREAD,
+        &[
+            meta(0, "0.170.0", THREAD, None),
+            turn_started(1, TURN),
+            line_at(
+                2,
+                "turn_context",
+                &json!({"turn_id": TURN, "model":"earlier"}),
+            ),
+            turn_started(3, LATER_TURN),
+            line_at(
+                4,
+                "token_usage_record",
+                &json!({
+                    "thread_id":THREAD,"turn_id":LATER_TURN,"response_id":"response","usage":FIRST.usage()
+                }),
+            ),
+        ],
+    );
+    assert_eq!(calls[0].model, None);
+}
+
+#[test]
+fn a_response_moved_across_turns_does_not_take_the_other_turns_model() {
+    let record = line_at(
+        3,
+        "token_usage_record",
+        &json!({
+            "thread_id": THREAD, "turn_id": TURN, "response_id": "response",
+            "usage": FIRST.usage()
+        }),
+    );
+    let calls = readings(
+        THREAD,
+        &[
+            meta(0, "0.170.0", THREAD, None),
+            turn_started(1, LATER_TURN),
+            turn_context(2, "other", "high"),
+            record,
+        ],
+    );
+    assert_eq!(calls[0].model, None);
+}
+
 /// Each call's counts, turn and end, in seconds after the rollout's first line, in order.
 fn counted(rows: &[CoreRow]) -> Vec<(Counts, Option<TurnId>, i64)> {
     let first = Utc
@@ -476,6 +595,12 @@ fn a_fork_counts_neither_its_parents_copied_calls_nor_the_total_it_starts_from()
         // The new thread's first count repeats the total it was forked with.
         lines.push(token_count(2, FIRST, FIRST));
         lines.push(token_count(4, FIRST.plus(SECOND), SECOND));
+        let seen = readings(THREAD, &lines);
+        assert_eq!(
+            seen.last().unwrap().origin,
+            scry_count::LineOrigin::Own,
+            "{version}"
+        );
         let records = records(THREAD, &lines);
         assert_nothing_is_lost(&records);
         let rows = normalize(&records);
@@ -728,6 +853,9 @@ fn a_thread_that_goes_on_in_a_second_file_counts_from_the_total_it_repeats() {
         output(),
         token_count(5, FIRST.plus(SECOND), SECOND),
     ];
+    let seen = readings(THREAD, &lines);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].origin, scry_count::LineOrigin::Own);
     let records = records(THREAD, &lines);
     assert_nothing_is_lost(&records);
     assert_eq!(
@@ -1030,6 +1158,9 @@ fn a_record_after_its_total_counts_the_response_once() {
     let lines = vec![token_count(5, FIRST, FIRST), record.clone(), record];
     let mut records = without_records("0.170.0", lines);
     let partial = without_records("0.170.0", vec![token_count(5, FIRST, FIRST)]);
+    let request = call_id(&native("resp-1"));
+    assert!(records.iter().flat_map(|raw| (crate::calls::STREAMS[0].read)(raw).expect("a record"))
+        .any(|line| matches!(line.holds, scry_count::Held::Model(call) if call.id.event() == request.into())));
     for _ in 0..2 {
         let mapped = normalize(&records);
         assert_eq!(sourced(&mapped), [(FIRST, None, Some(MODEL_NAME), true)]);

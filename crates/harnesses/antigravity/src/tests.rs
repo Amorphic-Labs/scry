@@ -358,6 +358,25 @@ fn calls_keep_exclusive_buckets_tool_order_and_turn_boundaries() {
     let [first, second, third] = calls.as_slice() else {
         panic!("three calls")
     };
+    let copies: Vec<_> = records("a", FIXTURE)
+        .iter()
+        .flat_map(|raw| (calls::STREAMS[0].read)(raw).expect("a fixture step"))
+        .filter_map(|line| match line.holds {
+            scry_count::Held::Model(call) => Some((call.id.event(), line.at, call.tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies.len(), calls.len());
+    for (copy, call) in copies.into_iter().zip(&calls) {
+        assert_eq!(
+            copy,
+            (
+                call.header.event_id,
+                call.step.start_time,
+                scry_pipeline::call_tokens(call.tokens, None).expect("tokens")
+            )
+        );
+    }
     assert_eq!(first.step.turn_id, second.step.turn_id);
     assert_ne!(second.step.turn_id, third.step.turn_id);
     assert_eq!(
@@ -646,6 +665,7 @@ proptest! {
                 log.body = input;
             }
             let _ = Antigravity.ids(&raw);
+            let _ = (calls::STREAMS[0].read)(&raw);
             let _ = normalizer.map(RowContext::new(&raw, 1));
         }
     }
@@ -668,4 +688,28 @@ proptest! {
             let _ = normalizer.map(RowContext::new(&raw, 1));
         }
     }
+}
+
+#[test]
+fn a_planner_time_outside_nanoseconds_cannot_enter_a_call_list() {
+    let raw = records(
+        CONVERSATION,
+        r#"{"type":"PLANNER_RESPONSE","created_at":"2500-01-01T00:00:01Z","step_index":1}"#,
+    );
+    assert!((calls::STREAMS[0].read)(&raw[0]).is_err());
+}
+
+#[test]
+fn the_planner_call_survives_unreadable_tool_arguments() {
+    let raw = records(
+        CONVERSATION,
+        r#"{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:01Z","step_index":1,"model":"demo","input_tokens":4,"output_tokens":8,"content":42,"tool_calls":[{},null]}"#,
+    );
+    let lines = (calls::STREAMS[0].read)(&raw[0]).expect("planner");
+    let scry_count::Held::Model(call) = &lines[0].holds else {
+        panic!("model")
+    };
+    assert_eq!(call.tokens, Some(scry_count::Tokens([4, 0, 0, 0, 8, 0])));
+    assert_eq!(lines.len(), 3);
+    assert_ne!(lines[1].holds, lines[2].holds);
 }

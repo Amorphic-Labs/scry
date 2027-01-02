@@ -373,7 +373,7 @@ fn repository_event(
 }
 
 /// The speed a request asked for from its `speed`, `fast` or `normal`.
-fn requested_speed(speed: Option<&str>) -> Option<Speed> {
+pub(crate) fn requested_speed(speed: Option<&str>) -> Option<Speed> {
     match speed {
         Some("fast") => Some(Speed::Fast),
         Some("normal") => Some(Speed::Standard),
@@ -384,7 +384,7 @@ fn requested_speed(speed: Option<&str>) -> Option<Speed> {
 /// Whether a call of `query_source` writes transcript lines: the main session's
 /// (`repl_main_thread*` and `sdk`) and a subagent's (`agent:*` and `hook_agent`) do. An auxiliary
 /// call, such as `hook_prompt`, writes none (Claude Code 2.1.312).
-fn is_transcript_query(query_source: &str) -> bool {
+pub(crate) fn is_transcript_query(query_source: &str) -> bool {
     query_source.starts_with("repl_main_thread")
         || query_source.starts_with("agent:")
         || matches!(query_source, "sdk" | "hook_agent")
@@ -500,26 +500,8 @@ impl ApiRequest {
         let text = |key: &str| log.attributes.get(key).map(String::as_str);
         let id = |key: &str| text(key)?.parse::<NativeId>().ok();
         let count = |key: &str| text(key).map(str::parse::<u64>).transpose();
-        // Check the reported parts before splitting. An overflowing sum or a clamped part can
-        // hide an impossible count, leaving only the smaller numbers on the facet.
-        let tokens = |key: &str| {
-            let mut number = serde_json::Deserializer::from_str(text(key)?);
-            let tokens = scry_pipeline::token_count(&mut number).ok().flatten();
-            Some(tokens.filter(|_| number.end().is_ok()).unwrap_or(u64::MAX))
-        };
-        let counts = [
-            tokens("input_tokens"),
-            tokens("cache_read_tokens"),
-            tokens("cache_creation_tokens"),
-            tokens("cache_creation_5m_tokens"),
-            tokens("cache_creation_1h_tokens"),
-            tokens("output_tokens"),
-        ];
-        let tokens_max = call_tokens_max(text("model"));
-        let has_implausible_tokens = counts.into_iter().flatten().any(|count| count > tokens_max);
-        let [input_uncached, cache_read, total, five, one, output] =
-            counts.map(|count| count.filter(|_| !has_implausible_tokens));
-        let cache_writes = CacheWrites::split(total, five, one);
+        let readings = readings(log);
+        let has_implausible_tokens = readings.is_err();
         Some(Self {
             prompt: id("prompt.id"),
             request_id: id("request_id"),
@@ -527,13 +509,7 @@ impl ApiRequest {
             sequence: id("event.sequence"),
             model: text("model").and_then(|model| model.parse().ok()),
             effort: text("effort").and_then(|effort| effort.parse().ok()),
-            tokens: TokenBuckets {
-                input_uncached,
-                cache_read,
-                cache_write_5m: cache_writes.five_minutes,
-                cache_write_1h: cache_writes.one_hour,
-                output,
-            },
+            tokens: readings.unwrap_or_default(),
             has_implausible_tokens,
             duration_ms: count("duration_ms").ok()?,
             ttft_ms: count("ttft_ms").ok()?,
@@ -558,6 +534,39 @@ impl ApiRequest {
             status: step_status(text(REQUEST_STATUS).filter(|status| !status.is_empty())),
         })
     }
+}
+
+pub(crate) fn readings(log: &RawLog) -> Result<TokenBuckets, UncountedReason> {
+    let text = |key: &str| log.attributes.get(key).map(String::as_str);
+    // Check the reported parts before splitting. An overflowing sum or a clamped part can
+    // hide an impossible count, leaving only the smaller numbers on the facet.
+    let tokens = |key: &str| {
+        let mut number = serde_json::Deserializer::from_str(text(key)?);
+        let tokens = scry_pipeline::token_count(&mut number).ok().flatten();
+        Some(tokens.filter(|_| number.end().is_ok()).unwrap_or(u64::MAX))
+    };
+    let counts = [
+        tokens("input_tokens"),
+        tokens("cache_read_tokens"),
+        tokens("cache_creation_tokens"),
+        tokens("cache_creation_5m_tokens"),
+        tokens("cache_creation_1h_tokens"),
+        tokens("output_tokens"),
+    ];
+    let tokens_max = call_tokens_max(text("model"));
+    let has_implausible_tokens = counts.into_iter().flatten().any(|count| count > tokens_max);
+    if has_implausible_tokens {
+        return Err(UncountedReason::ImplausibleTokens);
+    }
+    let [input_uncached, cache_read, total, five, one, output] = counts;
+    let cache_writes = CacheWrites::split(total, five, one);
+    Ok(TokenBuckets {
+        input_uncached,
+        cache_read,
+        cache_write_5m: cache_writes.five_minutes,
+        cache_write_1h: cache_writes.one_hour,
+        output,
+    })
 }
 
 /// A dollar amount as Claude Code writes it (`0.0123`, `1e-7`) in nano-dollars; `None` when it

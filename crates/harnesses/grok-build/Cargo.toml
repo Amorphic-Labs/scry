@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 chrono.workspace = true
 rusqlite.workspace = true
+scry-count.workspace = true
 scry-pipeline.workspace = true
 scry-schema.workspace = true
 serde.workspace = true

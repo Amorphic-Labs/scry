@@ -162,6 +162,8 @@ where
 struct LineContext<'a> {
     #[serde(default, deserialize_with = "lenient")]
     uuid: Option<NativeId>,
+    #[serde(rename = "forkedFrom", borrow)]
+    forked_from: Option<&'a serde_json::value::RawValue>,
     #[serde(default, rename = "apiBlockIndex")]
     block: Option<u32>,
     #[serde(borrow)]
@@ -187,11 +189,15 @@ struct LineContext<'a> {
 /// still carry the final usage.
 pub(crate) static REPLY_KEY: LazyLock<AttributeKey> =
     LazyLock::new(|| "claude-code.reply_key".parse().expect("a valid key"));
-static MESSAGE_ID: LazyLock<AttributeKey> =
+pub(crate) static MESSAGE_ID: LazyLock<AttributeKey> =
     LazyLock::new(|| "claude-code.message_id".parse().expect("a valid key"));
 
+/// The first block's original line when the reply started without a request id.
+pub(crate) static REPLY_LINE: LazyLock<AttributeKey> =
+    LazyLock::new(|| "claude-code.reply_line".parse().expect("a valid key"));
+
 /// A gateway may use the same request id for successive, distinct messages.
-static REUSED_REQUEST: LazyLock<AttributeKey> =
+pub(crate) static REUSED_REQUEST: LazyLock<AttributeKey> =
     LazyLock::new(|| "claude-code.reused_request".parse().expect("a valid key"));
 
 #[derive(Deserialize)]
@@ -202,6 +208,9 @@ struct Reply {
 
 impl LineContext<'_> {
     fn mark_reply(&self, ctx: &mut FileContext) {
+        if self.kind.as_deref() == Some("user") {
+            ctx.remove(&REPLY_LINE);
+        }
         if self.kind.as_deref() != Some("assistant") {
             return;
         }
@@ -225,7 +234,12 @@ impl LineContext<'_> {
             Some(false) => false,
             None => self.block.is_some_and(|index| index > 0),
         };
-        if !continues || key.is_none() {
+        let new_reply = !continues || key.is_none();
+        // Each block has its own uuid. A gateway can reuse the message id
+        // on another request, so keep the first line as well as the message.
+        let needs_line = request.is_none()
+            && (new_reply || (prior_request.is_none() && ctx.get(&REPLY_LINE).is_none()));
+        if new_reply {
             let reused = same == Some(false) && request.is_some() && request == prior_request;
             ctx.remove(&REUSED_REQUEST);
             if let Some(request) = request.filter(|_| reused) {
@@ -233,6 +247,7 @@ impl LineContext<'_> {
             }
             ctx.remove(&REPLY_KEY);
             ctx.remove(&MESSAGE_ID);
+            ctx.remove(&REPLY_LINE);
             let first = self
                 .uuid
                 .as_ref()
@@ -246,6 +261,16 @@ impl LineContext<'_> {
             if let Some(key) = key {
                 ctx.set(REPLY_KEY.clone(), key.to_string());
             }
+        }
+        if needs_line
+            && let Some(line) = self
+                .forked_from
+                .and_then(|raw| serde_json::from_str::<ForkedFrom>(raw.get()).ok())
+                .and_then(|source| source.message_uuid)
+                .as_ref()
+                .or(self.uuid.as_ref())
+        {
+            ctx.set(REPLY_LINE.clone(), line.to_string());
         }
         if let Some(message) = message {
             ctx.set(MESSAGE_ID.clone(), message.to_string());
@@ -275,6 +300,10 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     let Ok(line) = serde_json::from_slice::<LineContext>(line) else {
         return;
     };
+    ctx.remember_time(
+        line.timestamp.as_deref().and_then(|t| t.parse().ok()),
+        &crate::calls::PRECEDING_TIME,
+    );
     mark_fork_copy(&line, ctx);
     line.mark_reply(ctx);
     let requester = line.request_session_id.as_ref();
