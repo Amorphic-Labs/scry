@@ -2,7 +2,9 @@ name: Upgrade from a release
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
+      # Changes outside the readers, such as pricing or session titles, affect the comparison.
       - "crates/**"
       - "deploy/compose*.yaml"
       - "deploy/clickhouse-snapshot.sh"
@@ -16,8 +18,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: upgrade-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   releases:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
