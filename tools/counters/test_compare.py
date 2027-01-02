@@ -1,6 +1,7 @@
 """Check the failure paths even on nights when the readers all match their lists."""
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,33 @@ from run import changes
 
 
 class Comparison(unittest.TestCase):
+    def test_each_download_is_verified_before_extraction_even_from_cache(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "TARGET", Path(directory)), \
+                patch.object(run, "fetch", return_value=b"wrong archive") as fetch:
+            pins = json.loads(run.PINS.read_text())
+            for reader, pin in pins.items():
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError, "integrity mismatch"):
+                        run.install(reader, *pin, Path(directory) / reader)
+            self.assertEqual(fetch.call_count, len(pins))
+
+    def test_cchv_stops_even_when_a_bad_response_comes_from_a_stubborn_server(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "TIMEOUT_SECONDS", 4):
+            folder = Path(directory)
+            root = folder / ".codex"
+            root.mkdir()
+            binary = folder / "cchv-server"
+            binary.write_text("""#!/usr/bin/python3
+import http.server, signal, sys
+assert sys.argv[sys.argv.index("--host") + 1] == "127.0.0.1"
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+http.server.HTTPServer(("127.0.0.1", 3773), http.server.BaseHTTPRequestHandler).serve_forever()
+""")
+            binary.chmod(0o755)
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                run.run("cchv", folder, root)
+            self.assertIn(b"HTTP Error 501", failure.exception.stderr)
+
     def test_cchv_reports_each_cache_lifetime_and_codex_gross_input(self):
         tokens = dict(input=4, read=5, write5m=2, write1h=1, output=7, reasoning=3, nanoUSD=500)
         for codex in (True, False):

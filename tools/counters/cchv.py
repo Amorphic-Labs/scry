@@ -1,4 +1,4 @@
-"""Query the loopback-only cchv-server server in the isolated home."""
+"""Query cchv-server over loopback in the isolated home."""
 
 import json
 from pathlib import Path
@@ -40,4 +40,5 @@ with subprocess.Popen(["/reader/cchv-server", "--serve", "--no-watch", "--host",
                     for row in report["sessions"]]
         print(json.dumps({"sessions": sessions}))
     finally:
-        server.terminate()
+        # The home is disposable. An unresponsive server must not hold up Popen's wait.
+        server.kill()
