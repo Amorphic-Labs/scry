@@ -9,6 +9,15 @@ default-filter = "not (test(/real_(rollouts|transcripts|state)/) | binary(reques
 filter = "test(/^a_hundred_hooks_/)"
 threads-required = "num-test-threads"
 
+# Two `npx` that install the same package at once write one folder, and the second can read a
+# `package.json` the first has just emptied.
+[test-groups]
+npx = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(scry-server) & test(/^mcp::tools::tests::the_(conformance|inspector)_/)'
+test-group = 'npx'
+
 # CI: run every test, not stopping at the first failure.
 [profile.ci]
 fail-fast = false

@@ -68,7 +68,7 @@ pub(super) async fn set_merges(r: &Replaying, verb: &str, tables: &[&str]) {
 }
 
 /// How many of the mutations of `r`'s database meet `condition`, on `system.mutations`.
-async fn mutation_count(r: &Replaying, condition: &str) -> u64 {
+pub(super) async fn mutation_count(r: &Replaying, condition: &str) -> u64 {
     client_on(&r.database)
         .query(&format!(
             "SELECT count() FROM system.mutations WHERE database = currentDatabase() AND {condition}"

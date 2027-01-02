@@ -43,6 +43,8 @@ scry purge session session_id
 
 scry removes the session's raw records and the rows, links and index entries it built from them. Subagents and forks have their own session IDs. Purge each separately.
 
+On a nearly full disk, the deleted raw records are hidden at once but stay on disk until more than twice the size of that day's raw data is free.
+
 Both session and secret purges run in the background. The command prints the purge ID and the API path to check its progress. Open that path in a signed-in browser or send the [sign-in key](running.md#sign-in) with the request.
 
 ## Purge a secret
