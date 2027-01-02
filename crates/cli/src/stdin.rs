@@ -7,6 +7,8 @@ use std::io::{BufRead, IsTerminal, Read, Write};
 
 use anyhow::{Context as _, bail, ensure};
 
+use crate::terminal::Failure;
+
 /// What standard input is: a terminal, which a command refuses, or a pipe or file it reads its
 /// value from.
 pub(crate) enum Input<R> {
@@ -32,7 +34,10 @@ impl<R: Read + IsTerminal> Input<R> {
 /// command.
 pub(crate) fn read_value(input: Input<impl Read>, how_to_pipe: &str) -> anyhow::Result<String> {
     let Input::Piped(mut input) = input else {
-        bail!("{how_to_pipe}: a terminal would show it as you type");
+        bail!(Failure::new(
+            format!("{how_to_pipe}: a terminal would show it as you type"),
+            "run the command that way",
+        ));
     };
     let mut value = String::new();
     input
@@ -42,7 +47,10 @@ pub(crate) fn read_value(input: Input<impl Read>, how_to_pipe: &str) -> anyhow::
         line.strip_suffix('\r').unwrap_or(line)
     });
     if trimmed.is_empty() {
-        bail!("{how_to_pipe}: standard input was empty");
+        bail!(Failure::new(
+            format!("{how_to_pipe}: standard input was empty"),
+            "run the command that way",
+        ));
     }
     Ok(trimmed.to_owned())
 }

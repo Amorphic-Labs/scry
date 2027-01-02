@@ -4,7 +4,6 @@ mod cache;
 mod output;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -187,22 +186,18 @@ impl ReportArgs {
         )]
         let dates = self.dates(Local::now().date_naive())?;
         let history = History::read(&roots, &site, &self.exclude, output::announce).await?;
-        let text = if self.uncounted {
-            output::listing(&history)
+        if self.uncounted {
+            crate::print(output::listing(&history))?;
         } else {
             let report = Report::new(&history, self.by, dates);
             if self.json {
-                serde_json::to_string(&report)? + "\n"
+                let body = serde_json::to_string(&report)?;
+                crate::print(format_args!("{}\n", crate::terminal::PrintableJson(&body)))?;
             } else {
-                report.text(output::columns(), self.period_name())
+                crate::print(report.text(output::columns(), self.period_name()))?;
             }
-        };
-        match io::stdout().lock().write_all(text.as_bytes()) {
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
-            result => result
-                .context("cannot write the report")
-                .map(|()| ExitCode::SUCCESS),
         }
+        Ok(ExitCode::SUCCESS)
     }
 }
 

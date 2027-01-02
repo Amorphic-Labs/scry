@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::ops::AddAssign;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -454,7 +454,9 @@ async fn server_count(site: &Site) -> anyhow::Result<Option<Scry>> {
     loop {
         let port = site.config().server.admin_port;
         let wait = Duration::from_secs(60);
-        let response = loopback::fetch(port, &path, &key, wait, "count").await;
+        let next =
+            "restart scry if you just updated it, or check the files with `scry verify --files`";
+        let response = loopback::fetch(port, &path, &key, wait, "count", next).await;
         if let Err(error) = &response
             && after.is_none()
             && error
@@ -465,10 +467,10 @@ async fn server_count(site: &Site) -> anyhow::Result<Option<Scry>> {
         }
         let page: VerificationPage = response
             .and_then(|body| Ok(serde_json::from_str(&body)?))
-            .context(
-                "cannot read the running server's count. Restart scry if you just updated it, \
-                 or check the files with `scry verify --files`",
-            )?;
+            .context(crate::terminal::Failure::new(
+                "cannot read the running server's count",
+                next,
+            ))?;
         ensure!(
             !page.importing,
             "scry is still reading your session files. Run `scry verify` again when it is done, \
@@ -917,15 +919,11 @@ pub(crate) async fn run(site: &Site, files: bool, json: bool) -> anyhow::Result<
     )]
     let now = SystemTime::now();
     let comparison = compare(site, files, now).await?;
-    let text = if json {
-        serde_json::to_string(&comparison)? + "\n"
+    if json {
+        let body = serde_json::to_string(&comparison)?;
+        crate::print(format_args!("{}\n", crate::terminal::PrintableJson(&body)))?;
     } else {
-        comparison.text()
-    };
-    if let Err(error) = io::stdout().lock().write_all(text.as_bytes())
-        && error.kind() != io::ErrorKind::BrokenPipe
-    {
-        return Err(error).context("cannot write the comparison");
+        crate::print(comparison.text())?;
     }
     Ok(if comparison.differences.is_empty() {
         ExitCode::SUCCESS

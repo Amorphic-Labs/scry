@@ -14,14 +14,21 @@ fn only_an_objects_own_format_number_can_stop_startup() {
 
 /// A file written in a format this build cannot read.
 #[derive(Debug, Error)]
-#[error(
-    "cannot read {path:?}\n\
-     why:   the file uses format {found}. This version of scry supports up to format {supported}.\n\
-     next:  use a version of scry that reads format {found}"
-)]
+#[error("cannot read {path:?}")]
 pub struct NewerFormatError {
-    path: PathBuf,
-    found: u64,
+    /// The file.
+    pub path: PathBuf,
+    /// Its format, which this build is too old for.
+    #[source]
+    pub format: UnsupportedFormatError,
+}
+
+/// The format number that stopped the read.
+#[derive(Debug, Error)]
+#[error("the file uses format {found}. This version of scry supports up to format {supported}.")]
+pub struct UnsupportedFormatError {
+    /// The file's format.
+    pub found: u64,
     supported: u64,
 }
 
@@ -40,8 +47,10 @@ impl NewerFormatError {
         {
             return Err(Self {
                 path: path.to_owned(),
-                found: format,
-                supported,
+                format: UnsupportedFormatError {
+                    found: format,
+                    supported,
+                },
             });
         }
         Ok(())

@@ -60,7 +60,7 @@ fn refuses(args: &[&str], relative: &str, bytes: &[u8]) {
     assert_eq!(
         stderr,
         format!(
-            "scry: cannot read \"{}\"\n\
+            "error: cannot read \"{}\"\n\
              why:   the file uses format 2. This version of scry supports up to format 1.\n\
              next:  use a version of scry that reads format 2{discard}\n",
             path.display()

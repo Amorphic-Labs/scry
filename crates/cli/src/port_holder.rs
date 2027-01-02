@@ -17,6 +17,11 @@ pub(crate) enum PortHolder {
 }
 
 impl PortHolder {
+    /// Whether it is a `scry` process, by its name.
+    pub(crate) fn is_scry(&self) -> bool {
+        matches!(self, Self::Process { comm, .. } if &**comm == "scry")
+    }
+
     /// The process listening on `port`. Never fails: whatever `/proc` doesn't show makes it
     /// `Unknown`.
     pub(crate) fn find(port: u16) -> Self {

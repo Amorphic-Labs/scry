@@ -67,8 +67,13 @@ impl RestorePlan {
         let folder = folder_of(site, name);
         ensure!(
             backup::is_whole(&folder, name.kind),
-            "{} holds no whole backup",
-            folder.display()
+            crate::terminal::Failure::new(
+                format!("{} holds no whole backup", folder.display()),
+                format!(
+                    "`ls {}` lists the backups",
+                    backup::backups_dir(site).display()
+                ),
+            )
         );
         let manifest = Manifest::read(&folder, name.kind)?;
         if let Some(manifest) = &manifest {

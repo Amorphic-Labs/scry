@@ -9,6 +9,7 @@ use scry_server::{HarnessInstall, HarnessList, HarnessStatus, SettingsEdit, Sign
 
 use crate::loopback::fetch;
 use crate::print;
+use crate::terminal::PrintableJson;
 
 /// How long the server may take to answer: it runs each harness's `--version` in turn, for up to
 /// 5 s each.
@@ -19,7 +20,7 @@ const DETECTION_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) enum Format {
     /// For a person to read.
     Text,
-    /// The API's JSON body as it came, for a program.
+    /// The API's JSON body, for a program.
     Json,
 }
 
@@ -39,16 +40,16 @@ pub(crate) async fn harnesses(port: u16, key: &SignInKey, format: Format) -> any
         key,
         DETECTION_TIMEOUT,
         "harness check",
+        "`scry harnesses --help` shows how to run it",
     )
     .await?;
     match format {
-        Format::Json => print(format_args!("{body}\n")),
+        Format::Json => print(format_args!("{}\n", PrintableJson(&body))),
         Format::Text => {
             let list = serde_json::from_str(&body).context("the server's harnesses don't parse")?;
-            print(listing(&list));
+            print(listing(&list))
         }
     }
-    Ok(())
 }
 
 /// What `scry harnesses` prints for `list`: one paragraph a harness, and under it each file to

@@ -14,6 +14,9 @@ use tracing::debug;
 use uuid::Uuid;
 
 const HOST_ID_FILE: &str = "host-id";
+
+/// The folder that stays empty, in the state folder.
+const EMPTY_FOLDER: &str = "empty";
 /// The file of acknowledged source positions in the agent's state folder.
 pub(crate) const CURSOR_FILE: &str = "agent-cursors.json";
 
@@ -90,6 +93,15 @@ pub(crate) async fn ensure_host_id(state_dir: &Path) -> Result<HostId, StateErro
             Ok(host)
         }
         Err(source) => Err(StateError::Read { path, source }),
+    }
+}
+
+/// Creates the empty folder in `state_dir` that the harnesses' own programs are started in.
+pub(crate) async fn ensure_empty_folder(state_dir: &Path) -> Result<PathBuf, StateError> {
+    let path = state_dir.join(EMPTY_FOLDER);
+    match tokio::fs::create_dir_all(&path).await {
+        Ok(()) => Ok(path),
+        Err(source) => Err(StateError::Write { path, source }),
     }
 }
 

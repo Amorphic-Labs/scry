@@ -17,7 +17,6 @@ use scry_store::server::monitors::COLLECTOR_QUEUE_MONITOR_ID;
 use serde::Deserialize;
 use tokio::net::TcpStream;
 
-use crate::Printable;
 use crate::backup::{BackupsSize, InGib};
 use crate::docker::{self, ContainerState, Part};
 use crate::files::CLICKHOUSE_DISK_RESERVE_BYTES;
@@ -26,6 +25,7 @@ use crate::port_holder::PortHolder;
 use crate::secrets::Secrets;
 use crate::service;
 use crate::site::Site;
+use crate::terminal::Printable;
 
 /// A part's health, as `scry status` shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]

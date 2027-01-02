@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use scry_schema::{AttributeKey, HookId, StreamName};
@@ -90,6 +91,7 @@ pub struct SourceCtx {
     sink: mpsc::Sender<Captured>,
     cancel: CancellationToken,
     expiry: Option<SessionExpiry>,
+    empty_folder: PathBuf,
 }
 
 /// The agent stopped receiving a source's records.
@@ -99,7 +101,7 @@ pub struct SinkClosedError;
 
 impl SourceCtx {
     /// Builds a context; the agent owns `sink`'s receiver and the cursors.
-    pub const fn new(
+    pub fn new(
         resume: Box<[AgentCursor]>,
         sink: mpsc::Sender<Captured>,
         cancel: CancellationToken,
@@ -109,7 +111,15 @@ impl SourceCtx {
             sink,
             cancel,
             expiry: None,
+            empty_folder: PathBuf::from("/"),
         }
+    }
+
+    /// Names the agent's own empty folder, in place of the root folder.
+    #[must_use]
+    pub fn with_empty_folder(mut self, folder: PathBuf) -> Self {
+        self.empty_folder = folder;
+        self
     }
 
     /// Has the source leave out sessions that have expired.
@@ -129,6 +139,13 @@ impl SourceCtx {
     /// server would only delete again.
     pub const fn expiry(&self) -> Option<SessionExpiry> {
         self.expiry
+    }
+
+    /// The folder a source MUST start a harness's program in: one that holds nothing. A program
+    /// started in the folder scry happens to run in reads that project's settings, which may name a
+    /// command to run.
+    pub fn empty_folder(&self) -> &Path {
+        &self.empty_folder
     }
 
     /// Sends one record, waiting while the agent's bounded queue is full.

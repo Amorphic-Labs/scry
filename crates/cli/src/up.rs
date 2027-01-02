@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use backon::Retryable;
 use listenfd::ListenFd;
-use scry_agent::{AgentConfig, FreeBytesReader, Receiving, Runtime, SpoolAction};
+use scry_agent::{AgentConfig, FreeBytesReader, Receiving, Runtime, SpoolAction, StateError};
 use scry_connector_scry::Scry;
 use scry_connector_t3code::T3Code;
 use scry_harness_antigravity::Antigravity;
@@ -45,6 +45,7 @@ use crate::port_holder::PortHolder;
 use crate::secrets::Secrets;
 use crate::site::Site;
 use crate::status::answers_http_ok;
+use crate::terminal::{Failure, newer_scry};
 use crate::{deletion_list, restore, upkeep};
 
 /// How often `scry up` checks its containers.
@@ -91,17 +92,18 @@ async fn check_formats(site: &Site, action: SpoolAction) -> anyhow::Result<()> {
     let spool = site.spool_dir();
     let deleted = site.deleted_sessions_path();
     tokio::task::spawn_blocking(move || {
-        if let Err(error) = scry_agent::check_spool_format(&spool, action) {
-            if action == SpoolAction::Delete
-                && matches!(error, scry_agent::StateError::NewerFormat(_))
-            {
-                bail!(
-                    "{error}\n       To discard pending records, stop the scry service if installed, \
+        match scry_agent::check_spool_format(&spool, action) {
+            Err(StateError::NewerFormat(newer)) if action == SpoolAction::Delete => {
+                let what = newer.to_string();
+                let next = format!(
+                    "{}\n       To discard pending records, stop the scry service if installed, \
                      run `scry down`, move \"{}\" aside and retry `scry down --delete-data`.",
+                    newer_scry(&newer.format),
                     spool.display()
                 );
+                return Err(anyhow::Error::from(newer.format).context(Failure::new(what, next)));
             }
-            return Err(error.into());
+            checked => checked?,
         }
         DeletedSessions::check_format(&deleted)?;
         Ok(())
@@ -334,10 +336,17 @@ async fn check_ports(site: &Site, ports: Vec<OwnedPort>) -> anyhow::Result<()> {
              rename the worktree, whose name sets its block",
             worktree.as_str()
         ),
-        None => bail!(
-            "port {port}, {role}, is held by {holder}: stop it, or set `{key}` to a free port in \
-             scry's config.toml, in ~/.config/scry unless you moved it"
-        ),
+        None if holder.is_scry() => bail!(Failure::new(
+            format!("scry already runs: port {port}, {role}, is held by {holder}"),
+            "`scry open` opens the one that runs, and `scry down` stops it",
+        )),
+        None => bail!(Failure::new(
+            format!(
+                "port {port}, {role}, is held by {holder}: stop it, or set `{key}` to a free port \
+                 in scry's config.toml, in ~/.config/scry unless you moved it"
+            ),
+            "once the port is free or another is set, run `scry up` again",
+        )),
     }
 }
 
@@ -361,11 +370,11 @@ async fn ensure_secrets(site: &Site) -> anyhow::Result<Secrets> {
             );
         }
         if docker::volume_exists(&site.stores().volume(Volume::PostgresData)).await? {
-            bail!(
-                "the store volumes exist but {} doesn't: restore it from a backup, or delete \
-                 the stores' data with `scry down --delete-data`",
-                path.display()
-            );
+            bail!(Failure::new(
+                format!("the store volumes exist but {} doesn't", path.display()),
+                "restore the file from a backup, or delete the stores' data with `scry down \
+                 --delete-data`",
+            ));
         }
         files::create_private_dir(site.state_dir())?;
         Secrets::create(&path)?;
@@ -440,7 +449,7 @@ async fn prepare_stores(
     let sets = scry_server::migration_sets();
     let stored_id = match StoredInstallId::check(&clickhouse, &postgres).await {
         Err(mismatch @ CheckInstallIdError::Mismatch { .. }) => {
-            bail!("{mismatch}: {}", mismatch_way_out(site))
+            bail!(Failure::new(mismatch.to_string(), mismatch_way_out(site)))
         }
         checked => checked?,
     };
@@ -1216,13 +1225,19 @@ impl DownLock {
         // Any `up` that takes its lock after this check waits for down's, which this holds.
         anyhow::ensure!(
             !lock.is_up_running()?,
-            "scry is still running: wait for `scry up` or its service to stop, then try again"
+            Failure::new(
+                "scry is still running",
+                "stop it with `scry down`, which keeps the data, then try again",
+            )
         );
         anyhow::ensure!(
             lock.mark.exists()
                 || (lock.restoring.try_exists()? && !is_checking_deletions(site)?)
                 || !site.secrets_path().exists(),
-            "scry may be running: run `scry down` first, which keeps the data"
+            Failure::new(
+                "scry may be running",
+                "stop it with `scry down`, which keeps the data, then try again",
+            )
         );
         Ok(lock)
     }
@@ -1262,8 +1277,11 @@ impl DownLock {
     pub(crate) fn refuse_unfinished_restore(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.restoring.try_exists()?,
-            "a `scry restore` didn't finish, so the stores may hold part of a backup: run it \
-             again, or delete the stores' data with `scry down --delete-data`"
+            Failure::new(
+                "a `scry restore` didn't finish, so the stores may hold part of a backup",
+                "run `scry restore` again, or delete the stores' data with `scry down \
+                 --delete-data`",
+            )
         );
         Ok(())
     }
@@ -1400,7 +1418,10 @@ pub(crate) fn confirm_delete_data(
     let mut answer = String::new();
     input.read_line(&mut answer)?;
     if answer.trim() != "yes" {
-        bail!("nothing deleted: the answer wasn't `yes`");
+        bail!(Failure::new(
+            "nothing deleted: the answer wasn't `yes`",
+            "to delete the data, run `scry down --delete-data` again and type `yes`",
+        ));
     }
     Ok(())
 }

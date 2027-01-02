@@ -39,6 +39,7 @@ pub use expiry::{InvalidSessionExpiryError, SessionExpiry};
 pub use failure::message_template;
 pub use fields::{ExtraField, Field, FieldFate};
 pub use format::NewerFormatError;
+pub use format::UnsupportedFormatError;
 pub use harness::{
     Connector, Detection, DuplicateRangeStartError, Harness, HarnessDef, HookSurface, HostContext,
     Install, JsonlTail, NativeIds, OtlpSurface, RootSpec, Roots, SettingCheck, SurfaceSpec,

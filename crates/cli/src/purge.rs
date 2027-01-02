@@ -14,7 +14,7 @@ use clap::Subcommand;
 use scry_schema::SessionId;
 use scry_server::{Purge, SecretPurgeRequest, SessionPurgeRequest, SignInKey};
 
-use crate::loopback::{exchange, failure, parse_response};
+use crate::loopback::{FIND_THE_SESSION, exchange, parse_response, refusal, unreachable};
 use crate::print;
 use crate::site::Site;
 use crate::{files, stdin, up};
@@ -95,23 +95,28 @@ pub(crate) async fn purge(
         }
         .to_http(key),
     };
-    let response = exchange(port, &sent).await.with_context(|| {
-        format!("cannot reach the server's port {port}: start it with `scry up`")
-    })?;
+    let response = exchange(port, &sent)
+        .await
+        .with_context(|| unreachable(port))?;
     let Some((status, body)) = parse_response(&response) else {
         bail!("the server's answer isn't an HTTP response");
     };
     if status != 202 {
-        let problem = serde_json::from_str(body).context("the server's problem doesn't parse")?;
-        bail!("{}", failure("purge", status, &problem));
+        let next = match request {
+            PurgeRequest::Session { .. } => FIND_THE_SESSION,
+            PurgeRequest::Secret { .. } => {
+                "take the rule from the mark that hides the value on its session's page, and check \
+                 the value"
+            }
+        };
+        return Err(refusal("purge", status, body, next));
     }
     let Purge { id, .. } =
         serde_json::from_str(body).context("the server's purge doesn't parse")?;
     print(format_args!(
         "Purge {id} started. It runs in the background; `GET /api/v0/purges/{id}` shows how far \
          it has come.\n"
-    ));
-    Ok(())
+    ))
 }
 
 /// Takes `session` off the list of deleted sessions, once scry is down, and deletes the agent's

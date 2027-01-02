@@ -217,6 +217,7 @@ pub async fn start(
     // first task to fail stops the rest.
     let host = state::ensure_host_id(&state_dir).await?;
     let cursors = CursorFile::load(&state_dir).await?;
+    let empty_folder = state::ensure_empty_folder(&state_dir).await?;
     let cancel = cancel.child_token();
     // JoinSet, not TaskTracker: `serve` needs each task's result, and a panic must surface.
     let mut tasks = JoinSet::new();
@@ -279,6 +280,7 @@ pub async fn start(
         harnesses,
         connectors,
         roots,
+        empty_folder,
         expiry,
         host,
         cursors,
@@ -305,6 +307,8 @@ pub struct Receiving {
     harnesses: Vec<Arc<dyn Harness>>,
     connectors: Vec<Arc<dyn Connector>>,
     roots: Roots,
+    /// Where the sources start the harnesses' own programs.
+    empty_folder: PathBuf,
     expiry: Option<SessionExpiry>,
     withheld: Withheld,
     host: HostId,
@@ -399,6 +403,7 @@ impl Receiving {
             harnesses,
             connectors,
             roots,
+            empty_folder,
             expiry,
             withheld,
             host,
@@ -463,14 +468,12 @@ impl Receiving {
         let (queued_sink, queued) = mpsc::channel(CAPTURED_QUEUE);
         let reader = spool.reader(streams, queued_sink.clone(), resend_sink);
         tasks.spawn(reader.run(cancel.clone()).instrument(debug_span!("spool")));
-        let harness_sources = harnesses.iter().flat_map(|harness| harness.sources(&roots));
-        let connector_sources = connectors
-            .iter()
-            .flat_map(|connector| connector.sources(&roots));
-        for source in harness_sources.chain(connector_sources) {
+        for source in sources_of(&harnesses, &connectors, &roots) {
             let resume = resume_for(source.as_ref(), cursors.databases());
             let (captured_sink, captured) = mpsc::channel(CAPTURED_QUEUE);
-            let ctx = SourceCtx::new(resume, captured_sink, cancel.clone()).with_expiry(expiry);
+            let ctx = SourceCtx::new(resume, captured_sink, cancel.clone())
+                .with_expiry(expiry)
+                .with_empty_folder(empty_folder.clone());
             tasks.spawn(run_source(source, ctx).instrument(debug_span!("source")));
             let routing = spool
                 .clone()
@@ -580,6 +583,19 @@ fn resume_for(source: &dyn Source, databases: &[DatabaseCursor]) -> Box<[AgentCu
         .cloned()
         .map(AgentCursor::Database)
         .collect()
+}
+
+/// Every source of `harnesses` and `connectors`, which read their folders under `roots`.
+fn sources_of(
+    harnesses: &[Arc<dyn Harness>],
+    connectors: &[Arc<dyn Connector>],
+    roots: &Roots,
+) -> Vec<Box<dyn Source>> {
+    let harness_sources = harnesses.iter().flat_map(|harness| harness.sources(roots));
+    let connector_sources = connectors
+        .iter()
+        .flat_map(|connector| connector.sources(roots));
+    harness_sources.chain(connector_sources).collect()
 }
 
 /// Runs one source until it ends. A source that stops on an error is logged and leaves the
