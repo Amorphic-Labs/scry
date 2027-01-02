@@ -133,3 +133,25 @@ test("hiding closes the feed and returning starts a new deadline", () => {
     hidden.mockRestore();
   }
 });
+
+test("the existing live region announces an outage once while the age changes beside it", () => {
+  const { client, disconnect, tick } = renderStatus();
+  const stop = new QueryObserver(client, {
+    queryKey: ["current"],
+    initialData: 1,
+    queryFn: () => 2,
+  }).subscribe(() => {});
+  const status = screen.getByRole("status");
+  expect(status.textContent).toBe("");
+  disconnect();
+  expect(screen.getByText(`Figures from ${formatClockSeconds(NOW_MS)} (just now).`)).toBeTruthy();
+  expect(status.textContent).toBe("scry stopped answering.");
+  const text = status.firstChild;
+  advance(2000);
+  expect(screen.getByText(/2 s ago/u)).toBeTruthy();
+  expect(screen.getByRole("status").firstChild).toBe(text);
+  expect(status.textContent).toBe("scry stopped answering.");
+  tick();
+  expect(status.textContent).toBe("");
+  stop();
+});

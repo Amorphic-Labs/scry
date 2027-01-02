@@ -67,6 +67,22 @@ test("six visible pages share one heartbeat and hand it over when its tab closes
   );
 });
 
+test("on a narrow screen the sticky pipeline tabs stay below a wrapped warning", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 360 });
+  await page.route("**/api/v0/live", (read) => read.abort());
+  await page.goto("/settings/pipeline?dataset=typical");
+  const line = page.locator('[data-slot="server-status"]');
+  const tabs = page.getByRole("navigation", { name: "Pipeline health tabs" });
+  await expect(line.getByText(/Figures from/u)).toBeVisible();
+  await expect(tabs).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect
+    .poll(async () => tabs.evaluate((element) => element.getBoundingClientRect().top))
+    .toBe(await line.evaluate((element) => element.getBoundingClientRect().bottom));
+});
+
 for (const route of [...STATIC_ROUTES, ...PARAMETER_ROUTES]) {
   test(`${route} dates the figures within five seconds of silence and recovers on a tick`, async ({
     page,

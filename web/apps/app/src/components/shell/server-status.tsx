@@ -67,9 +67,27 @@ function FigureAge() {
     "No figures loaded."
   ) : (
     <>
-      Figures from {formatClockSeconds(oldestMs)} ({age} ago).
+      Figures from {formatClockSeconds(oldestMs)} ({age === "0 s" ? "just now" : `${age} ago`}).
     </>
   );
+}
+
+// The warning can wrap on a phone. The sticky headers below it need its whole height.
+function measureStatus(line: HTMLDivElement | null) {
+  const shell = line?.parentElement;
+  if (!line || !shell) return undefined;
+  const measure = () => {
+    shell.style.setProperty(
+      "--status-bottom",
+      `calc(var(--spacing-top-bar) + ${line.offsetHeight}px)`,
+    );
+  };
+  const observer = new ResizeObserver(measure);
+  observer.observe(line);
+  return () => {
+    observer.disconnect();
+    shell.style.removeProperty("--status-bottom");
+  };
 }
 
 /** One warning under the top bar while the visible page has lost the server's heartbeat. */
@@ -148,15 +166,22 @@ export function ServerStatus({ openFeed }: { openFeed: OpenLiveFeed }) {
     };
   }, [client, openFeed]);
 
-  if (!isSilent) return null;
+  // Mount the live region before its message. Only the age beside it changes each second.
   return (
     <div
-      data-slot="server-status"
-      className="sticky top-top-bar z-30 flex min-h-8 items-center gap-2 border-b border-border bg-background px-5 py-1 text-xs text-muted-foreground"
+      ref={isSilent ? measureStatus : undefined}
+      data-slot={isSilent ? "server-status" : undefined}
+      className={
+        isSilent
+          ? "sticky top-top-bar z-30 flex min-h-8 items-center gap-2 border-b border-border bg-background px-5 py-1 text-xs text-muted-foreground"
+          : "sr-only"
+      }
     >
-      <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
+      {isSilent && (
+        <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
+      )}
       <span>
-        <output>scry stopped answering.</output> <FigureAge />
+        <output>{isSilent && "scry stopped answering."}</output> {isSilent && <FigureAge />}
       </span>
     </div>
   );

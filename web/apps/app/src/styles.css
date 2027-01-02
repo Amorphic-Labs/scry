@@ -313,7 +313,7 @@
 
 /* Keep sticky headers and full-height panes below the server status as well as the bar. */
 [data-slot="server-status"] + #main {
-  --spacing-top-bar: 4.75rem;
+  --spacing-top-bar: var(--status-bottom, 4.75rem);
   --spacing-page-fill: calc(100dvh - var(--spacing-top-bar));
   --spacing-page-fill-ruled: calc(var(--spacing-page-fill) - 1px);
 }
