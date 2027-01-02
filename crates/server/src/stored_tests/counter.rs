@@ -130,6 +130,9 @@ async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown
     state.normalizer_inputs = scan.normalizer_inputs().collect();
     let mut inputs = Inputs::default();
     inputs.tick(&app, tenant).await;
+    let peer = app_on(Arc::clone(&r.stores), tenant);
+    let mut peer_inputs = Inputs::default();
+    peer_inputs.tick(&peer, tenant).await;
     let stream = "claude-code.transcript".parse().expect("a stream");
     let text = copies::reply("original", None);
     r.insert_on(&stream, &[(r.tenant, &text), (Uuid::from_u128(9), &text)])
@@ -144,6 +147,9 @@ async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown
     assert_eq!(stored["unread"]["raw_records"], 0);
     assert_eq!(stored["unread"]["pending"], true);
     let before = inputs.tick(&app, tenant).await;
+    let (_, _, delayed) = send(&peer, "GET", RANGE, None).await;
+    assert_eq!(delayed["unread"]["pending"], true, "{delayed}");
+    assert_eq!(peer_inputs.tick(&peer, tenant).await.table, before.table);
     let id = before.table.sessions().next().expect("the original");
     assert_eq!(
         before.table.calls(id)[0].cell.class,
@@ -154,6 +160,7 @@ async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown
         .await
         .expect("stores the batch");
     let after = inputs.tick(&app, tenant).await;
+    assert_eq!(peer_inputs.tick(&peer, tenant).await.table, after.table);
     assert!(after.number > before.number);
     let class = after.table.calls(id)[0].cell.class;
     assert!(after.classes.contains_key(&class));
@@ -168,6 +175,37 @@ async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown
             .await
             .table
     );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn in_flight_reads_lose_their_numbers_during_deletion() {
+    use scry_store::test_util::{HeldTable, wait_for_blocked_table_lock};
+
+    let tenant = site_tenant();
+    let r = Replaying::new("revoked-reads").await;
+    let app = app_on(Arc::clone(&r.stores), tenant);
+    let count = Inputs::default().tick(&app, tenant).await;
+    let counter = app.counters.get(tenant).expect("one tenant");
+    let locked = HeldTable::take(&r.stores.postgres, "replays").await;
+    let mut reads = tokio::task::JoinSet::new();
+    for _ in 0..32 {
+        let reader = Arc::clone(&app);
+        let path = format!("{RANGE}&table={}", count.number);
+        reads.spawn(async move { send(&reader, "GET", &path, None).await.0 });
+    }
+    wait_for_blocked_table_lock(&r.stores.postgres).await;
+    counter.invalidate().await;
+    locked.commit().await;
+    let mut gone = 0;
+    while let Some(read) = reads.join_next().await {
+        match read.expect("read completes") {
+            StatusCode::GONE => gone += 1,
+            StatusCode::SERVICE_UNAVAILABLE => (),
+            status => panic!("revoked read returned {status}"),
+        }
+    }
+    assert!(gone > 0);
 }
 
 async fn filtered_total(app: &Arc<App>) -> serde_json::Value {

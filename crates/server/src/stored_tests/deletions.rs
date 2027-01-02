@@ -674,8 +674,11 @@ async fn a_purge_revokes_every_number_even_when_it_keeps_the_usage() {
         .with_deletions(&deletions)
         .with_counters(&app.counters);
     let mut inputs = crate::counter::Inputs::default();
+    let peer = app_on(Arc::clone(&r.stores), r.tenant_id());
+    let mut peer_inputs = crate::counter::Inputs::default();
     for drop_usage in [false, true] {
         let before = inputs.tick(&app, r.tenant_id()).await;
+        let pinned = peer_inputs.tick(&peer, r.tenant_id()).await;
         assert_eq!(
             before.table.calls(EventsHarness::session("a"))[0]
                 .sum
@@ -688,7 +691,24 @@ async fn a_purge_revokes_every_number_even_when_it_keeps_the_usage() {
         );
         r.replay(&purging).await;
         assert!(counter.at(Some(before.number)).is_err());
+        let range = "/api/v0/usage/total?from=2026-01-01T00:00:00Z&to=2026-01-03T00:00:00Z";
+        let (status, _, gone) = send(
+            &peer,
+            "GET",
+            &format!("{range}&table={}", pinned.number),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::GONE, "{gone}");
+        assert_eq!(
+            send(&peer, "GET", range, None).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         let after = inputs.tick(&app, r.tenant_id()).await;
+        assert_eq!(
+            peer_inputs.tick(&peer, r.tenant_id()).await.table,
+            after.table
+        );
         assert!(after.number > before.number);
         assert_eq!(
             after.table.calls(EventsHarness::session("a")).is_empty(),
