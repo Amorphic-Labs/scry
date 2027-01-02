@@ -992,11 +992,13 @@ fn assert_fixture_surfaces(
     assert_eq!(stored, truth, "each Codex try's spans link to its own call");
     assert_eq!(
         site.clickhouse(
-            "SELECT count() > 0 FROM core_link WHERE kind = 'root_session'",
+            "SELECT relation, root_session_id = session_id, root_session_id = parent_session_id, \
+             count() FROM core_session_fact FINAL \
+             WHERE harness = 'claude-code' AND relation IS NOT NULL GROUP BY ALL ORDER BY relation",
             &[],
         ),
-        "1\n",
-        "the fixture's subagent links to its root"
+        "fork\t1\t0\t1\nsubagent\t0\t1\t1\n",
+        "the fixture's subagent belongs to the main session, and its fork roots a tree of its own"
     );
 }
 
