@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use scry_pipeline::Roots;
+use scry_pipeline::{DeletedSessions, Roots};
 use scry_store::{DatabaseName, Target, WorktreeSlug};
 
 use crate::config::Config;
@@ -105,6 +105,11 @@ impl Site {
     /// The list of deleted sessions, which stays when the stores are deleted or restored.
     pub(crate) fn deleted_sessions_path(&self) -> PathBuf {
         self.run_dir().join("deleted-sessions.jsonl")
+    }
+
+    /// The list of deleted sessions as the file holds it now.
+    pub(crate) fn deleted_sessions(&self) -> anyhow::Result<DeletedSessions> {
+        Ok(DeletedSessions::load(self.deleted_sessions_path())?)
     }
 
     /// The agent's spool, keyed by its hook port so `scry hook`, which reads no config, finds it.

@@ -135,20 +135,6 @@ impl Secrets {
         Self::parse(&text).with_context(|| format!("cannot parse {}", path.display()))
     }
 
-    /// Writes the store credentials that a previous binary needs to restore a snapshot.
-    pub(crate) fn write_snapshot(path: &Path, mut snapshot: fs::File) -> anyhow::Result<()> {
-        let text =
-            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-        // Alpha.2 rejects a sign-in key even in the backup. Restoring in place keeps the
-        // install's own key, and the stores need only their passwords.
-        for (key, password) in entries(&text)? {
-            if key != SIGN_IN {
-                writeln!(snapshot, "{key}={}", password.expose())?;
-            }
-        }
-        Ok(())
-    }
-
     fn parse(text: &str) -> anyhow::Result<Self> {
         let mut values = entries(text)?;
         let mut take = |key: &str| {
@@ -218,6 +204,41 @@ impl Secrets {
             .parent()
             .with_context(|| format!("{} has no folder", path.display()))?;
         files::sync_dir(dir)
+    }
+
+    /// Writes `from`'s lines to `to`, private to the user and on disk, without its sign-in key and
+    /// with `sign_in_of`'s, when that file has one. A key made anew since a backup signed out
+    /// everyone who had the old one, so a backup neither holds nor brings back one. A release from
+    /// before sign-in also refuses to restore a file that holds one.
+    pub(crate) fn copy_store_passwords(
+        from: &Path,
+        to: &Path,
+        sign_in_of: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        let read = |path: &Path| {
+            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
+        };
+        let is_sign_in = |line: &&str| line.trim().starts_with(SIGN_IN);
+        let (theirs, ours) = (read(from)?, sign_in_of.map(read).transpose()?);
+        let text: String = theirs
+            .lines()
+            .filter(|line| !is_sign_in(line))
+            .chain(ours.iter().flat_map(|ours| ours.lines().filter(is_sign_in)))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        // Over the file's old bytes only once whole, since the stores open with no other password.
+        let tmp = to.with_extension(format!("env.{}", std::process::id()));
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&tmp, to))
+            .with_context(|| format!("cannot write {}", to.display()))
     }
 
     /// Appends a new password for each key `path` lacks, as `just services-up` does, so a file
@@ -312,7 +333,7 @@ mod tests {
         let live = dir.path().join("secrets.env");
         let backup = dir.path().join("snapshot.env");
         Secrets::create(&live).expect("created");
-        Secrets::write_snapshot(&live, fs::File::create(&backup).expect("file")).expect("snapshot");
+        Secrets::copy_store_passwords(&live, &backup, None).expect("snapshot");
         let text = fs::read_to_string(&backup).expect("snapshot");
         let snapshot = entries(&text).expect("passwords");
         assert!(!snapshot.contains_key(SIGN_IN));

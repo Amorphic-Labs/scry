@@ -46,6 +46,11 @@ fn secrets(password: &str) -> String {
     .concat()
 }
 
+/// [`secrets`] without the sign-in key, as a backup holds them.
+fn store_passwords(password: &str) -> String {
+    secrets(password).replace(&format!("SCRY_SIGN_IN_KEY={password}\n"), "")
+}
+
 const BACKUP: &str = "20261109030836";
 
 impl Install {
@@ -128,8 +133,8 @@ fn a_backup_copies_clickhouses_stopped_data_folder_as_a_private_tar_archive() {
     }
     assert_eq!(
         fs::read_to_string(folder.join("secrets.env")).expect("the backup holds secrets.env"),
-        secrets("synthetic"),
-        "a restore takes only a backup that holds its secrets.env"
+        store_passwords("synthetic"),
+        "a restore takes only a backup that holds its secrets.env, which holds no sign-in key"
     );
     let logged = install.logged();
     assert!(
@@ -315,6 +320,45 @@ fn a_backup_refuses_the_stores_of_a_restore_that_didnt_finish() {
 }
 
 #[test]
+fn an_interrupted_cleanup_cannot_reuse_another_restores_postgres() {
+    let install = Install::stopped("synthetic");
+    install.put_backup("synthetic");
+    fs::write(install.state_dir().join("drop-replaced"), "").unwrap();
+    let output = install.run(&["restore", BACKUP, "--yes"], true);
+    assert!(!output.status.success());
+    assert!(!install.logged().contains("clickhouse-snapshot take"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cleanup"));
+}
+
+#[test]
+fn a_restore_refuses_to_overwrite_one_surviving_store() {
+    let install = Install::stopped("synthetic");
+    install.put_backup("synthetic");
+    install.write_program(
+        "docker",
+        &FAKE_DOCKER.replace(
+            "case \"$*\" in\n",
+            "case \"$*\" in\n*clickhouse-data*) exit 0 ;;\n",
+        ),
+    );
+    let output = install.run(&["restore", BACKUP, "--dry-run"], true);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("only one"));
+    assert!(!install.logged().contains("compose"));
+}
+
+#[test]
+fn a_dry_run_refuses_passwords_that_would_prevent_the_restore() {
+    let install = Install::stopped("ours");
+    install.put_backup("theirs");
+    let before = state_files(&install);
+    let output = install.run(&["restore", BACKUP, "--dry-run"], true);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("other passwords"));
+    assert_eq!(state_files(&install), before);
+}
+
+#[test]
 fn a_restore_refuses_store_volumes_made_under_other_passwords() {
     let install = Install::stopped("ours");
     install.put_backup("theirs");
@@ -336,7 +380,8 @@ fn a_restore_refuses_store_volumes_made_under_other_passwords() {
     assert!(!output.status.success(), "Postgres is unreachable");
     assert_eq!(
         fs::read_to_string(&secrets_path).expect("reads"),
-        secrets("theirs")
+        format!("{}SCRY_SIGN_IN_KEY=ours\n", store_passwords("theirs")),
+        "a key made anew since the backup stays the one that signs in"
     );
 }
 
@@ -360,4 +405,247 @@ fn an_upgraded_install_backs_up_and_restores_before_its_first_start() {
         let added = kept.strip_prefix(&older).expect("every password stays");
         assert!(added.starts_with("SCRY_SIGN_IN_KEY="), "{args:?}");
     }
+}
+
+/// Every file under the install's state folder with its bytes, but the locks a command takes.
+fn state_files(install: &Install) -> Vec<(PathBuf, Vec<u8>)> {
+    fn add(folder: &std::path::Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(folder).expect("lists") {
+            let path = entry.expect("reads").path();
+            if path.is_dir() {
+                add(&path, files);
+            } else if path.extension().is_none_or(|extension| extension != "lock") {
+                let bytes = fs::read(&path).expect("reads");
+                files.push((path, bytes));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    add(&install.state_dir(), &mut files);
+    files.sort();
+    files
+}
+
+#[test]
+fn a_restore_rejects_paths_and_links_outside_the_backup_even_in_a_dry_run() {
+    let install = Install::stopped("synthetic");
+    let folder = install.put_backup("synthetic");
+    let outside = folder.parent().unwrap().join("outside");
+    fs::write(&outside, b"").unwrap();
+    let manifest = folder.join("manifest.json");
+    let empty = serde_json::json!({"bytes":0, "sha256":scry_schema::Sha256Hash::of(b"")});
+    for name in ["../outside", outside.to_str().unwrap()] {
+        fs::write(
+            &manifest,
+            serde_json::json!({"last_deletion":0, "files":{(name):empty}}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            !install
+                .run(&["restore", BACKUP, "--dry-run"], true)
+                .status
+                .success(),
+            "{name}"
+        );
+    }
+    fs::remove_file(&manifest).unwrap();
+    for name in [
+        "postgres.dump",
+        "clickhouse.tar",
+        "secrets.env",
+        "manifest.json",
+    ] {
+        let path = folder.join(name);
+        if name == "manifest.json" {
+            fs::write(&path, r#"{"last_deletion":0,"files":{}}"#).unwrap();
+        }
+        fs::rename(&path, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert!(
+            !install
+                .run(&["restore", BACKUP, "--dry-run"], true)
+                .status
+                .success(),
+            "{name}"
+        );
+        fs::rename(&outside, &path).unwrap();
+    }
+}
+
+#[test]
+fn a_new_backup_requires_every_checksum_and_a_known_format() {
+    let install = Install::stopped("synthetic");
+    let taken = install.run(&["backup"], false);
+    let folder = PathBuf::from(String::from_utf8(taken.stdout).unwrap().trim());
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let path = folder.join("manifest.json");
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let accepts = || {
+        install
+            .run(&["restore", name, "--dry-run"], true)
+            .status
+            .success()
+    };
+    assert!(accepts());
+    for key in ["postgres.dump", "clickhouse.tar", "secrets.env"] {
+        let mut edited = manifest.clone();
+        edited["files"].as_object_mut().unwrap().remove(key);
+        fs::write(&path, edited.to_string()).unwrap();
+        assert!(!accepts(), "{key}");
+    }
+    let mut newer = manifest.clone();
+    newer["format"] = serde_json::json!(999);
+    fs::write(&path, newer.to_string()).unwrap();
+    assert!(!accepts());
+    fs::write(&path, manifest.to_string()).unwrap();
+    fs::write(folder.join("secrets.env"), store_passwords("changed")).unwrap();
+    assert!(!accepts());
+}
+
+#[test]
+fn a_restore_of_a_damaged_backup_changes_nothing() {
+    let read_by_docker = [
+        (
+            " --entrypoint tar clickhouse/",
+            "ClickHouse archive is damaged",
+        ),
+        (" --file=/dev/null", "Postgres dump is damaged"),
+    ];
+    for (fails, reason) in read_by_docker {
+        let install = Install::stopped("synthetic");
+        install.put_backup("synthetic");
+        let before = state_files(&install);
+        let output = install.run_failing(&["restore", BACKUP], true, fails);
+        assert!(!output.status.success(), "{fails}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(reason) && stderr.contains("nothing was changed"),
+            "{stderr}"
+        );
+        assert_eq!(state_files(&install), before, "{fails}");
+        let logged = install.logged();
+        assert!(!logged.contains("compose"), "nothing started: {logged}");
+    }
+
+    // Damage tar doesn't see: an archive cut where it would take the end for the archive's own, and
+    // one whose files' bytes changed in place.
+    let unseen_by_tar = [
+        ("", "clickhouse.tar holds 0 of its 16 bytes"),
+        (
+            "clickhouse fiXes",
+            "clickhouse.tar doesn't hold what the backup wrote",
+        ),
+    ];
+    let install = Install::stopped("synthetic");
+    let taken = install.run(&["backup"], false);
+    let folder = PathBuf::from(String::from_utf8(taken.stdout).expect("UTF-8").trim());
+    let name = folder.file_name().and_then(|name| name.to_str());
+    let name = name.expect("a backup's name");
+    for (archive, reason) in unseen_by_tar {
+        fs::write(folder.join("clickhouse.tar"), archive).expect("damages the archive");
+        let output = install.run(&["restore", name, "--yes"], true);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(!install.state_dir().join("restoring").exists());
+    }
+    fs::write(folder.join("clickhouse.tar"), "clickhouse files").expect("mends the archive");
+    let output = install.run(&["restore", name, "--dry-run"], true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+}
+
+#[test]
+fn a_dry_run_says_what_a_restore_does_and_changes_nothing() {
+    let install = Install::stopped("synthetic");
+    install.put_backup("synthetic");
+    // scry may run meanwhile: nothing says it is down.
+    fs::remove_file(install.state_dir().join("down")).expect("removes down's mark");
+    fs::write(
+        install.state_dir().join("deleted-sessions.jsonl"),
+        concat!(
+            r#"{"number":1,"change":"deleted","session_id":"00000000000000000000000000000001","#,
+            r#""harness":"codex","deleted_at":"2026-11-01T00:00:00Z","cause":"asked","#,
+            r#""keeps_usage":true}"#,
+            "\n",
+            r#"{"number":2,"change":"deleted","session_id":"00000000000000000000000000000002","#,
+            r#""harness":"codex","deleted_at":"2026-11-20T00:00:00Z","cause":"asked","#,
+            r#""keeps_usage":true}"#,
+            "\n",
+        ),
+    )
+    .expect("writes the list");
+    fs::write(
+        install
+            .state_dir()
+            .join("backups")
+            .join(BACKUP)
+            .join("manifest.json"),
+        r#"{"last_deletion":5,"files":{}}"#,
+    )
+    .expect("writes the manifest");
+    let before = state_files(&install);
+
+    let output = install.run(&["restore", BACKUP, "--dry-run", "--json"], true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let plan: serde_json::Value = serde_json::from_slice(&output.stdout).expect("prints JSON");
+    assert_eq!(plan["backup"], BACKUP);
+    assert_eq!(plan["taken_at"], "2026-11-09T03:08:36Z");
+    assert_eq!(plan["replaces_stores"], true);
+    assert_eq!(plan["sessions_deleted_since"], 1);
+    assert_eq!(plan["is_deletion_list_older"], true);
+    let output = install.run(&["restore", BACKUP, "--dry-run"], true);
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in [
+        "taken 2026-11-09 03:08 UTC",
+        "1 session deleted since",
+        "they come back",
+        "scry restore --undo",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert_eq!(state_files(&install), before);
+    assert!(
+        !install.logged().contains("compose"),
+        "{}",
+        install.logged()
+    );
+}
+
+#[test]
+fn a_restore_keeps_what_it_replaces_first_and_undo_puts_it_back() {
+    let install = Install::stopped("synthetic");
+    install.put_backup("synthetic");
+    let state = install.state_dir();
+    let take = "clickhouse-snapshot take /var/lib/clickhouse before-restore\n";
+
+    // Nothing listens on Postgres's port, so each restore stops once ClickHouse is restored.
+    let output = install.run(&["restore", BACKUP], true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("scry restore --undo"), "{stderr}");
+    let logged = install.logged();
+    let (before_extract, _) = logged
+        .split_once("--entrypoint sh clickhouse-files")
+        .expect("ClickHouse's data folder is refilled");
+    assert!(before_extract.contains(take), "{logged}");
+    assert!(state.join("before-restore").exists());
+
+    // Another try keeps the install's own data, not the half-restored.
+    install.run(&["restore", BACKUP], true);
+    assert_eq!(install.logged().matches(take).count(), 1);
+
+    let output = install.run(&["restore", "--undo"], true);
+    assert!(!output.status.success(), "Postgres is unreachable");
+    let logged = install.logged();
+    assert!(
+        logged.contains("clickhouse-snapshot restore /var/lib/clickhouse before-restore\n"),
+        "{logged}"
+    );
+    assert!(state.join("restoring").exists(), "it isn't whole yet");
+
+    let fresh = Install::stopped("synthetic");
+    let output = fresh.run(&["restore", "--undo"], true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("there is nothing to put back"), "{stderr}");
 }

@@ -1,6 +1,9 @@
 //! The Postgres client: tenants, cursors and the link queue.
 
 mod locks;
+mod set_aside;
+
+pub use self::set_aside::SetAsideError;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
