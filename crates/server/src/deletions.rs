@@ -227,7 +227,8 @@ impl Deletions {
         }
     }
 
-    /// Answering on a restored backup allows cleanup to discard the copies needed for undo.
+    /// Answering on a restored backup would show what was deleted since, and allows cleanup to
+    /// discard the copies needed for undo.
     /// On any other start, keep the purge API available even if a purge keeps failing.
     pub(crate) async fn check_remaining(
         &self,
@@ -520,8 +521,9 @@ pub(crate) fn spawn_receipts(app: &Arc<App>, tracker: &TaskTracker, cancel: &Can
 pub enum FollowDeletionsError {
     /// At least one purge failed or made no progress.
     #[error(
-        "scry could not finish deleting sessions from the restored backup. Fix the cause and \
-         start scry again, or run `scry restore --undo` to put back the previous stores"
+        "scry could not finish deleting sessions from the restored backup, so it stays closed. Fix \
+         the cause and start scry again. If the restore replaced stores, `scry down`, then \
+         `scry restore --undo` puts them back"
     )]
     StillPresent,
     /// Reading what the stores hold of the deleted sessions failed.

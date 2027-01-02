@@ -19,11 +19,12 @@ use crate::backup::{
     self, BackupName, CLICKHOUSE_DATA, CLICKHOUSE_SNAPSHOTS, CLICKHOUSE_TAR, InGib, Kind, Manifest,
     POSTGRES_DUMP, ROOM_MARGIN_TENTHS, SECRETS, SavedFile, run_clickhouse_snapshot,
 };
+use crate::deletion_list::Restored;
 use crate::docker::{self, ComposeLimit, Part, Volume};
 use crate::files::{self, CLICKHOUSE_DISK_RESERVE_BYTES};
 use crate::secrets::Secrets;
 use crate::site::Site;
-use crate::{status, up};
+use crate::{deletion_list, status, stdin, up};
 
 /// A shell script that empties the folder `$0`, except for [`CLICKHOUSE_SNAPSHOTS`], then extracts
 /// the tar archive on stdin into it, keeping each file's owner and mode.
@@ -46,8 +47,8 @@ pub(crate) struct RestorePlan {
     pub(crate) replaces_stores: bool,
     /// The sessions deleted here since the backup, which scry deletes from it again.
     sessions_deleted_since: usize,
-    /// Whether this machine's list of deleted sessions is missing or older than the backup, so a
-    /// session deleted after the backup can come back with it.
+    /// Whether this machine's list of deleted sessions may lack some deleted after the backup, so
+    /// scry hides the restored sessions until a person confirms that those can come back.
     is_deletion_list_older: bool,
     /// The room the backup's files take beside what they replace, with ClickHouse's reserve.
     needed_bytes: u64,
@@ -100,17 +101,25 @@ impl RestorePlan {
         let taken_at = name.time.and_utc();
         let replaces_stores = check_stores(site, &folder, name.kind).await?;
         let list = site.deleted_sessions()?;
-        let listed = list.listed();
+        let restored = restored(site, name, manifest.as_ref(), replaces_stores, &list)?;
+        let is_covered = restored.is_covered_by(&list)?;
+        let listed = list.listed().clone();
+        // The clock can go back. Change numbers are comparable only on the same list.
+        let sessions_deleted_since = match manifest.and_then(|manifest| manifest.deletion_list) {
+            Some(backup) if list.holds(&backup.receipt)? => {
+                listed.since(backup.receipt.last_number).count()
+            }
+            _ => listed
+                .sessions()
+                .filter(|deleted| deleted.deleted_at > taken_at)
+                .count(),
+        };
         Ok(Self {
             backup: name.to_string(),
             taken_at,
             replaces_stores,
-            sessions_deleted_since: listed
-                .sessions()
-                .filter(|deleted| deleted.deleted_at > taken_at)
-                .count(),
-            is_deletion_list_older: !site.deleted_sessions_path().try_exists()?
-                || manifest.is_some_and(|manifest| listed.last_number() < manifest.last_deletion),
+            sessions_deleted_since,
+            is_deletion_list_older: !is_covered,
             needed_bytes,
             free_bytes,
         })
@@ -140,8 +149,10 @@ impl fmt::Display for RestorePlan {
         if *is_deletion_list_older {
             writeln!(
                 f,
-                "- This machine's list of deleted sessions is missing or older than the backup, so \
-                 scry can't tell which sessions were deleted after {taken_at}: they come back."
+                "- scry can't tell which sessions were deleted after {taken_at}, so it keeps all of \
+                 them hidden until you run `scry purge confirm-list`. Then they come back, except \
+                 those on this machine's list of deleted sessions. If the backup's machine has a \
+                 newer list, copy it here first."
             )?;
         }
         if *sessions_deleted_since > 0 {
@@ -163,7 +174,7 @@ impl fmt::Display for RestorePlan {
             let stalled = if *replaces_stores {
                 "scry stays closed so you can undo the restore"
             } else {
-                "scry opens and continues deleting in the background"
+                "scry doesn't open, and its service tries again in the background"
             };
             writeln!(
                 f,
@@ -189,17 +200,10 @@ impl fmt::Display for RestorePlan {
 /// Shows `plan` on `prompt`, and fails unless the answer read from `input` is `yes`.
 pub(crate) fn confirm(
     plan: &RestorePlan,
-    mut input: impl BufRead,
-    mut prompt: impl Write,
+    input: impl BufRead,
+    prompt: impl Write,
 ) -> anyhow::Result<()> {
-    write!(prompt, "{plan}Type `yes` to restore it: ")?;
-    prompt.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    if answer.trim() != "yes" {
-        bail!("nothing restored: the answer wasn't `yes`");
-    }
-    Ok(())
+    stdin::confirm(plan, ["restore it", "restored"], input, prompt)
 }
 
 /// Replaces the install's store data with backup `name`'s, under `scry down`'s lock, once scry is
@@ -211,8 +215,8 @@ pub(crate) fn confirm(
 /// The backup's `secrets.env` goes in place first, since ClickHouse's price dictionaries hold the
 /// Postgres feature role's password. ClickHouse's data folder is emptied, except for its
 /// snapshots, and filled from the backup's archive or snapshot; Postgres's database is made anew
-/// and `pg_restore` fills it. Until both are done, a mark in the run folder keeps `scry up` from
-/// starting. What both held is kept until [`drop_replaced`].
+/// and `pg_restore` fills it. A mark in the run folder blocks startup until both are done and
+/// older versions until the server answers. What both held is kept until [`drop_replaced`].
 pub(crate) async fn restore(
     site: &Site,
     name: BackupName,
@@ -235,9 +239,13 @@ pub(crate) async fn restore(
     files::write(site)?;
     docker::ensure_network().await?;
     if plan.replaces_stores {
-        keep_clickhouse(site).await?;
+        keep_clickhouse(site, &secrets).await?;
         lock.mark_restoring()?;
     }
+    let manifest = Manifest::read(&backup, name.kind)?;
+    let list = site.deleted_sessions()?;
+    let restored = restored(site, name, manifest.as_ref(), plan.replaces_stores, &list)?;
+    deletion_list::ask_after(site, restored)?;
     replace_stores(site, name, &secrets)
         .await
         .map_err(|error| {
@@ -250,8 +258,24 @@ pub(crate) async fn restore(
             }
         })?;
     // Both stores hold the backup now, so the restore is whole even if the stop fails.
-    lock.clear_restoring()?;
+    lock.mark_restored()?;
     site.stores().run(&["stop", "postgres"], &secrets).await
+}
+
+/// What restoring `name` over this install's stores, if it has any, asks about.
+fn restored(
+    site: &Site,
+    name: BackupName,
+    manifest: Option<&Manifest>,
+    replaces_stores: bool,
+    list: &DeletedSessions,
+) -> anyhow::Result<Restored> {
+    let replaced = if replaces_stores {
+        deletion_list::find_replaced(site, list)?
+    } else {
+        None
+    };
+    Ok(Restored::new(name, manifest, replaced))
 }
 
 /// The replacing half of [`restore`], which leaves Postgres running.
@@ -277,10 +301,11 @@ async fn replace_stores(site: &Site, name: BackupName, secrets: &Secrets) -> any
     } else {
         Postgres::drop_database(&config, &database).await?;
     }
-    Postgres::connect(&config, database.clone())
-        .await?
-        .ensure_feature_role()
-        .await?;
+    let postgres = Postgres::connect(&config, database.clone()).await?;
+    postgres.ensure_feature_role().await?;
+    // Before the dump, so no crash leaves restored sessions that only this folder asks about.
+    let asked = String::from_utf8(deletion_list::stored(site)?)?;
+    Postgres::write_note(&config, &database, Some(&asked)).await?;
     let dump_path = backup.join(POSTGRES_DUMP);
     let dump =
         File::open(&dump_path).with_context(|| format!("cannot open {}", dump_path.display()))?;
@@ -296,7 +321,10 @@ async fn replace_stores(site: &Site, name: BackupName, secrets: &Secrets) -> any
     stores
         .exec(Part::Postgres, &pg_restore, dump.into(), Stdio::inherit())
         .await
-        .context("cannot restore Postgres")
+        .context("cannot restore Postgres")?;
+    // An older release reads neither the note nor, from another state folder, the mark, but it
+    // refuses stores with a migration it doesn't know.
+    Ok(postgres.migrate().await?)
 }
 
 /// `scry restore --undo`: puts back what the last restore replaced, once scry is down, and leaves
@@ -322,7 +350,14 @@ pub(crate) async fn undo(site: &Site) -> anyhow::Result<()> {
         .run(&["up", "--detach", "--wait", "postgres"], &secrets)
         .await?;
     Postgres::put_back(&up::postgres_config(site, &secrets), &site.database()).await?;
-    lock.clear_restoring()?;
+    let mark = kept_mark(site);
+    let asked = fs::read(&mark).with_context(|| format!("cannot read {}", mark.display()))?;
+    deletion_list::put_back(site, &asked)?;
+    if deletion_list::is_restore_pending(site)? {
+        lock.mark_restored()?;
+    } else {
+        lock.clear_restoring()?;
+    }
     forget_replaced(site)?;
     stores.run(&["stop", "postgres"], &secrets).await
 }
@@ -351,8 +386,9 @@ async fn check_stores(site: &Site, folder: &Path, kind: Kind) -> anyhow::Result<
     let postgres = docker::volume_exists(&stores.volume(Volume::PostgresData)).await?;
     // A first restore can stop after creating just one volume. Its partial contents
     // must never become the undo snapshot on a retry.
-    let retry =
-        site.run_dir().join(up::RESTORE_MARK).try_exists()? && kept_snapshot(site).is_none();
+    let retry = site.run_dir().join(up::RESTORE_MARK).try_exists()?
+        && !up::is_checking_deletions(site)?
+        && kept_snapshot(site).is_none();
     ensure!(
         retry || clickhouse == postgres,
         "only one store volume exists: cannot keep a complete copy for undo, so nothing was changed"
@@ -474,11 +510,44 @@ pub(crate) fn kept_snapshot(site: &Site) -> Option<&'static str> {
     kept_mark(site).exists().then_some(BEFORE_RESTORE)
 }
 
+/// Whether the stores are a restored backup's that scry hasn't served yet, whatever they replaced.
+pub(crate) fn is_pending(site: &Site) -> anyhow::Result<bool> {
+    Ok(kept_snapshot(site).is_some() || deletion_list::is_restore_pending(site)?)
+}
+
 /// Takes the snapshot of ClickHouse's files that a restore is about to replace. An earlier restore
 /// whose stores never started already keeps the install's own, which stays.
-async fn keep_clickhouse(site: &Site) -> anyhow::Result<()> {
+async fn keep_clickhouse(site: &Site, secrets: &Secrets) -> anyhow::Result<()> {
     if kept_snapshot(site).is_some() {
         return Ok(());
+    }
+    // A restore from another state folder may wait for an answer. Undo must not put the database it
+    // set aside beside the files kept here, and this restore must ask no less than that one.
+    let stores = site.stores();
+    stores
+        .run(&["up", "--detach", "--wait", "postgres"], secrets)
+        .await?;
+    let set_aside = Postgres::set_aside_name(&site.database());
+    let drop_set_aside = [
+        "env",
+        "PGOPTIONS=--client-min-messages=warning",
+        "dropdb",
+        "--username=scry",
+        "--if-exists",
+        "--force",
+        &set_aside,
+    ];
+    stores
+        .exec(
+            Part::Postgres,
+            &drop_set_aside,
+            Stdio::null(),
+            Stdio::null(),
+        )
+        .await?;
+    let noted = backup::read_note(site).await?;
+    if !noted.is_empty() {
+        deletion_list::put_back(site, noted.as_bytes())?;
     }
     // A snapshot whose mark is gone would hold the name.
     backup::prune_clickhouse_snapshots(site, &backup::backups_dir(site)).await?;
@@ -486,18 +555,27 @@ async fn keep_clickhouse(site: &Site) -> anyhow::Result<()> {
         .await
         .context("cannot keep ClickHouse's data, so nothing was changed")?;
     let mark = kept_mark(site);
-    fs::write(&mark, "").with_context(|| format!("cannot write {}", mark.display()))?;
-    files::sync_dir(&site.run_dir())
+    // What these stores were themselves still asked about comes back with them.
+    deletion_list::put(&mark, &deletion_list::stored(site)?)
 }
 
-/// Deletes what a restore replaced, once the server answers on the restored stores: a start that
-/// fails on them, or still deletes sessions from them, leaves `scry restore --undo` a way back.
+/// Ends a restore once the server answers on the restored stores, and deletes what it replaced: a
+/// start that fails on them, or still deletes sessions from them, leaves `scry restore --undo` a way
+/// back.
 pub(crate) async fn drop_replaced(site: &Site, secrets: &Secrets) -> anyhow::Result<()> {
     let dropping = site.run_dir().join(DROP_REPLACED);
-    if kept_mark(site).try_exists()? {
+    let is_kept = kept_mark(site).try_exists()?;
+    if is_kept || deletion_list::is_restore_pending(site)? {
         if !status::answers_http_ok(site.config().server.port, "/api/v0/health").await {
             return Ok(());
         }
+        // Last from the folder: a crash before that leaves an answered question.
+        let config = up::postgres_config(site, secrets);
+        Postgres::write_note(&config, &site.database(), None).await?;
+        files::remove_file_if_exists(&site.run_dir().join(up::RESTORE_MARK))?;
+        deletion_list::forget(site)?;
+    }
+    if is_kept {
         fs::rename(kept_mark(site), &dropping)?;
     } else if !dropping.try_exists()? {
         return Ok(());
@@ -557,6 +635,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::config::Config;
 
     #[test]
     fn a_restored_secrets_file_gains_the_keys_added_since_its_backup() {
@@ -591,6 +670,21 @@ mod tests {
         let shown = plan.to_string();
         assert!(!shown.contains("stays closed"), "{shown}");
         assert!(shown.contains("in the background"), "{shown}");
+    }
+
+    #[test]
+    fn a_restore_is_pending_until_scry_serves_it_also_when_it_replaced_nothing() {
+        let dir = tempdir().expect("tempdir");
+        let site = Site::new(None, Config::default(), dir.path().to_owned());
+        let is_pending = || is_pending(&site).expect("reads");
+        assert!(!is_pending());
+        let name = "20261109030836".parse().expect("a backup's name");
+        deletion_list::ask_after(&site, Restored::new(name, None, None)).expect("asks");
+        assert!(is_pending(), "on a fresh install");
+        deletion_list::forget(&site).expect("forgets");
+        assert!(!is_pending());
+        fs::write(kept_mark(&site), "").expect("marks what it replaced");
+        assert!(is_pending(), "a release before the question restored it");
     }
 
     #[test]

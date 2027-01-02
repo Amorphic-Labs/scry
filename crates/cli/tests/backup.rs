@@ -573,6 +573,62 @@ fn a_restore_of_a_damaged_backup_changes_nothing() {
     assert!(output.status.success(), "{stderr}");
 }
 
+/// What a start writes beside an empty list of deleted sessions, as copy `copy_id` of the list.
+fn witness(copy_id: u128) -> serde_json::Value {
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    serde_json::json!({
+        "copy_id": format!("00000000-0000-0000-0000-{copy_id:012x}"),
+        "install_id": "00000000-0000-0000-0000-0000000000ff",
+        "receipt": {
+            "last_number": 0, "session_count": 0, "bytes": 0, "sha256": empty, "sessions": empty,
+        },
+    })
+}
+
+#[test]
+fn a_backup_says_which_list_of_deleted_sessions_went_with_it() {
+    let install = Install::stopped("synthetic");
+    fs::write(
+        install.state_dir().join("last-deletion.json"),
+        witness(1).to_string(),
+    )
+    .expect("writes the witness");
+    let output = install.run(&["backup"], false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let folder = PathBuf::from(String::from_utf8(output.stdout).expect("UTF-8").trim());
+    let manifest = fs::read(folder.join("manifest.json")).expect("reads the manifest");
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("parses");
+    assert_eq!(manifest["deletion_list"], witness(1));
+}
+
+#[test]
+fn a_deletion_after_a_clock_rollback_still_counts_as_newer_than_the_backup() {
+    let install = Install::stopped("synthetic");
+    install.put_backup("synthetic");
+    let state = install.state_dir();
+    fs::write(state.join("last-deletion.json"), witness(1).to_string()).expect("writes witness");
+    fs::write(
+        state.join("backups").join(BACKUP).join("manifest.json"),
+        serde_json::json!({"last_deletion": 0, "files": {}, "deletion_list": witness(1)})
+            .to_string(),
+    )
+    .expect("writes manifest");
+    fs::write(
+        state.join("deleted-sessions.jsonl"),
+        concat!(
+            r#"{"number":1,"change":"deleted","session_id":"00000000000000000000000000000001","#,
+            r#""harness":"codex","deleted_at":"2026-11-01T00:00:00Z","cause":"asked","#,
+            r#""keeps_usage":true}"#,
+            "\n",
+        ),
+    )
+    .expect("writes list");
+    let output = install.run(&["restore", BACKUP, "--dry-run", "--json"], true);
+    let plan: serde_json::Value = serde_json::from_slice(&output.stdout).expect("prints JSON");
+    assert_eq!(plan["sessions_deleted_since"], 1);
+}
+
 #[test]
 fn a_dry_run_says_what_a_restore_does_and_changes_nothing() {
     let install = Install::stopped("synthetic");
@@ -629,6 +685,84 @@ fn a_dry_run_says_what_a_restore_does_and_changes_nothing() {
         "{}",
         install.logged()
     );
+}
+
+#[test]
+fn a_restore_of_another_installs_backup_keeps_its_sessions_hidden() {
+    let cannot_tell = "scry can't tell which sessions were deleted after 2026-11-09 03:08 UTC";
+    for (backups_copy, is_hidden) in [(1, false), (2, true)] {
+        let install = Install::stopped("synthetic");
+        let state = install.state_dir();
+        let folder = install.put_backup("synthetic");
+        fs::write(state.join("last-deletion.json"), witness(1).to_string())
+            .expect("writes the witness");
+        let manifest = serde_json::json!({
+            "last_deletion": 0, "deletion_list": witness(backups_copy), "files": {},
+        });
+        fs::write(folder.join("manifest.json"), manifest.to_string()).expect("writes the manifest");
+
+        // Nothing listens on Postgres's port, so the restore stops once ClickHouse is restored.
+        let output = install.run(&["restore", BACKUP, "--yes"], true);
+        let plan = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(plan.contains(cannot_tell), is_hidden, "{plan}");
+        assert_eq!(plan.contains("scry purge confirm-list"), is_hidden);
+        // Each start checks again, since the list can change until then.
+        let asked = fs::read(state.join("unknown-deletions.json")).expect("the restore asks");
+        let asked: serde_json::Value = serde_json::from_slice(&asked).expect("parses");
+        assert_eq!(asked["answer"], "open");
+        assert_eq!(asked["restored"]["taken_at"], "2026-11-09T03:08:36Z");
+        assert_eq!(asked["restored"]["deletion_list"], witness(backups_copy));
+        assert_eq!(asked["restored"]["replaced"]["last_number"], 0);
+
+        // A backup of these stores can't say which list goes with them.
+        fs::remove_file(state.join("restoring")).expect("ends the restore");
+        let output = install.run(&["backup"], true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let taken = PathBuf::from(String::from_utf8(output.stdout).expect("UTF-8").trim());
+        let manifest = fs::read(taken.join("manifest.json")).expect("reads the manifest");
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("parses");
+        assert!(manifest["deletion_list"].is_null(), "{manifest}");
+    }
+}
+
+#[test]
+fn restoring_twice_does_not_turn_a_fresh_host_into_the_original() {
+    let install = Install::stopped("synthetic");
+    let state = install.state_dir();
+    let folder = install.put_backup("synthetic");
+    fs::write(state.join("last-deletion.json"), witness(1).to_string()).unwrap();
+    let manifest = serde_json::json!({
+        "last_deletion": 0, "deletion_list": witness(1), "files": {},
+    });
+    fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    // The first restore creates the volumes. Simulate finishing the two store writes.
+    install.run(&["restore", BACKUP, "--yes"], false);
+    fs::write(state.join("restoring"), "checking deletions").unwrap();
+    let output = install.run(&["restore", BACKUP, "--dry-run"], true);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan = String::from_utf8_lossy(&output.stdout);
+    assert!(plan.contains("scry purge confirm-list"), "{plan}");
+}
+
+#[test]
+fn a_restore_keeps_the_question_of_the_stores_it_replaces() {
+    let install = Install::stopped("synthetic");
+    let state = install.state_dir();
+    install.put_backup("synthetic");
+    let asked = r#"{"restored":null,"answer":"open"}"#;
+    fs::write(state.join("unknown-deletions.json"), asked).expect("writes the question");
+    for _ in 0..2 {
+        install.run(&["restore", BACKUP, "--yes"], true);
+        let kept = fs::read_to_string(state.join("before-restore")).expect("reads the mark");
+        assert_eq!(kept, asked);
+        let now = fs::read_to_string(state.join("unknown-deletions.json")).expect("reads");
+        assert_ne!(now, asked);
+    }
 }
 
 #[test]

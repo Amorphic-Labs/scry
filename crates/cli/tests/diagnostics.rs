@@ -8,6 +8,9 @@ use std::process::{Command, Output, Stdio};
 
 #[path = "support/install.rs"]
 mod install;
+#[path = "support/process.rs"]
+#[expect(dead_code, reason = "these tests only need the install's state folder")]
+mod process;
 
 use install::Install;
 
@@ -59,6 +62,49 @@ fn up_names_the_process_that_holds_a_busy_port() {
         std::process::id()
     );
     assert!(stderr.contains(&expected), "{stderr}");
+}
+
+#[test]
+fn status_explains_a_stop_for_unknown_deletions_until_confirmation() {
+    let install = Install::new(EMPTY_DOCKER);
+    let (server, port) = hold_port();
+    let (hook, hook_port) = hold_port();
+    install.write_config(&format!(
+        "server.port = {port}\nagent.hook_port = {hook_port}\n"
+    ));
+    drop((server, hook));
+    let state = install.state_dir();
+    fs::create_dir_all(&state).expect("creates the state folder");
+    fs::write(
+        state.join("unknown-deletions.json"),
+        r#"{"restored":null,"answer":"open"}"#,
+    )
+    .expect("asks");
+    let status = || {
+        let output = install.scry(&["status"]).output().expect("reads status");
+        assert!(!output.status.success());
+        String::from_utf8(output.stdout).expect("text")
+    };
+    let before = status();
+    assert!(
+        before.contains("deleted-sessions.jsonl") && before.contains("scry purge confirm-list"),
+        "{before}"
+    );
+    let confirm = install
+        .scry(&["purge", "confirm-list"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("asks");
+    assert!(!confirm.status.success(), "nobody can be asked");
+    let said = String::from_utf8_lossy(&confirm.stdout);
+    assert!(said.contains("names no session"), "{said}");
+    assert!(status().contains("scry purge confirm-list"));
+    let confirm = install
+        .scry(&["purge", "confirm-list", "--yes"])
+        .output()
+        .expect("confirms");
+    assert!(confirm.status.success());
+    assert!(!status().contains("scry purge confirm-list"));
 }
 
 #[test]

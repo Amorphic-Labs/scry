@@ -69,9 +69,22 @@ const DOWN_MARK: &str = "down";
 /// Like down's, the kernel releases it however `up` ends.
 const UP_LOCK: &str = "up.lock";
 
-/// The file `scry restore` writes into the run folder before it replaces any data and removes
-/// once both stores are restored; `up` refuses to start on the half-restored stores it marks.
+/// Older versions refuse to open the stores while this file exists. Keep it until the new
+/// server has actually finished repeating the deletions.
 pub(crate) const RESTORE_MARK: &str = "restoring";
+
+pub(crate) const CHECKING_DELETIONS: &[u8] = b"checking deletions";
+
+/// Both stores were restored. A start can check their list, but a backup must still wait.
+pub(crate) fn is_checking_deletions(site: &Site) -> anyhow::Result<bool> {
+    let path = site.run_dir().join(RESTORE_MARK);
+    match fs::read(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        read => Ok(
+            read.with_context(|| format!("cannot read {}", path.display()))? == CHECKING_DELETIONS,
+        ),
+    }
+}
 
 // Taking the locks creates files and clearing the stop mark deletes one. Check first.
 async fn check_formats(site: &Site, action: SpoolAction) -> anyhow::Result<()> {
@@ -164,7 +177,9 @@ pub(crate) async fn up(site: &Site, mut kept: Vec<KeptListener>) -> anyhow::Resu
 /// the mark.
 async fn take_up_lock_clearing_downs_mark(site: &Site) -> anyhow::Result<UpLock> {
     let lock = DownLock::take(site).await?;
-    lock.refuse_unfinished_restore()?;
+    if !is_checking_deletions(site)? || !deletion_list::is_restore_pending(site)? {
+        lock.refuse_unfinished_restore()?;
+    }
     // An `up` that a finished down stopped stops only once it reads the mark; cleared earlier, it
     // would restart the containers down removed.
     if lock.mark.exists() {
@@ -404,7 +419,8 @@ fn check_stores_healthy(containers: &[(Part, ContainerState)]) -> Result<(), Unh
     }
 }
 
-/// Connects the stores and checks that they hold one install id. On the install, when stores that
+/// Connects the stores and checks that they hold one install id, and no restored sessions that may
+/// have been deleted since ([`deletion_list::check_restored`]). On the install, when stores that
 /// have migrated before have a migration pending, it takes a snapshot first; with none pending,
 /// it frees the snapshots someone deleted from the backups folder. Then it runs Postgres
 /// migrations, then ClickHouse's, whose readers read the install's tenant, records the install id
@@ -418,7 +434,8 @@ async fn prepare_stores(
     deleted_sessions: &DeletedSessions,
 ) -> anyhow::Result<(Stores, TenantId)> {
     let database = site.database();
-    let postgres = Postgres::connect(&postgres_config(site, secrets), database.clone()).await?;
+    let config = postgres_config(site, secrets);
+    let postgres = Postgres::connect(&config, database.clone()).await?;
     let clickhouse = ClickHouse::new(&clickhouse_config(site, secrets), database);
     let sets = scry_server::migration_sets();
     let stored_id = match StoredInstallId::check(&clickhouse, &postgres).await {
@@ -427,6 +444,7 @@ async fn prepare_stores(
         }
         checked => checked?,
     };
+    deletion_list::check_restored(site, &config, deleted_sessions, &clickhouse).await?;
     if let StoredInstallId::Agreed(install) = stored_id {
         deletion_list::witness_first(deleted_sessions, install)?;
     }
@@ -740,7 +758,7 @@ async fn serve(
         states: Arc::clone(agent.states()),
         open_feeds: agent.open_feeds().clone(),
         deleted_sessions,
-        restore_pending: restore::kept_snapshot(site).is_some(),
+        restore_pending: restore::is_pending(site)?,
         unread_paths: agent.unread_paths().clone(),
     };
     let host = host_context(
@@ -1143,7 +1161,7 @@ pub(crate) struct DownLock {
 impl DownLock {
     /// Waits for any other holder of this site's lock to end, then takes it, creating the run
     /// folder on a site's first start.
-    async fn take(site: &Site) -> anyhow::Result<Self> {
+    pub(crate) async fn take(site: &Site) -> anyhow::Result<Self> {
         files::create_private_dir(&site.run_dir())?;
         let lock = open_down_lock(site)?;
         files::lock_exclusive(&lock, "waiting for a running scry down to end")
@@ -1201,16 +1219,18 @@ impl DownLock {
             "scry is still running: wait for `scry up` or its service to stop, then try again"
         );
         anyhow::ensure!(
-            lock.mark.exists() || lock.restoring.exists() || !site.secrets_path().exists(),
+            lock.mark.exists()
+                || (lock.restoring.try_exists()? && !is_checking_deletions(site)?)
+                || !site.secrets_path().exists(),
             "scry may be running: run `scry down` first, which keeps the data"
         );
         Ok(lock)
     }
 
-    /// Marks the run folder before a restore replaces any data; `up` refuses to start until
-    /// [`Self::clear_restoring`] removes the mark.
+    /// Marks the run folder before a restore replaces any data. A start must wait for both stores.
     pub(crate) fn mark_restoring(&self) -> anyhow::Result<()> {
-        fs::write(&self.restoring, "")
+        File::create(&self.restoring)
+            .and_then(|file| file.sync_all())
             .with_context(|| format!("cannot write {}", self.restoring.display()))?;
         files::sync_dir(
             self.restoring
@@ -1219,7 +1239,15 @@ impl DownLock {
         )
     }
 
-    /// Removes the mark of a restore once both stores hold the backup's data, or once a
+    /// Keeps backups and older binaries out until the server answers on the restored stores.
+    pub(crate) fn mark_restored(&self) -> anyhow::Result<()> {
+        let mut file = File::create(&self.restoring)?;
+        file.write_all(CHECKING_DELETIONS)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    /// Removes the mark of a restore once undo put back the original data, or once a
     /// `scry down --delete-data` deleted the half-restored data.
     pub(crate) fn clear_restoring(&self) -> anyhow::Result<()> {
         files::remove_file_if_exists(&self.restoring)?;
@@ -1233,7 +1261,7 @@ impl DownLock {
     /// Fails while a restore that didn't finish has left its mark.
     pub(crate) fn refuse_unfinished_restore(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.restoring.exists(),
+            !self.restoring.try_exists()?,
             "a `scry restore` didn't finish, so the stores may hold part of a backup: run it \
              again, or delete the stores' data with `scry down --delete-data`"
         );
@@ -2227,6 +2255,32 @@ mod tests {
         restoring.clear_mark().expect("leaves no down's mark");
         drop(restoring);
         take().await.expect("a restore that didn't finish");
+    }
+
+    #[tokio::test]
+    async fn only_a_start_that_checks_the_restored_list_can_open_the_stores() {
+        let dir = tempdir().expect("tempdir");
+        let site = Site::new(None, Config::default(), dir.path().to_owned());
+        let mark = site.run_dir().join(RESTORE_MARK);
+        let lock = DownLock::take(&site).await.expect("locks");
+        lock.mark_restoring().expect("starts restore");
+        lock.mark_restored().expect("stores restored");
+        drop(lock);
+        assert!(take_up_lock_clearing_downs_mark(&site).await.is_err());
+        let name = "20261109030836".parse().expect("a backup name");
+        deletion_list::ask_after(&site, deletion_list::Restored::new(name, None, None))
+            .expect("asks");
+        drop(
+            take_up_lock_clearing_downs_mark(&site)
+                .await
+                .expect("can check"),
+        );
+        assert!(mark.exists(), "older versions must refuse a start");
+        let lock = DownLock::take(&site).await.expect("locks");
+        assert!(lock.refuse_unfinished_restore().is_err(), "no backup");
+        lock.mark_restoring().expect("starts another restore");
+        drop(lock);
+        assert!(take_up_lock_clearing_downs_mark(&site).await.is_err());
     }
 
     #[tokio::test]

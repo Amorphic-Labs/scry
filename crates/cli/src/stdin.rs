@@ -2,9 +2,10 @@
 //! it never sits in shell history. A terminal is refused: it would show the value as it is typed
 //! and wait for an end of input a typed line doesn't give.
 
-use std::io::{IsTerminal, Read};
+use std::fmt::Display;
+use std::io::{BufRead, IsTerminal, Read, Write};
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, bail, ensure};
 
 /// What standard input is: a terminal, which a command refuses, or a pipe or file it reads its
 /// value from.
@@ -44,6 +45,25 @@ pub(crate) fn read_value(input: Input<impl Read>, how_to_pipe: &str) -> anyhow::
         bail!("{how_to_pipe}: standard input was empty");
     }
     Ok(trimmed.to_owned())
+}
+
+/// Shows `effect`, whole lines that say what a `yes` does, on `prompt`, and fails unless that is the
+/// answer read from `input`. `action` and `done` name the deed in the question and in the refusal.
+pub(crate) fn confirm(
+    effect: impl Display,
+    [action, done]: [&str; 2],
+    mut input: impl BufRead,
+    mut prompt: impl Write,
+) -> anyhow::Result<()> {
+    write!(prompt, "{effect}Type `yes` to {action}: ")?;
+    prompt.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    ensure!(
+        answer.trim() == "yes",
+        "nothing {done}: the answer wasn't `yes`"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

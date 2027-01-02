@@ -14,13 +14,14 @@ use std::str::FromStr;
 
 use anyhow::{Context, ensure};
 use chrono::{DateTime, NaiveDateTime, SubsecRound, Utc};
-use scry_pipeline::DeletedSessions;
+use scry_pipeline::{DeletedSessions, ListWitness};
 use scry_schema::{RawTable, Sha256Hash};
 use scry_store::{ClickHouse, PendingMigration, SourceTable};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
+use crate::deletion_list;
 use crate::docker::{self, ComposeLimit, Part};
 use crate::files::{self, CLICKHOUSE_DISK_RESERVE_BYTES};
 use crate::restore;
@@ -42,6 +43,10 @@ const PRE_MIGRATION_KEPT: usize = 2;
 /// A backup needs room for ClickHouse's data volume and this many tenths of it more, for
 /// Postgres's dump and the archive's own overhead.
 pub(crate) const ROOM_MARGIN_TENTHS: u64 = 1;
+/// Why stores that a restore filled and scry hasn't served yet take no backup.
+const UNSERVED: &str = "scry hasn't opened on the restored backup yet. Start it with `scry up`, wait \
+                        until `scry status` finds the server healthy, then run `scry down` and \
+                        `scry backup` again";
 /// The end of a backup folder's name while it is written.
 const PARTIAL: &str = ".partial";
 /// The format of the UTC time a backup's name starts with.
@@ -149,6 +154,9 @@ pub(crate) struct Manifest {
     format: Option<u32>,
     /// The number of the newest change the list of deleted sessions held when the backup was taken.
     pub(crate) last_deletion: u64,
+    /// Which list of deleted sessions went with the stores, and what it held; `None` when the backup
+    /// doesn't know.
+    pub(crate) deletion_list: Option<ListWitness>,
     /// Its dump and, unless ClickHouse's snapshots hold its files, its archive, by file name.
     pub(crate) files: BTreeMap<String, SavedFile>,
 }
@@ -269,6 +277,7 @@ pub(crate) async fn backup(site: &Site) -> anyhow::Result<PathBuf> {
     // Taking the lock already writes.
     DeletedSessions::check_format(&site.deleted_sessions_path())?;
     let lock = up::DownLock::take_stopped(site).await?;
+    ensure!(!up::is_checking_deletions(site)?, UNSERVED);
     // Half-restored stores would make a backup that restores as a whole one.
     lock.refuse_unfinished_restore()?;
     ensure!(
@@ -284,12 +293,43 @@ pub(crate) async fn backup(site: &Site) -> anyhow::Result<PathBuf> {
     stores
         .run(&["up", "--detach", "--wait", "postgres"], &secrets)
         .await?;
-    let taken = take_backup(site, Kind::Asked).await;
+    let taken = async {
+        ensure!(read_note(site).await?.is_empty(), UNSERVED);
+        take_backup(site, Kind::Asked).await
+    }
+    .await;
     // Left as `scry down` left it, whether or not the backup was taken; its failure comes first.
     let stopped = stores.run(&["stop", "postgres"], &secrets).await;
     let name = taken?;
     stopped?;
     Ok(backups_dir(site).join(name.to_string()))
+}
+
+/// The note a restore left on the database, which a state folder that didn't restore it doesn't know
+/// of; empty when there is none. Postgres must be running.
+pub(crate) async fn read_note(site: &Site) -> anyhow::Result<String> {
+    const READ_NOTE: &str = "SELECT shobj_description(oid, 'pg_database') FROM pg_database \
+                             WHERE datname = current_database()";
+    let database = site.database();
+    let psql = [
+        "psql",
+        "--username=scry",
+        "--dbname",
+        database.as_str(),
+        "--tuples-only",
+        "--no-align",
+        "--command",
+        READ_NOTE,
+    ];
+    let (mut reader, writer) = io::pipe().context("cannot open a pipe")?;
+    site.stores()
+        .exec(Part::Postgres, &psql, Stdio::null(), writer.into())
+        .await
+        .context("cannot read the note on the database")?;
+    // `psql` has exited, and a note fits the pipe's buffer.
+    let mut note = String::new();
+    reader.read_to_string(&mut note)?;
+    Ok(note.trim().to_owned())
 }
 
 /// Writes a backup of `kind` into a new folder of the backups folder, named for the UTC time and
@@ -513,9 +553,11 @@ async fn write_backup(site: &Site, name: BackupName, folder: &Path) -> anyhow::R
         SECRETS.to_owned(),
         SavedFile::copy(File::open(folder.join(SECRETS))?, io::sink())?,
     );
+    let list = site.deleted_sessions()?;
     let manifest = Manifest {
         format: Some(1),
-        last_deletion: site.deleted_sessions()?.listed().last_number(),
+        last_deletion: list.listed().last_number(),
+        deletion_list: deletion_list::describe(site, &list)?,
         files,
     };
     let path = folder.join(MANIFEST);

@@ -17,6 +17,10 @@ use crate::up;
 /// How often it looks, and how long after the start it first does.
 const EVERY: Duration = Duration::from_mins(1);
 
+/// How often it looks while a restore waits for the server's first answer. Until it is seen, a
+/// backup is refused and a deletion makes the next start ask about the list again.
+const EVERY_IN_RESTORE: Duration = Duration::from_secs(5);
+
 /// How long a snapshot outlives the expiry of sessions it holds, since it is the way back from an
 /// upgrade. A session or secret a person deletes takes the older snapshots with it at once.
 const SNAPSHOT_OUTLIVES_EXPIRY: TimeDelta = TimeDelta::days(7);
@@ -35,7 +39,13 @@ pub(crate) async fn run(site: &Site, secrets: &Secrets) -> Infallible {
     // before this one counts too.
     let mut compacted_at = now() - TimeDelta::hours(1);
     loop {
-        tokio::time::sleep(EVERY).await;
+        let is_restoring = matches!(restore::is_pending(site), Ok(true));
+        tokio::time::sleep(if is_restoring {
+            EVERY_IN_RESTORE
+        } else {
+            EVERY
+        })
+        .await;
         if let Err(error) = restore::drop_replaced(site, secrets).await {
             tracing::warn!(
                 error = %format_args!("{error:#}"),

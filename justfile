@@ -261,6 +261,14 @@ test-int-all *crates: services-up sweep-leftover-databases
 test-e2e: services-up sweep-leftover-databases
     set -a; . "{{dev_dir}}/secrets.env"; set +a; SCRY_WORKTREE="$(basename "$PWD")" cargo nextest run ${SHUFFLE_CONFIG:+--config-file "$SHUFFLE_CONFIG"} --locked -p scry-cli --test e2e --run-ignored only
 
+# A fresh GitHub runner, whose install's volumes the restores replace.
+# Restore a backup on its own host and on others, and check what each shows.
+test-restore:
+    test "${GITHUB_ACTIONS:-}" = true
+    mkdir -p .context
+    cargo build --locked -p scry-cli --bin scry --example upgrade-history
+    node tools/restore.mjs
+
 # A fresh GitHub runner per release: restore uses the install's own volumes.
 test-upgrade tag:
     #!/usr/bin/env bash

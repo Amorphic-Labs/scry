@@ -38,7 +38,11 @@ pub(crate) enum PurgeCommand {
     },
     /// Go on with the list of deleted sessions as it is, after a start that stopped because scry
     /// can't tell which sessions were deleted. Those it doesn't name can come back.
-    ConfirmList,
+    ConfirmList {
+        /// Don't ask first.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// What `scry purge` removes.

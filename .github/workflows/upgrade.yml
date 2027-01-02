@@ -8,6 +8,7 @@ on:
       - "crates/**"
       - "deploy/compose*.yaml"
       - "deploy/clickhouse-snapshot.sh"
+      - "tools/restore.mjs"
       - "tools/upgrade*"
       - "justfile"
       - ".github/workflows/upgrade.yml"
@@ -56,6 +57,9 @@ jobs:
           tools: just
           web: true
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      # The restore rehearsal uses the install volumes and removes them before the upgrade.
+      - if: ${{ strategy.job-index == 0 }}
+        run: just test-restore
       - run: just test-upgrade "$TAG"
         env:
           TAG: ${{ matrix.tag }}

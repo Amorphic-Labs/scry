@@ -1,7 +1,7 @@
 // Run only on a fresh GitHub runner. A worktree cannot take or restore a snapshot,
 // so the round trip also uses the runner's install, on its own volumes.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -380,6 +380,19 @@ async function run(browser, scenario) {
       await stop();
       // Restoring the same snapshot in this build must keep the current sign-in.
       cli("restore", snapshot, "--yes");
+      if (alpha) {
+        // A state folder that didn't restore the stores has no mark that keeps the release out.
+        const current = read(secrets);
+        renameSync(state + "/restoring", dir + "/restoring");
+        removeKey(secrets);
+        configure(release);
+        const refused = spawnSync(binary, ["up"], { env, encoding: "utf8", timeout: 90_000 });
+        assert.equal(refused.status, 1, "the release opened the restored stores");
+        assert.match(refused.stderr, /migrations this binary doesn't know/);
+        cli("down");
+        writeFileSync(secrets, current);
+        renameSync(dir + "/restoring", state + "/restoring");
+      }
       await upgrade({ cookieStatus: 200 });
       await stop();
     }

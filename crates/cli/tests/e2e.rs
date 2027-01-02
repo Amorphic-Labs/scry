@@ -1943,7 +1943,7 @@ fn a_start_that_lost_the_list_asks_before_it_reads_old_sessions() {
             && is_caught_up(&site.api("/api/v0/pipeline/lag"))
     });
     assert_eq!(stored(&site).trim(), kept.session);
-    let unasked = site.scry(&["purge", "confirm-list"]).output();
+    let unasked = site.scry(&["purge", "confirm-list", "--yes"]).output();
     assert!(!unasked.expect("runs").status.success(), "nothing asked");
     assert!(site.stop().success());
 
@@ -1952,7 +1952,7 @@ fn a_start_that_lost_the_list_asks_before_it_reads_old_sessions() {
     }
     let refused = site.scry(&["up"]).output().expect("tries to start");
     assert!(!refused.status.success());
-    let confirmed = site.scry(&["purge", "confirm-list"]).output();
+    let confirmed = site.scry(&["purge", "confirm-list", "--yes"]).output();
     let confirmed = confirmed.expect("confirms");
     assert!(confirmed.status.success(), "{}", text(&confirmed));
     site.start();

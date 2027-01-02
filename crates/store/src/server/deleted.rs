@@ -88,6 +88,17 @@ impl ClickHouse {
         .await
     }
 
+    /// The sessions of every tenant the store holds.
+    pub async fn read_sessions_of_all(&self) -> Result<BTreeSet<SessionId>, ClickHouseError> {
+        let found: Vec<FoundSession> = self
+            .client
+            .query("SELECT DISTINCT event_id AS session FROM core_session")
+            .fetch_all()
+            .await
+            .map_err(|e| self.error(e))?;
+        Ok(found.into_iter().map(|row| row.session).collect())
+    }
+
     /// Sessions with stored usage, including forks that hold only copies.
     pub async fn read_sessions_with_usage(
         &self,

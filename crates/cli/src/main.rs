@@ -417,6 +417,15 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
             let report = status::report(&site).await;
             print(&report);
             if !report.is_healthy() {
+                if deletion_list::needs_confirmation(&site)? {
+                    print(format_args!(
+                        "deletions   scry stays closed: it can't tell which sessions were deleted. If \
+                         you have a newer list, copy its deleted-sessions.jsonl and \
+                         deleted-sessions.sha256 to {}. Then run `scry purge confirm-list`, which says \
+                         what it does and asks, and start scry again.\n",
+                        site.run_dir().display()
+                    ));
+                }
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -512,10 +521,28 @@ async fn purge(
                  its agent still holds of it comes back; start scry with `scry up` or its service.\n",
             );
         }
-        purge::PurgeCommand::ConfirmList => {
-            deletion_list::confirm(site)?;
+        purge::PurgeCommand::ConfirmList { yes } => {
+            // A concurrent restore must never inherit an answer about different stores.
+            let _lock = up::DownLock::take(site).await?;
+            deletion_list::confirm(site, |effect| {
+                let stdin = io::stdin();
+                if !yes && stdin.is_terminal() {
+                    return stdin::confirm(
+                        effect,
+                        ["go on with it", "confirmed"],
+                        stdin.lock(),
+                        io::stderr(),
+                    );
+                }
+                print(effect);
+                anyhow::ensure!(
+                    yes,
+                    "nothing confirmed: pass `--yes` without a terminal to ask on"
+                );
+                Ok(())
+            })?;
             print(
-                "The next start goes on with the list as it is; start scry with `scry up` or its service.\n",
+                "confirmed for the list as it is now; start scry with `scry up` or its service\n",
             );
         }
     }

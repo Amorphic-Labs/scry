@@ -640,7 +640,8 @@ pub struct Listeners {
     pub open_feeds: watch::Sender<usize>,
     /// The deleted sessions, which the agent leaves out of what it sends.
     pub deleted_sessions: Arc<DeletedSessions>,
-    /// A restore still has both previous stores set aside for undo.
+    /// The stores are a restored backup's that scry hasn't served yet, so it serves them only once
+    /// no deleted session is left in them.
     pub restore_pending: bool,
     /// The files and folders the agent of this process can't read, which it keeps current.
     pub unread_paths: UnreadPaths,

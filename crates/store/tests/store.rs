@@ -1597,6 +1597,51 @@ async fn a_database_set_aside_comes_back_until_it_is_dropped() {
     assert_eq!(mark().await, "third");
 }
 
+// What a restored database waits for is found from any state folder, and leaves with the database
+// when what the restore replaced comes back.
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_note_stays_with_its_database_until_it_is_taken_off() {
+    let database = DedicatedDatabase::new("noted");
+    let config = postgres_config();
+    let create = async || {
+        drop(
+            Postgres::connect(&config, (*database).clone())
+                .await
+                .expect("creates the database"),
+        );
+    };
+    let write = async |note| {
+        Postgres::write_note(&config, &database, note)
+            .await
+            .expect("writes the note");
+    };
+    let read = async || {
+        Postgres::read_note(&config, &database)
+            .await
+            .expect("reads the note")
+    };
+    assert_eq!(read().await, None, "no database");
+    create().await;
+    assert_eq!(read().await, None);
+    let note = r#"{"it's":"\\ noted"}"#;
+    write(Some(note)).await;
+    assert_eq!(read().await.as_deref(), Some(note));
+
+    Postgres::set_aside(&config, &database)
+        .await
+        .expect("sets it aside");
+    create().await;
+    assert_eq!(read().await, None, "it went with the database");
+    write(Some("restored")).await;
+    Postgres::put_back(&config, &database)
+        .await
+        .expect("puts it back");
+    assert_eq!(read().await.as_deref(), Some(note));
+    write(None).await;
+    assert_eq!(read().await, None);
+}
+
 // A migration written on a branch that merged after a later-named one still applies.
 #[tokio::test]
 #[ignore = "needs the services"]

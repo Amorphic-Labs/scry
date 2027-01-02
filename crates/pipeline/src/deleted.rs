@@ -1,7 +1,7 @@
 //! The list of deleted sessions: a file outside the stores and their backups, which capture,
 //! normalizing and a restore follow, so a deleted session stays deleted.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -131,24 +131,28 @@ pub struct ListReceipt {
     pub session_count: usize,
     bytes: usize,
     sha256: Sha256Hash,
-    /// The hash of the deleted sessions' ids, in their order.
+    /// The hash of the deleted sessions' ids and causes, in id order.
     sessions: Sha256Hash,
 }
 
 impl ListReceipt {
     /// Whether the sessions of `listed` and `more` are the ones that were deleted.
     pub fn is_met_by(&self, listed: &Listed, more: &[DeletedSession]) -> bool {
-        let sessions: BTreeSet<SessionId> = (listed.sessions.keys().copied())
-            .chain(more.iter().map(|deleted| deleted.session_id))
+        let sessions: BTreeMap<_, _> = listed
+            .sessions()
+            .chain(more)
+            .map(|deleted| (deleted.session_id, deleted))
             .collect();
-        hash_ids(&sessions) == self.sessions
+        hash_deletions(sessions.into_values()) == self.sessions
     }
 }
 
-fn hash_ids<'a>(sessions: impl IntoIterator<Item = &'a SessionId>) -> Sha256Hash {
+fn hash_deletions<'a>(sessions: impl IntoIterator<Item = &'a DeletedSession>) -> Sha256Hash {
     let mut hasher = Sha256::new();
     for session in sessions {
-        hasher.update(session.as_bytes());
+        hasher.update(session.session_id.as_bytes());
+        // Only an expiry may be taken back when the file changes.
+        hasher.update([u8::from(session.cause == DeletionCause::Expired)]);
     }
     Sha256Hash::from_bytes(hasher.finalize().into())
 }
@@ -361,6 +365,14 @@ impl DeletedSessions {
             let journal = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
             journal.bytes
         };
+        self.holds_prefix(receipt, written)
+    }
+
+    fn holds_prefix(
+        &self,
+        receipt: &ListReceipt,
+        written: usize,
+    ) -> Result<bool, DeletedSessionsError> {
         if receipt.bytes > written {
             return Ok(false);
         }
@@ -482,12 +494,36 @@ impl DeletedSessions {
                 .map(|(number, change)| Line { number, change })
                 .collect()
         };
+        // A conflicting witness stays, since it proves a loss.
+        let witness = match self.witness() {
+            Some(ListWitness { receipt, .. })
+                if receipt.sha256 != journal.sha256()
+                    && !self.holds_prefix(&receipt, journal.bytes)? =>
+            {
+                None
+            }
+            witness => witness,
+        };
+        let changed = self.append(&mut journal, lines)?;
+        // It can also be behind a list that didn't change now, after a write of it failed.
+        if let Some(witness) = witness.filter(|last| last.receipt.sha256 != journal.sha256()) {
+            self.renew_witness(ListWitness {
+                receipt: journal.receipt(&self.listed.borrow()),
+                ..witness
+            })?;
+        }
+        drop(journal);
+        Ok(changed)
+    }
+
+    fn append(
+        &self,
+        journal: &mut Journal,
+        lines: Vec<Line>,
+    ) -> Result<bool, DeletedSessionsError> {
         if lines.is_empty() {
             return Ok(false);
         }
-        // One that says otherwise is left as it is, since it may be all that shows a loss.
-        let before = journal.receipt(&self.listed.borrow());
-        let witness = self.witness().filter(|witness| witness.receipt == before);
         if let Some(path) = &self.path {
             journal
                 .append(path, &lines)
@@ -501,16 +537,7 @@ impl DeletedSessions {
                 listed.apply(line);
             }
         });
-        // After the change is whole on disk: a witness ahead of its list would say that it lost one.
-        let witnessed = witness.map_or(Ok(()), |witness| {
-            self.renew_witness(ListWitness {
-                receipt: journal.receipt(&self.listed.borrow()),
-                ..witness
-            })
-        });
-        // Publish before another writer takes the next number.
-        drop(journal);
-        witnessed.map(|()| true)
+        Ok(true)
     }
 }
 
@@ -562,13 +589,17 @@ impl Journal {
         }))
     }
 
+    fn sha256(&self) -> Sha256Hash {
+        Sha256Hash::from_bytes(self.digest.clone().finalize().into())
+    }
+
     fn receipt(&self, listed: &Listed) -> ListReceipt {
         ListReceipt {
             last_number: listed.last_number,
             session_count: listed.sessions.len(),
             bytes: self.bytes,
-            sha256: Sha256Hash::from_bytes(self.digest.clone().finalize().into()),
-            sessions: hash_ids(listed.sessions.keys()),
+            sha256: self.sha256(),
+            sessions: hash_deletions(listed.sessions()),
         }
     }
 
@@ -825,10 +856,16 @@ mod tests {
         assert!(list.add(deleted(1, true)).is_err());
         fs::remove_dir(blocked).expect("unblocks it");
         list.add(deleted(1, true)).expect("is deleted already");
+        assert_eq!(
+            list.witness().expect("a witness").receipt,
+            list.receipt(),
+            "retry also finishes the witness"
+        );
         list.add(deleted(2, true)).expect("takes the next number");
         let read = DeletedSessions::load(path).expect("reads");
         assert_eq!(read.listed().sessions().count(), 2);
         let receipt = read.witness().expect("a witness").receipt;
+        assert_eq!(receipt.last_number, 2);
         assert!(read.holds(&receipt).expect("reads"));
     }
 
@@ -842,6 +879,17 @@ mod tests {
         assert!(list.take_back(session(1), DateTime::UNIX_EPOCH).is_err());
         let read = DeletedSessions::load(path).unwrap();
         assert_eq!(read.listed().get(session(1)), Some(&deleted(1, true)));
+    }
+
+    #[test]
+    fn a_lost_override_of_expiry_cannot_let_a_persons_deletion_resume() {
+        let list = DeletedSessions::default();
+        let mut expired = deleted(1, true);
+        expired.cause = DeletionCause::Expired;
+        list.add(expired).expect("expires");
+        let older = list.listed().clone();
+        list.add(deleted(1, true)).expect("a person deletes it");
+        assert!(!list.receipt().is_met_by(&older, &[]));
     }
 
     #[test]
