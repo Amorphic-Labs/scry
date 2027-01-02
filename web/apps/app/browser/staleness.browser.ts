@@ -77,9 +77,14 @@ test("on a narrow screen the sticky pipeline tabs stay below a wrapped warning",
   const tabs = page.getByRole("navigation", { name: "Pipeline health tabs" });
   await expect(line.getByText(/Figures from/u)).toBeVisible();
   await expect(tabs).toBeVisible();
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  // The tab contents can grow after the navigation is already visible.
   await expect
-    .poll(async () => tabs.evaluate((element) => element.getBoundingClientRect().top))
+    .poll(() =>
+      tabs.evaluate((element) => {
+        window.scrollTo(0, document.body.scrollHeight);
+        return element.getBoundingClientRect().top;
+      }),
+    )
     .toBe(await line.evaluate((element) => element.getBoundingClientRect().bottom));
 });
 
@@ -98,9 +103,11 @@ for (const route of [...STATIC_ROUTES, ...PARAMETER_ROUTES]) {
     );
     const warning = page.getByText("scry stopped answering.", { exact: true });
     await expect(warning).toHaveCount(0);
-    await page.clock.fastForward(5000);
-    expect(await warning.isVisible()).toBe(true);
+    // Stop the clock at the deadline. React can commit the due update, but a late timer cannot fire.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5000);
+    await expect(warning).toBeVisible();
     await expect(page.getByText(/Figures from \d\d:\d\d:\d\d \(\d+ s ago\)/u)).toBeInViewport();
+    await page.clock.resume();
     release();
     await expect(warning).toHaveCount(0, { timeout: 10_000 });
   });
