@@ -13,6 +13,7 @@ const { chromium } = createRequire(resolve("web/apps/app/package.json"))("@playw
 const tag = process.argv[2];
 const alpha = tag === "v0.1.0-alpha.2";
 const migrations = read(".context/migrations").trim();
+const builtins = JSON.parse(read("web/apps/app/dev-data/catalog/monitors.json"));
 const candidate = resolve("target/debug/scry");
 const release = resolve(".context/scry");
 const start = "2026-08-20T00:00:00Z";
@@ -197,8 +198,10 @@ async function run(browser, scenario) {
     const detail = "sessions/" + named;
     assert.equal((await api(detail)).session.title, "Rename the helper");
     const { monitors } = await api("monitors");
-    for (const monitor of [settings.custom, settings.builtin]) {
-      assert.deepEqual(monitors.find(m => m.id === monitor.id), monitor);
+    // A migration can install a new definition without updating existing tenants.
+    const defaults = binary === candidate ? builtins.filter(m => m.id !== settings.builtin.id) : [];
+    for (const monitor of [settings.custom, settings.builtin, ...defaults]) {
+      assert.deepEqual(monitors.find(m => m.id === monitor.id), monitor, monitor.name);
     }
     for (const [path, row] of [["prices", settings.price], ["model-aliases", settings.alias]]) {
       const page = await api(path + "?page_token=" + row.id + "&limit=1");
@@ -299,8 +302,8 @@ async function run(browser, scenario) {
     }
     // A release with no changed normalizer can have no automatic replay.
     if (!alpha && !(await newReplays()).length) cli("replay", "--all");
+    let partial;
     if (crash === "replay") {
-      let partial;
       await until("partial replay", async () => {
         partial = (await newReplays()).find(r => r.steps_done > 0 && r.steps_done < r.steps_total && !r.ended_at);
         return partial;
@@ -312,7 +315,11 @@ async function run(browser, scenario) {
     }
     await until("version replay", async () => {
       const runs = await newReplays();
-      return runs.some(r => r.steps_done > 0) && runs.every(r => r.ended_at);
+      if (!runs.some(r => r.steps_done > 0) || runs.some(r => !r.ended_at)) return false;
+      for (const run of runs) assert.equal(run.steps_done, run.steps_total, run.id);
+      // A second run finishing must not hide a lost run or dropped pending steps.
+      if (partial) assert.equal(runs.find(r => r.id === partial.id)?.steps_done, partial.steps_total);
+      return true;
     });
     time("replay complete");
     await verify(expected);
