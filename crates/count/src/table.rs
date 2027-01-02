@@ -294,7 +294,9 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
     let mut builder = Builder {
         prices,
         session: list.session,
-        cells: Vec::new(),
+        // Most short sessions fit in one quarter. The default first allocation
+        // reserves four full sets of prices and counters for each of them.
+        cells: Vec::with_capacity(1),
     };
     let mut marks = decisions.marks;
     for (i, row) in list.calls.iter().enumerate() {
