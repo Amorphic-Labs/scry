@@ -152,12 +152,37 @@ impl Site {
         assert!(down.status.success(), "scry down failed:\n{}", text(&down));
     }
 
-    /// Polls `done` every half second for up to two minutes, failing with `scry up`'s log.
+    /// Polls `done` every half second for up to two minutes, failing with [`Self::report`].
     fn wait_for(&self, what: &str, done: impl FnMut() -> bool) {
-        if !poll(done) {
-            let log = fs::read_to_string(self.dir.path().join("up.log")).unwrap_or_default();
-            panic!("timed out waiting until {what}; scry up logged:\n{log}");
-        }
+        assert!(
+            poll(done),
+            "timed out waiting until {what}; {}",
+            self.report()
+        );
+    }
+
+    /// What a failed wait says of the site: each link queue entry left, oldest first, and `scry
+    /// up`'s log, which names the units that failed to link.
+    fn report(&self) -> String {
+        let database =
+            DatabaseName::for_target(&Target::Worktree(self.slug.parse().expect("a valid slug")));
+        let queue = Command::new("docker")
+            .args(["exec", "scry-dev-postgres-1", "psql", "-U", "scry", "-d"])
+            .arg(database.as_str())
+            .args([
+                "-c",
+                "SELECT linker, unit_kind, encode(unit, 'hex') AS unit, \
+                    encode(session, 'hex') AS session, pass, ended, generation, \
+                    now() - first_seen_at AS queued_for, now() - last_seen_at AS unchanged_for \
+                 FROM link_queue ORDER BY first_seen_at, generation",
+            ])
+            .output()
+            .expect("runs psql");
+        let log = fs::read_to_string(self.dir.path().join("up.log")).unwrap_or_default();
+        format!(
+            "the link queue holds:\n{}scry up logged:\n{log}",
+            text(&queue)
+        )
     }
 
     /// The `Authorization` header that signs this site's requests in, with the key
@@ -257,8 +282,8 @@ impl Site {
                 observed = self.tokens_in(range);
                 &observed == expected
             }),
-            "timed out waiting for fixture totals; expected: {expected:#?}; last observed: {observed:#?}; scry up logged:\n{}",
-            fs::read_to_string(self.dir.path().join("up.log")).unwrap_or_default()
+            "timed out waiting for fixture totals; expected: {expected:#?}; last observed: {observed:#?}; {}",
+            self.report()
         );
     }
 
@@ -958,7 +983,8 @@ fn assert_fixture_surfaces(
             unlinked = site.api(&unlinked_rows);
             is_caught_up(&lag) && links["units_queued"] == 0 && unlinked["series"] == json!([])
         }),
-        "fixture links unsettled: lag {lag}, links {links}, unlinked {unlinked}"
+        "fixture links unsettled: lag {lag}, links {links}, unlinked {unlinked}; {}",
+        site.report()
     );
     // Every try's usage span links to its own call, in each unit's current links
     // (`current_links_sql`'s newest-batch rule).
