@@ -1341,9 +1341,19 @@ async fn a_restart_cancels_a_pending_rewrite_that_would_move_raw_positions() {
         .expect("leaves the old rewrite pending");
     let pending =
         || super::compaction::mutation_count(&r, "table = 'raw_otel_logs' AND NOT is_done");
-    crate::start_scans(&r.stores, std::slice::from_ref(&v1), &[])
-        .await
-        .expect("prepares the scans");
+    let start = async || {
+        let harnesses = std::slice::from_ref(&v1);
+        let started = crate::start_scans(&r.stores, harnesses, &[]);
+        tokio::time::timeout(Duration::from_secs(60), started)
+            .await
+            .expect("a running server's pass doesn't hold up a start")
+            .expect("prepares the scans");
+    };
+    let held = r.stores.postgres.lock_replay_pass().await.expect("holds");
+    start().await;
+    assert_eq!(pending().await, 1, "the running server waits for it");
+    held.release().await.expect("releases");
+    start().await;
     assert_eq!(pending().await, 0);
     super::compaction::set_merges(&r, "START", &tables).await;
     r.replay(&runner(&v1)).await;

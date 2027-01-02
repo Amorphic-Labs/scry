@@ -1362,9 +1362,10 @@ impl ClickHouse {
         Ok(sharing.into_iter().collect())
     }
 
-    /// Cancels a previous server's pending raw mask mutations before scans or purges read raw.
-    /// Older versions submitted them even when they would change saved positions. The caller
-    /// holds the replay pass's lock, so every such purge was interrupted and will retry.
+    /// Cancels the pending mutations that remove masked raw rows. An earlier version submitted
+    /// them even where they move the surviving rows (`raw_mask_moves_rows`). Hold the
+    /// replay pass's lock ([`Postgres::lock_replay_pass`]): a purge ends only after its
+    /// mutations, so the one that submitted a pending one runs its rewrite again.
     pub async fn cancel_pending_raw_masks(&self) -> Result<(), ClickHouseError> {
         let tables: Vec<_> = RawTable::ALL.iter().map(|table| table.as_str()).collect();
         self.retry_transient(|| {

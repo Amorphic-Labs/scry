@@ -876,6 +876,10 @@ async fn prepare_prices(stores: &Stores, local: TenantId) -> Result<(), ServerEr
         .map_err(ServerError::ReloadPrices)
 }
 
+/// How long a start waits for the replay pass's lock, which a server that is stopping gives up at
+/// once, before it leaves the pending raw rewrites to the running server that holds it.
+const PASS_LOCK_WAIT: Duration = Duration::from_secs(5);
+
 /// Prepares the scans of `harnesses` and `connectors`. One whose normalizers' versions changed, or
 /// whose scan is new, gets a run that replays its history, and a new scan starts at its table's
 /// head; then the old cursors retire with every other stale one. A stream no harness reads loses
@@ -885,19 +889,18 @@ async fn start_scans(
     harnesses: &[Arc<dyn Harness>],
     connectors: &[Box<dyn Connector>],
 ) -> Result<(), ServerError> {
-    // Only cancel a stopped server's mutations. A live pass could otherwise mistake a
-    // cancelled mutation for a completed purge.
-    let held = stores
-        .postgres
-        .lock_replay_pass()
-        .await
-        .map_err(ServerError::HoldReplayPass)?;
-    stores
-        .clickhouse
-        .cancel_pending_raw_masks()
-        .await
-        .map_err(ServerError::CancelRawRewrites)?;
-    held.release().await.map_err(ServerError::HoldReplayPass)?;
+    // Only a stopped server's: a running one would take its cancelled mutation for a finished one.
+    // It holds the lock while it rewrites, perhaps for minutes, and this start needn't wait.
+    if let Ok(held) = tokio::time::timeout(PASS_LOCK_WAIT, stores.postgres.lock_replay_pass()).await
+    {
+        let held = held.map_err(ServerError::HoldReplayPass)?;
+        stores
+            .clickhouse
+            .cancel_pending_raw_masks()
+            .await
+            .map_err(ServerError::CancelRawRewrites)?;
+        held.release().await.map_err(ServerError::HoldReplayPass)?;
+    }
     let heads = stores
         .clickhouse
         .read_heads()
