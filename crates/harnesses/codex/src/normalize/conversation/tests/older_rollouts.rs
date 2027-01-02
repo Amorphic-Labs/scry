@@ -1210,6 +1210,35 @@ fn a_reordered_total_cannot_split_off_recorded_reasoning() {
 }
 
 #[test]
+fn a_record_counts_when_the_total_ahead_of_it_is_unreadable() {
+    let total = token_count(5, FIRST, FIRST);
+    let damaged = [
+        // A piece lost between two totals leaves one line with both lines' limits.
+        total.replacen(
+            r#""rate_limits":"#,
+            r#""rate_limits":null,"rate_limits":"#,
+            1,
+        ),
+        total.replacen("2000-01-01T", "2000-01-x1T", 1),
+    ];
+    for line in damaged {
+        assert_ne!(line, total);
+        let lines = [
+            meta(0, "0.180.0", THREAD, None),
+            output(),
+            line,
+            first_record(),
+        ];
+        let mapped = normalize(&records(THREAD, &lines));
+        let [call] = calls(&mapped)[..] else {
+            panic!("one call")
+        };
+        assert_eq!(Counts::of(call), FIRST);
+        assert_eq!(call.header.event_id, call_id(&native("resp-1")).into());
+    }
+}
+
+#[test]
 fn a_record_its_fork_copied_under_a_stepped_clock_counts_once() {
     // The original's total moved ahead of its record, so the total keys the call.
     let original = [

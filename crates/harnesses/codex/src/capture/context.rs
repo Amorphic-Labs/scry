@@ -14,6 +14,8 @@ use scry_schema::{AttributeKey, HarnessVersion, NativeId};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::normalize::conversation::rollout::is_readable;
+
 /// The thread's service tier as of the line, from its latest settings.
 pub(crate) static THREAD_SERVICE_TIER: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.thread_service_tier"));
@@ -76,6 +78,10 @@ static COUNTED_TOTAL: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.count
 /// [`COUNTED_TOTAL`] as the `token_count` that replaces it found it, on that line only.
 pub(crate) static PREVIOUS_TOTAL: LazyLock<AttributeKey> =
     LazyLock::new(|| key("codex.previous_total"));
+
+/// Set on a `token_count` whose total the conversation reader can't read, so it counts no response
+/// there, and the record after it must. The call list may still read it.
+static UNREADABLE_TOTAL: LazyLock<AttributeKey> = LazyLock::new(|| key("codex.unreadable_total"));
 
 /// What stands for the total a fork that copied no line starts from, its parent's, until its own first
 /// one, which can repeat it. Any other fork copied its parent's totals, if there were any.
@@ -313,13 +319,19 @@ impl UsageRecord {
     }
 }
 
+/// The reading before the latest line's total, when the conversation reader can read that line.
+fn before_readable_total(ctx: &FileContext) -> Option<Reading> {
+    if ctx.get(&UNREADABLE_TOTAL).is_some() {
+        return None;
+    }
+    ctx.get(&PREVIOUS_TOTAL)?.parse().ok()
+}
+
 /// A record already in the file can name the response on the preceding total. The total
 /// still keys the row, so an earlier read that ended there counts the same call.
 pub(crate) fn prefer_record(ctx: &mut FileContext, next: &[u8]) {
     if let Ok(ContextLine::TokenUsageRecord(record)) = serde_json::from_slice(next)
-        && let Some(before) = ctx
-            .get(&PREVIOUS_TOTAL)
-            .and_then(|s| s.parse::<Reading>().ok())
+        && let Some(before) = before_readable_total(ctx)
         && let Some(response) = record.covered_by(Some(&before), ctx)
         && serde_json::from_slice::<Written>(next).is_ok()
     {
@@ -472,13 +484,13 @@ pub(crate) fn file_context(_surface: &JsonlTail, line: &[u8], ctx: &mut FileCont
 pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
     // The estimate's `token_count` was the line before; no later line carries its compaction.
     ctx.remove(&COMPACTION_RESPONSE_ID);
-    let before = ctx
-        .get(&PREVIOUS_TOTAL)
-        .and_then(|text| text.parse::<Reading>().ok());
+    let before = before_readable_total(ctx);
     ctx.remove(&PREVIOUS_TOTAL);
+    ctx.remove(&UNREADABLE_TOTAL);
     let first_line_thread = ctx.get(&FIRST_LINE_THREAD).map(str::to_owned);
     ctx.remove(&FIRST_LINE_THREAD);
     end_copy_at_pause(line, ctx);
+    let bytes = line;
     let Some((line, written)) = context_line(line, ctx) else {
         return;
     };
@@ -554,6 +566,9 @@ pub(crate) fn update_context(line: &[u8], ctx: &mut FileContext) {
         ContextLine::EventMsg(ContextEvent::TokenCount { info }) => {
             if let Some((total, last)) = info.and_then(TokenInfo::readings) {
                 read_total(&total, Some(&last), written, ctx);
+                if ctx.get(&PREVIOUS_TOTAL).is_some() && !is_readable(bytes) {
+                    ctx.set(UNREADABLE_TOTAL.clone(), "true".to_owned());
+                }
             }
             let pending = ctx.get(&PENDING_COMPACTION_RESPONSE_ID).map(str::to_owned);
             ctx.remove(&PENDING_COMPACTION_RESPONSE_ID);

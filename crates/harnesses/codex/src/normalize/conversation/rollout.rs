@@ -680,6 +680,12 @@ fn parse_line(raw: &RawRecord, body: &str) -> Result<(Stamp, Item), MapOutcome> 
     Ok((stamp, item))
 }
 
+/// Whether a line of a kind this module reads parses here.
+pub(crate) fn is_readable(line: &[u8]) -> bool {
+    let body = String::from_utf8_lossy(line);
+    serde_json::from_str::<Stamp>(&body).is_ok() && serde_json::from_str::<Item>(&body).is_ok()
+}
+
 /// Whether `body` is the `session_meta` line of thread `thread`, read from its `type` and
 /// `payload.id` alone, so a line whose other fields don't parse still tells.
 fn is_meta_of(body: &str, thread: &str) -> bool {

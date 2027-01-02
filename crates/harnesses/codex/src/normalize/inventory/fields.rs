@@ -174,6 +174,10 @@ const FILE_CONTEXT: &[Field] = &[
         "the running total before this `token_count`'s, which what it adds is counted from",
     ),
     Field::dropped(
+        "resource.codex.unreadable_total",
+        "whether this `token_count` is damaged, so the usage record after it writes the call",
+    ),
+    Field::dropped(
         "resource.codex.in_forwarded_review",
         "whether a `token_count` here is a reviewer's, whose own rollout holds it",
     ),
