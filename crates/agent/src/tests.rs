@@ -1454,6 +1454,30 @@ async fn a_busy_answer_to_a_held_file_neither_stalls_the_rest_nor_counts() {
 }
 
 #[tokio::test]
+async fn a_second_agent_does_not_start_on_the_same_state_folder() {
+    let state = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_collector, address) = Collector::start(Mode::Accept).await;
+    let first = Agent::start(address, state.path(), home.path()).await;
+    let bind = || TcpListener::bind("127.0.0.1:0");
+    let listeners = Listeners {
+        grpc: bind().await.expect("binds"),
+        http: bind().await.expect("binds"),
+        hook: bind().await.expect("binds"),
+    };
+    let harness = TestHarness::new();
+    let runtime = Agent::runtime(address, state.path(), home.path(), harness, Vec::new());
+    let second = start(runtime, listeners, &CancellationToken::new()).await;
+    assert!(matches!(second, Err(StateError::InUse(path)) if path == state.path()));
+    // The lock ends with the agent.
+    first.stop().await;
+    Agent::start(address, state.path(), home.path())
+        .await
+        .stop()
+        .await;
+}
+
+#[tokio::test]
 async fn a_restart_resends_exactly_what_was_not_acknowledged() {
     let state = tempfile::tempdir().expect("tempdir");
     let home = tempfile::tempdir().expect("tempdir");

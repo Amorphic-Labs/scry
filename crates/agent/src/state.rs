@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs::TryLockError;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -20,6 +21,9 @@ pub(crate) const CURSOR_FILE: &str = "agent-cursors.json";
 /// The state folder or a file in it couldn't be used.
 #[derive(Debug, Error)]
 pub enum StateError {
+    /// Another agent runs on the state folder.
+    #[error("another agent uses the state folder {0}")]
+    InUse(PathBuf),
     /// A file couldn't be read.
     #[error("cannot read {path}")]
     Read {
@@ -58,9 +62,34 @@ pub enum StateError {
     },
 }
 
+/// Creates the state folder and keeps every other agent off it until the returned file closes:
+/// two would overwrite each other's cursors. Every start runs this first.
+pub(crate) async fn lock(state_dir: &Path) -> Result<std::fs::File, StateError> {
+    let write_error = |source| StateError::Write {
+        path: state_dir.to_owned(),
+        source,
+    };
+    tokio::fs::create_dir_all(state_dir)
+        .await
+        .map_err(write_error)?;
+    let folder = tokio::fs::File::open(state_dir)
+        .await
+        .map_err(write_error)?;
+    let folder = folder.into_std().await;
+    match folder.try_lock() {
+        Err(TryLockError::WouldBlock) => Err(StateError::InUse(state_dir.to_owned())),
+        Err(TryLockError::Error(error)) => {
+            // A network file system may have no locks. The agent ran there before there was one.
+            debug!(path = %state_dir.display(), %error, "the state folder isn't locked");
+            Ok(folder)
+        }
+        Ok(()) => Ok(folder),
+    }
+}
+
 /// Reads the host id the agent generated on its first start, or creates the state folder and
-/// generates and writes one now. Every start runs this before any save, and nothing else creates
-/// the folder.
+/// generates and writes one now. Every start runs this before any save, and only it and [`lock`]
+/// create the folder.
 pub(crate) async fn ensure_host_id(state_dir: &Path) -> Result<HostId, StateError> {
     let path = state_dir.join(HOST_ID_FILE);
     match tokio::fs::read_to_string(&path).await {

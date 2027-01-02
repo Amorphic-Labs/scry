@@ -210,6 +210,7 @@ pub async fn start(
 
     // Load the host id and the acknowledged cursors, and guard the state disk; once running, the
     // first task to fail stops the rest.
+    let state_lock = state::lock(&state_dir).await?;
     let host = state::ensure_host_id(&state_dir).await?;
     let cursors = CursorFile::load(&state_dir).await?;
     let cancel = cancel.child_token();
@@ -265,6 +266,7 @@ pub async fn start(
     tasks.spawn(serving.instrument(debug_span!("hook")));
 
     Ok(Receiving {
+        state_lock,
         states,
         delivery_notice: Arc::default(),
         unread_paths: UnreadPaths::default(),
@@ -292,6 +294,8 @@ pub async fn start(
 /// to start the rest.
 #[must_use = "dropping it stops the receivers"]
 pub struct Receiving {
+    /// Held until the agent ends.
+    state_lock: std::fs::File,
     states: Arc<SessionStates>,
     delivery_notice: Arc<Notify>,
     unread_paths: UnreadPaths,
@@ -389,6 +393,7 @@ impl Receiving {
         pacing: Pacing,
     ) -> Result<(), AgentError> {
         let Self {
+            state_lock: _state_lock,
             states,
             agent,
             harnesses,
