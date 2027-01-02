@@ -588,7 +588,10 @@ struct SupplementModel {
     // Read by people auditing the file; the seed doesn't store them.
     #[expect(dead_code, reason = "the citation is for the file's reader")]
     source: String,
-    #[expect(dead_code, reason = "the citation is for the file's reader")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests check the latest citation date")
+    )]
     read_on: NaiveDate,
     effective_from: Option<NaiveDate>,
     #[serde(default)]
