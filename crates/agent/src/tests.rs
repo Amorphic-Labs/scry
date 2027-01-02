@@ -44,7 +44,7 @@ use opentelemetry_proto::tonic::resource::v1::Resource;
 use opentelemetry_proto::tonic::trace::v1::span::Event;
 use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span};
 use prost::Message;
-use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+use rustix::fs::{AtFlags, CWD, RenameFlags, StatxFlags, renameat_with, statx};
 use scry_pipeline::{
     AgentCursor, Captured, Connector, DatabaseCursor, Detection, FileContext, FileFingerprint,
     Harness, HarnessDef, HookSurface, HostContext, JsonlTail, Linker, NativeIds, Normalizer,
@@ -73,6 +73,8 @@ use crate::report::{Counts, OtlpSignal, ValuesByRule};
 use crate::spool::POLL;
 use crate::state::CURSOR_FILE;
 use crate::tail::Line;
+
+mod readings;
 
 pub(crate) const TENANT: &str = "0b1d6f5e-3c2a-4f7b-9e8d-1a2b3c4d5e6f";
 /// The harness-owned file context key `TestHarness` sets.
@@ -2661,6 +2663,7 @@ async fn acknowledged_cursors_wait_out_the_save_interval_unless_one_moves_back_o
             end,
             body: end.to_string().into_bytes(),
             context: FileContext::default(),
+            reading: None,
             read_at_unix_nanos: 1,
         };
         tailed.send(line).await.expect("delivering");

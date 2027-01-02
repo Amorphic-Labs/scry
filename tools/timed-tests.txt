@@ -13,6 +13,7 @@ crates/agent/src/tests.rs | observe the held record across a full spool scan int
 crates/agent/src/tests.rs | measure a full idle interval without premature delivery. | tokio::time::sleep(Duration::from_secs(1)).await;
 crates/agent/src/tests.rs | keep the blocking pool occupied past the forwarding deadline. | let keep_busy = || std::thread::sleep(DEADLINE + Duration::from_secs(5));
 crates/agent/src/tests.rs | observe the refusal across a full spool scan interval. | tokio::time::sleep(POLL + Duration::from_millis(500)).await;
+crates/agent/src/tests/readings.rs | poll the acknowledged file offset within the bound. | tokio::time::sleep(Duration::from_millis(50)).await;
 crates/cli/src/hook.rs | keep the pipe open past the hook deadline. | std::thread::sleep(Duration::from_secs(3));
 crates/cli/src/purge.rs | simulate a slow server response for the request deadline. | tokio::time::sleep(delay).await;
 crates/cli/src/status.rs | simulate the listener latency measured by the probe. | tokio::time::sleep(delay).await;

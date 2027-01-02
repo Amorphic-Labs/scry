@@ -451,11 +451,15 @@ impl Receiving {
         );
         // Register every initial listing before the first snapshot can be published.
         states.start(&mut tasks, &harnesses, &roots, policy, &cancel);
+        // One listing's files at a time: a tailer waits until the delivery noted them.
+        let (left_sink, left) = mpsc::channel(1);
         for tailer in tailers {
-            let tailer = tailer.reporting_to(unread_paths.clone());
+            let tailer = tailer
+                .reporting_to(unread_paths.clone())
+                .reporting_left(left_sink.clone());
             tasks.spawn(tailer.run(cancel.clone()).instrument(debug_span!("tail")));
         }
-        drop(sink);
+        drop((sink, left_sink));
 
         // Each source sends what it captures to a router of its own, so a source waiting on a
         // full delivery queue holds up no other's live records; the spool's reader and the
@@ -502,6 +506,7 @@ impl Receiving {
                 pacing.cursor_save,
                 counts,
             )
+            .hearing_of(left)
             .run(queued, cancel.clone())
             .instrument(debug_span!("deliver")),
         );

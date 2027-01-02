@@ -35,6 +35,8 @@ fn cursor(path: PathBuf) -> FileCursor {
         offset: fs::metadata(&path).unwrap().len(),
         path,
         context: FileContext::default(),
+        reading: None,
+        left: None,
     }
 }
 

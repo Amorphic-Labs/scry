@@ -136,6 +136,8 @@ impl HistoryFile {
                 modified: p.modified,
             }),
             context: previous.map_or_else(FileContext::default, |p| p.context.clone()),
+            reading: None,
+            was_missing: false,
             modified,
             file: None,
             is_finished: false,

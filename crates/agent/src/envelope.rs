@@ -12,7 +12,7 @@ use opentelemetry_proto::tonic::metrics::v1::{Metric, ResourceMetrics, ScopeMetr
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use rustc_hash::FxHashMap;
 use scry_pipeline::envelope::{self, Build};
-use scry_pipeline::{FileContext, Harness, Position, SurfaceSpec};
+use scry_pipeline::{ClosedReading, FileContext, Harness, Position, SurfaceSpec};
 use scry_schema::{HostId, HostName, StreamName, TenantId};
 
 use crate::deliver::Queued;
@@ -208,6 +208,10 @@ impl Envelope {
             FileId::of(line.fingerprint)
                 .map(|file_id| string_attribute(envelope::FILE_ID, &file_id.to_string())),
         );
+        attributes.extend(
+            (line.reading.as_ref())
+                .map(|reading| string_attribute(envelope::READING, &reading.id.to_string())),
+        );
         // The line stays with the delivery until acknowledged, so its body is copied.
         let record = LogRecord {
             time_unix_nano: 0,
@@ -263,6 +267,29 @@ impl Envelope {
             };
             push_record(&mut request, resource, record);
         }
+        request
+    }
+
+    /// A request that says `closed` on stream `scry.agent`, as a log of the time `at_unix_nanos`.
+    pub(crate) fn closed_reading(
+        &self,
+        closed: &ClosedReading,
+        at_unix_nanos: u64,
+    ) -> ExportLogsServiceRequest {
+        let body = serde_json::to_vec(closed).expect(
+            "a reading serializes: its paths are UTF-8, because the tailer skips any other",
+        );
+        let record = LogRecord {
+            time_unix_nano: 0,
+            observed_time_unix_nano: at_unix_nanos,
+            event_name: envelope::READING_CLOSED.to_owned(),
+            body: Some(AnyValue {
+                value: Some(body_value(body)),
+            }),
+            ..LogRecord::default()
+        };
+        let mut request = ExportLogsServiceRequest::default();
+        push_record(&mut request, self.resource(&self.agent_stream), record);
         request
     }
 

@@ -1,10 +1,13 @@
 //! The agent's read positions, kept in one local file per host.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use scry_schema::{AttributeKey, HarnessVersion, StreamName};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 /// Where the agent has read up to in one source. It advances only after the collector
 /// acknowledged every record behind it.
@@ -29,6 +32,99 @@ pub struct FileCursor {
     pub offset: u64,
     /// The context the harness module keeps for the file, as of `offset`.
     pub context: FileContext,
+    /// The reading the offset belongs to, once the file was written anew; `None` in its first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<FileReading>,
+    /// How the file lost its name, if it did: a file that takes the name after that replaces nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
+}
+
+/// How a file lost its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Left {
+    /// It was deleted or moved.
+    Gone,
+    /// Another file took the name, so its records may be replaced: if it comes back, it is read
+    /// again.
+    Replaced,
+}
+
+/// The id of one reading of a file that was written anew, random so no two readings share one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ReadingId(Uuid);
+
+impl ReadingId {
+    /// Wraps a reading's UUID.
+    pub const fn from_uuid(id: Uuid) -> Self {
+        Self(id)
+    }
+}
+
+impl fmt::Display for ReadingId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A reading of a file from its start because the file was written anew.
+///
+/// A file's first reading has none: its host and file id already name its lines, also those an
+/// agent sent before readings had ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileReading {
+    /// What its lines carry as `scry.reading`.
+    pub id: ReadingId,
+    /// When the agent found the file written anew. Every line of an earlier reading was read before.
+    pub began_unix_nanos: u64,
+    /// Every earlier reading the agent knows of.
+    pub replaces: Arc<[ReplacedReading]>,
+    /// Whether the collector acknowledged the reading's [`ClosedReading`].
+    #[serde(default)]
+    pub is_closed: bool,
+}
+
+/// A file as its lines name it. Its path is given only where nothing else names it, so it isn't kept
+/// past its session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineFile {
+    /// By `scry.file_id`.
+    FileId(Box<str>),
+    /// By `scry.file`, on a file system that keeps no birth times.
+    Path(PathBuf),
+}
+
+/// An earlier reading of a file that was written anew, as its lines name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacedReading {
+    /// The file.
+    #[serde(flatten)]
+    pub file: LineFile,
+    /// The `scry.reading` of its lines; `None` for a file's first reading.
+    pub reading: Option<ReadingId>,
+    /// Each of its lines starts before this byte.
+    pub end: u64,
+}
+
+/// What the agent says once the collector acknowledged every line of a file written anew: how
+/// much the reading holds, so the server can tell that it stored all of it, and what it replaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedReading {
+    /// The reading.
+    pub reading: ReadingId,
+    /// The stream of its lines.
+    pub stream: StreamName,
+    /// How many lines it sent, blank lines not counted.
+    pub lines: u64,
+    /// Each of those lines starts before this byte.
+    pub bytes: u64,
+    /// [`FileReading::began_unix_nanos`].
+    pub began_unix_nanos: u64,
+    /// [`FileReading::replaces`].
+    pub replaces: Arc<[ReplacedReading]>,
 }
 
 /// A file's device, inode and birth time.
@@ -163,6 +259,8 @@ mod tests {
                 },
                 offset: 8192,
                 context,
+                reading: None,
+                left: None,
             }),
             AgentCursor::Database(DatabaseCursor {
                 stream: "atuin.history".parse().expect("valid stream"),

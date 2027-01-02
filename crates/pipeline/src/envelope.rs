@@ -72,6 +72,11 @@ pub const LINE: &str = "scry.line";
 /// by; the birth time tells the file from an earlier, deleted one whose inode it reuses. Absent
 /// on a file system that keeps no birth times, where the file has no such identity.
 pub const FILE_ID: &str = "scry.file_id";
+/// Log: the id of the reading a file line belongs to, once its file was written anew
+/// ([`crate::FileReading`]). Absent on a line of a file's first reading.
+pub const READING: &str = "scry.reading";
+/// The event name of the log on [`AGENT_STREAM`] whose body is a [`crate::ClosedReading`].
+pub const READING_CLOSED: &str = "scry.reading_closed";
 /// Log: the row watermark, for database surfaces.
 pub const CURSOR: &str = "scry.cursor";
 /// Resource, log and span: the prefix of one tag per secret match, declared with the data classes.

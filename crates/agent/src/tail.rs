@@ -19,7 +19,7 @@
 //! and give up their handles last, so moved out of its pattern a held file drains through its
 //! handle once released; one without a handle takes the slot of a file that isn't held. A file
 //! that shrinks below its offset, or whose ends no longer hold what was read there, is read again
-//! from 0.
+//! from 0, as a reading of its own ([`reading`]).
 //!
 //! A compressed file (`.zst`, as Codex compresses a rollout untouched for a week) is written
 //! whole and never changes, so each read decodes it from its start, its offsets count
@@ -30,6 +30,7 @@
 
 mod history;
 mod live;
+pub(crate) mod reading;
 
 pub use history::{HistoryLine, HistoryPosition, HistoryRead};
 
@@ -45,9 +46,9 @@ use async_compression::tokio::bufread::ZstdDecoder;
 use rustc_hash::{FxHashMap, FxHashSet};
 use rustix::fs::{AtFlags, CWD, StatxFlags, makedev, statx};
 use scry_pipeline::{
-    FileContext, FileCursor, FileFingerprint, Harness, JsonlTail, Roots, SessionExpiry,
-    SinkClosedError, SurfaceSpec, UnreadPath, UnreadPathReason, UnreadPaths, is_compressed,
-    repaired_line,
+    FileContext, FileCursor, FileFingerprint, FileReading, Harness, JsonlTail, Roots,
+    SessionExpiry, SinkClosedError, SurfaceSpec, UnreadPath, UnreadPathReason, UnreadPaths,
+    is_compressed, repaired_line,
 };
 use scry_schema::{ExtId, StreamName};
 use serde::de::IgnoredAny;
@@ -59,6 +60,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tracing::{Span, debug, instrument};
 
+use self::reading::{LeftFiles, is_after_line, start_of};
 use crate::deliver::Held;
 use crate::state::SavedCursors;
 use crate::{AgentError, SessionStates};
@@ -140,6 +142,8 @@ pub(crate) struct Line {
     pub(crate) body: Vec<u8>,
     /// The file's context after this line.
     pub(crate) context: FileContext,
+    /// The reading it belongs to, once the file was written anew.
+    pub(crate) reading: Option<FileReading>,
     /// When the agent read it.
     pub(crate) read_at_unix_nanos: u64,
 }
@@ -152,6 +156,20 @@ impl Line {
             fingerprint: self.fingerprint,
             offset: self.end,
             context: self.context,
+            reading: self.reading,
+            left: None,
+        }
+    }
+
+    /// The cursor at the start of the line's reading.
+    pub(crate) fn start_cursor(&self) -> FileCursor {
+        FileCursor {
+            path: self.path.clone(),
+            fingerprint: self.fingerprint,
+            offset: 0,
+            context: FileContext::default(),
+            reading: self.reading.clone(),
+            left: None,
         }
     }
 }
@@ -169,6 +187,8 @@ pub(crate) struct Tailer {
     harness: Arc<dyn Harness>,
     surface: JsonlTail,
     root: PathBuf,
+    /// The harness's other surfaces and their roots, where a file may move to.
+    siblings: Arc<[(JsonlTail, PathBuf)]>,
     /// The delivery's acknowledged cursors, kept current, to start each newly listed file from.
     cursors: watch::Receiver<SavedCursors>,
     /// Every listed file, by identity; the order files are drained in is free.
@@ -182,6 +202,10 @@ pub(crate) struct Tailer {
     expiry: Option<SessionExpiry>,
     /// Where each listing puts the paths it couldn't read.
     unread: UnreadPaths,
+    /// Where each listing tells which files lost their names.
+    left: mpsc::Sender<LeftFiles>,
+    /// Whether it listed its files once. The first listing also compares them to the cursors.
+    has_listed: bool,
 }
 
 /// A file being read: its current name and how far it has been read.
@@ -196,9 +220,13 @@ struct Tracked {
     /// End of any unfinished line seen at EOF. Only checks between listings use it.
     partial_end: u64,
     /// The file at the end of this run's last read of it, to tell a rewrite from an append. The
-    /// first change after a restart counts as an append.
+    /// first change after a restart counts as an append when the cursor still stands after a line.
     seen: Option<Seen>,
     context: FileContext,
+    /// The reading its next lines belong to, once it was written anew.
+    reading: Option<FileReading>,
+    /// Whether its name was without a file since the last listing.
+    was_missing: bool,
     /// Its modification time at the last listing, which ranks it for a handle.
     modified: Option<SystemTime>,
     /// Closed when the cap needs it for a more recently modified file.
@@ -210,8 +238,25 @@ struct Tracked {
 }
 
 impl Tracked {
-    /// Starts the file over from its first line, with none of its lines' context.
-    fn rewind(&mut self) {
+    /// Brings the file's name and modification time up to date; returns its old name if it has a new
+    /// one.
+    fn take_name(&mut self, listed: &HistoryFile) -> Option<PathBuf> {
+        self.modified = listed.modified;
+        self.was_missing = false;
+        (self.path != listed.path).then(|| std::mem::replace(&mut self.path, listed.path.clone()))
+    }
+
+    /// Starts the file over from its first line, as `fingerprint` was written anew.
+    fn rewind(&mut self, fingerprint: FileFingerprint) {
+        if is_compressed(&self.path) {
+            self.reset();
+        } else {
+            self.begin_reading(fingerprint, Vec::new());
+        }
+    }
+
+    /// Goes back to the file's first line, with none of its lines' context.
+    fn reset(&mut self) {
         self.offset = 0;
         self.newlines = Some(0);
         self.partial_end = 0;
@@ -219,9 +264,9 @@ impl Tracked {
         self.context = FileContext::default();
     }
 
-    fn observe_len(&mut self, len: u64) {
+    fn observe_len(&mut self, fingerprint: FileFingerprint, len: u64) {
         if len < self.offset {
-            self.rewind();
+            self.rewind(fingerprint);
         }
         if len != self.partial_end {
             self.partial_end = 0;
@@ -231,7 +276,7 @@ impl Tracked {
     /// Whether the file, whose metadata now is `metadata`, may hold a line not read yet.
     fn needs_read(&mut self, metadata: &FileMetadata) -> bool {
         self.modified = metadata.modified;
-        self.observe_len(metadata.len);
+        self.observe_len(metadata.fingerprint, metadata.len);
         metadata.len != self.partial_end && !self.is_current(metadata.len, metadata.modified)
     }
 
@@ -330,6 +375,8 @@ impl Tailer {
             }
         });
         let share = (options.open_files / surfaces.len().max(1)).max(1);
+        // Nothing hears of the files that left before `reporting_left`.
+        let (left, _) = mpsc::channel(1);
         surfaces
             .iter()
             .map(|(harness, surface, root)| Self {
@@ -337,6 +384,13 @@ impl Tailer {
                 harness: Arc::clone(harness),
                 surface: (*surface).clone(),
                 root: root.clone(),
+                siblings: surfaces
+                    .iter()
+                    .filter(|(other, sibling, _)| {
+                        Arc::ptr_eq(other, harness) && !std::ptr::eq(*sibling, *surface)
+                    })
+                    .map(|(_, sibling, root)| ((*sibling).clone(), root.clone()))
+                    .collect(),
                 cursors: cursors.clone(),
                 files: FxHashMap::default(),
                 open_cap: share,
@@ -345,6 +399,8 @@ impl Tailer {
                 expiry: options.expiry,
                 states: Arc::clone(&options.states),
                 unread: UnreadPaths::default(),
+                left: left.clone(),
+                has_listed: false,
             })
             .collect()
     }
@@ -352,6 +408,11 @@ impl Tailer {
     /// The tailer, telling `unread` what each of its listings can't read.
     pub(crate) fn reporting_to(self, unread: UnreadPaths) -> Self {
         Self { unread, ..self }
+    }
+
+    /// The tailer, telling `left` which files each of its listings finds without their names.
+    pub(crate) fn reporting_left(self, left: mpsc::Sender<LeftFiles>) -> Self {
+        Self { left, ..self }
     }
 
     /// Polls until cancelled or until the delivery stops taking lines.
@@ -430,6 +491,10 @@ impl Tailer {
                     return Ok(());
                 }
                 let (fingerprint, tracked) = &mut open[index];
+                let Some(metadata) = metadata else {
+                    tracked.was_missing = true;
+                    continue;
+                };
                 // A rotated file drains under its new name at the next listing.
                 if metadata.fingerprint != **fingerprint {
                     continue;
@@ -468,27 +533,33 @@ impl Tailer {
     /// either. Fails only when the delivery stopped taking lines.
     #[instrument(name = "capture", skip_all, fields(stream = %self.surface.stream))]
     async fn poll(&mut self) -> Result<(), SinkClosedError> {
-        let Some(HistoryFiles {
-            mut listed,
-            present,
-            unreadable,
-            unread,
-        }) = self.listing().await
-        else {
+        let Some(listing) = self.listing().await else {
             return Ok(());
         };
 
         // A file renamed to another listed name keeps its offset under the new name.
         let mut files = std::mem::take(&mut self.files);
-        for entry in &listed {
-            if let Some(tracked) = files.get_mut(&entry.fingerprint) {
-                tracked.modified = entry.modified;
-                tracked.path.clone_from(&entry.path);
+        let mut renamed = FxHashMap::default();
+        for entry in &listing.listed {
+            if let Some(tracked) = files.get_mut(&entry.fingerprint)
+                && let Some(name) = tracked.take_name(entry)
+            {
+                renamed.insert(entry.fingerprint, name);
             }
         }
 
         // Drain the open handles, so a rotated file's last lines go before its successor's.
         let passed_over = self.drain(&mut files).await?;
+
+        // A file that took the name of one that is gone is that one written anew.
+        let mut replaced = self.replaced(&mut files, &renamed, &listing).await;
+        self.has_listed = true;
+        let HistoryFiles {
+            mut listed,
+            present,
+            unreadable,
+            unread,
+        } = listing;
 
         // Forget files no longer listed, except one under a path the listing couldn't read, and
         // a held one with a handle, which drains through it once released, even if released
@@ -530,20 +601,11 @@ impl Tailer {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(_) if self.is_expired(listed.modified) => continue,
                 Entry::Vacant(entry) => {
-                    let (offset, context) = self.start_of(&listed.path, fingerprint, listed.len);
-                    entry.insert(Tracked {
-                        session: None,
-                        path: listed.path,
-                        offset,
-                        newlines: (offset == 0).then_some(0),
-                        partial_end: 0,
-                        seen: None,
-                        context,
-                        modified: listed.modified,
-                        file: None,
-                        is_finished: false,
-                        read_failed: false,
-                    })
+                    let tracked = entry.insert(self.track(&listed));
+                    if let Some(readings) = replaced.remove(&fingerprint) {
+                        tracked.begin_reading(fingerprint, readings);
+                    }
+                    tracked
                 }
             };
             if tracked.is_finished {
@@ -651,14 +713,36 @@ impl Tailer {
     /// Where the newly listed file `fingerprint` at `path` starts: its acknowledged cursor
     /// when the cursor is within its length or the file is compressed, else 0. A file moved here
     /// from another surface mid-run resends the lines read there but not yet acknowledged;
-    /// `event_id` drops them.
-    fn start_of(&self, path: &Path, fingerprint: FileFingerprint, len: u64) -> (u64, FileContext) {
-        match self.cursors.borrow().get(path, fingerprint) {
-            // A compressed file's cursor counts decompressed bytes, which its read checks.
-            Some(cursor) if cursor.offset <= len || is_compressed(path) => {
-                (cursor.offset, cursor.context.clone())
-            }
-            _ => (0, FileContext::default()),
+    /// `event_id` drops them. Also the reading its lines belong to: a new one for a file that is
+    /// shorter than its cursor, and for one whose reading wasn't closed, so that an id never names
+    /// what was read before and after a rewrite nobody saw.
+    fn start_of(
+        &self,
+        path: &Path,
+        fingerprint: FileFingerprint,
+        len: u64,
+    ) -> (u64, FileContext, Option<FileReading>) {
+        start_of(&self.cursors.borrow(), path, fingerprint, len)
+    }
+
+    /// The newly `listed` file, from where it starts.
+    fn track(&self, listed: &HistoryFile) -> Tracked {
+        let (offset, context, reading) =
+            self.start_of(&listed.path, listed.fingerprint, listed.len);
+        Tracked {
+            session: None,
+            path: listed.path.clone(),
+            offset,
+            newlines: (offset == 0).then_some(0),
+            partial_end: 0,
+            seen: None,
+            context,
+            reading,
+            was_missing: false,
+            modified: listed.modified,
+            file: None,
+            is_finished: false,
+            read_failed: false,
         }
     }
 
@@ -733,7 +817,7 @@ impl FileReader<'_> {
         let metadata = file.metadata().await?;
         let len = metadata.len();
         tracked.modified = metadata.modified().ok();
-        tracked.observe_len(len);
+        tracked.observe_len(fingerprint, len);
         if tracked.is_current(len, tracked.modified) {
             if let Destination::Live(tailer) = self.destination {
                 tailer.observe(fingerprint, tracked, len);
@@ -741,11 +825,13 @@ impl FileReader<'_> {
             return Ok(ReadStop::End);
         }
         let mut sample = sample_before(file, tracked.offset).await?;
-        if tracked
-            .seen
-            .is_some_and(|seen| seen.sample != hash_of(&sample))
-        {
-            tracked.rewind();
+        let is_same = match tracked.seen {
+            Some(seen) => seen.sample == hash_of(&sample),
+            // A cursor saves no sample. A rewrite that holds a line's end just there isn't noticed.
+            None => is_after_line(&sample, file).await?,
+        };
+        if !is_same {
+            tracked.rewind(fingerprint);
             sample.clear();
         }
         match &mut self.destination {
@@ -817,7 +903,7 @@ impl FileReader<'_> {
         let mut decoded = BufReader::new(decoder);
         let skipped = Skipped::read(&mut decoded, tracked.offset).await?;
         if skipped.bytes < tracked.offset {
-            tracked.rewind();
+            tracked.rewind(fingerprint);
             return Ok(ReadStop::End);
         }
         tracked.newlines = Some(skipped.newlines);
@@ -938,6 +1024,7 @@ impl FileReader<'_> {
                     // Each line carries its own context so its cursor needs nothing else; a
                     // context is a version and a few short keys.
                     context: tracked.context.clone(),
+                    reading: tracked.reading.clone(),
                     read_at_unix_nanos,
                 };
                 tailer.sink.send(line).await.map_err(|_| SinkClosedError)?;
@@ -1346,13 +1433,43 @@ fn link_target(path: &Path, root: &Path) -> io::Result<LinkTarget> {
     Ok(LinkTarget::Inside(file_type))
 }
 
-/// The metadata of each of `files` still at its path, by the index beside it. All are read in one
-/// blocking task: one for each would wake a thread of the blocking pool every time.
-async fn stat_all(files: Vec<(usize, PathBuf)>) -> Vec<(usize, FileMetadata)> {
+/// Whether the file `fingerprint` is still at `path` and holds no line after `offset`.
+pub(crate) async fn is_read_whole(
+    path: PathBuf,
+    fingerprint: FileFingerprint,
+    offset: u64,
+) -> bool {
+    let read = tokio::task::spawn_blocking(move || {
+        use std::io::{BufRead as _, Seek as _};
+        let file = std::fs::File::open(&path)?;
+        if FileMetadata::of_open(&file)?.fingerprint != fingerprint {
+            return Ok(false);
+        }
+        let mut rest = std::io::BufReader::new(file);
+        rest.seek(SeekFrom::Start(offset))?;
+        // The blank lines at a file's end are never sent.
+        loop {
+            let bytes = rest.fill_buf()?;
+            let blank = bytes.iter().take_while(|&&byte| byte == b'\n').count();
+            if blank == 0 {
+                return io::Result::Ok(bytes.is_empty());
+            }
+            rest.consume(blank);
+        }
+    });
+    read.await
+        .expect("reading a file's end doesn't panic")
+        .unwrap_or(false)
+}
+
+/// The metadata of each of `files`, by the index beside it; `None` when none can be read at its
+/// path. All are read in one blocking task: one for each would wake a thread of the blocking pool
+/// every time.
+async fn stat_all(files: Vec<(usize, PathBuf)>) -> Vec<(usize, Option<FileMetadata>)> {
     tokio::task::spawn_blocking(move || {
         files
             .into_iter()
-            .filter_map(|(index, path)| Some((index, FileMetadata::at(&path).ok()?)))
+            .map(|(index, path)| (index, FileMetadata::at(&path).ok()))
             .collect()
     })
     .await
@@ -1370,6 +1487,7 @@ fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 
 #[cfg(test)]
 mod tests {
+    use scry_pipeline::ReplacedReading;
     use scry_schema::HarnessVersion;
 
     use super::*;
@@ -1377,6 +1495,7 @@ mod tests {
 
     mod claude_code;
     mod histories;
+    mod readings;
 
     /// Roots under `home`, with no variable set and no worktree.
     fn roots(home: &Path) -> Roots {
@@ -1712,6 +1831,8 @@ mod tests {
             fingerprint,
             offset: u64::try_from(name.len()).expect("a short name") + 3,
             context: FileContext::default(),
+            reading: None,
+            left: None,
         };
         let same = cursor("same", fingerprint_at(&path("same")));
         // The inode of a deleted file, reused by a new file born later.
@@ -1756,6 +1877,8 @@ mod tests {
             fingerprint: born_fingerprint_at(&file),
             offset: 4,
             context: FileContext::default(),
+            reading: None,
+            left: None,
         };
         std::fs::rename(&file, archive.join("a.jsonl")).expect("moves");
 
@@ -1848,6 +1971,8 @@ mod tests {
                 },
                 offset: 4,
                 context: FileContext::default(),
+                reading: None,
+                left: None,
             };
             let cursors = SavedCursors::from_iter([saved]);
             let (tailer, _lines) = tailer_with(home.path(), &cursors, &held, 64);
@@ -2781,6 +2906,8 @@ mod tests {
                 fingerprint: fingerprint_at(path),
                 offset: 4,
                 context: FileContext::default(),
+                reading: None,
+                left: None,
             })
             .collect();
         let (_held_sender, held) = watch::channel(Held::default());
@@ -3024,6 +3151,8 @@ mod tests {
             fingerprint: fingerprint_at(&compressed),
             offset: size,
             context: FileContext::default(),
+            reading: None,
+            left: None,
         })
         .collect();
         let (_held_sender, held) = watch::channel(Held::default());
@@ -3056,6 +3185,8 @@ mod tests {
                 fingerprint: fingerprint_at(path),
                 offset,
                 context,
+                reading: None,
+                left: None,
             }
         };
         let cursors = [cursor(&resumed, 200), cursor(&longer, 100)]

@@ -29,7 +29,10 @@ mod uncounted;
 mod unread;
 
 pub use calls::{CallReading, CallStream, billing_id, call_tokens};
-pub use cursor::{AgentCursor, DatabaseCursor, FileContext, FileCursor, FileFingerprint};
+pub use cursor::{
+    AgentCursor, ClosedReading, DatabaseCursor, FileContext, FileCursor, FileFingerprint,
+    FileReading, Left, LineFile, ReadingId, ReplacedReading,
+};
 pub use deleted::{DeletedSession, DeletedSessions, DeletedSessionsError, DeletionCause, Listed};
 pub use expiry::{InvalidSessionExpiryError, SessionExpiry};
 pub use failure::message_template;

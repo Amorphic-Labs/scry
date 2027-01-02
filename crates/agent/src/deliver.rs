@@ -29,6 +29,11 @@
 //! memory and a later acknowledgement saves them again. Each failure is counted. A restart
 //! meanwhile resumes from the last saved cursors and sends the lines and database records after
 //! them again, which the normalizers drop as existing.
+//!
+//! A file written anew begins a reading ([`scry_pipeline::FileReading`]). The cursor that names it
+//! is saved before its first line goes out, and once the file holds nothing past what was
+//! acknowledged, one record says so ([`ClosedReading`]). If that record never arrives, the next
+//! start reads the file again, as another reading.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -38,7 +43,7 @@ use std::time::Duration;
 use backon::{ExponentialBuilder, Retryable};
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use rustc_hash::{FxHashMap, FxHashSet};
-use scry_pipeline::{Captured, DatabaseCursor, FileFingerprint};
+use scry_pipeline::{Captured, ClosedReading, DatabaseCursor, FileFingerprint, ReadingId};
 use scry_schema::StreamName;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -52,7 +57,8 @@ use crate::report::Counts;
 use crate::sanitize::{Sanitized, Sanitizer};
 use crate::spool;
 use crate::state::CursorFile;
-use crate::tail::Line;
+use crate::tail::reading::LeftFiles;
+use crate::tail::{Line, is_read_whole, unix_nanos_now};
 
 /// A batch closes at this many records or at 4 MiB of bodies, even before its timer.
 const BATCH_RECORDS: usize = 1000;
@@ -133,6 +139,14 @@ struct HeldFile {
     due: Instant,
 }
 
+/// The last acknowledged line of a reading that isn't closed: its file, and what closes the
+/// reading if nothing follows the line.
+struct ReadEnd {
+    path: PathBuf,
+    fingerprint: FileFingerprint,
+    closed: ClosedReading,
+}
+
 /// Tailed lines or captured records waiting for delivery. A retry or the other queue's batch can
 /// interrupt a wait, so both what was gathered so far and the timers survive cancellation of
 /// `next_batch`.
@@ -174,6 +188,11 @@ pub(crate) struct Delivery {
     /// The failed cursor saves and the values of each request the collector takes, counted for the
     /// agent's report.
     counts: Arc<Counts>,
+    /// What closes each reading begun in this run, counting the lines the collector acknowledged,
+    /// until the reading is closed.
+    open_readings: FxHashMap<ReadingId, ClosedReading>,
+    /// The files the tailers find without their names.
+    left: mpsc::Receiver<LeftFiles>,
 }
 
 impl Delivery {
@@ -212,7 +231,14 @@ impl Delivery {
             saved_at: None,
             save_due: None,
             counts,
+            open_readings: FxHashMap::default(),
+            left: mpsc::channel(1).1,
         }
+    }
+
+    /// The delivery, noting in the cursors which files `left` says lost their names.
+    pub(crate) fn hearing_of(self, left: mpsc::Receiver<LeftFiles>) -> Self {
+        Self { left, ..self }
     }
 
     /// Delivers the tailed lines and the records on `captured` until cancelled or until every
@@ -275,12 +301,19 @@ impl Delivery {
                     }
                     continue;
                 }
+                Some(files) = self.left.recv() => {
+                    self.cursors.mark_left(&files);
+                    self.save_cursors().await;
+                    continue;
+                }
                 batch = self.lines.next_batch(), if lines_open => batch,
             };
             let Some(batch) = batch else {
                 lines_open = false;
                 continue;
             };
+
+            self.begin_readings(&batch).await;
 
             // A held file's lines wait behind its earlier ones, a given-up file's for the next
             // start, which reads them again from its cursor; the rest go now.
@@ -528,8 +561,90 @@ impl Delivery {
         }
     }
 
-    /// Advances and saves the cursors of acknowledged lines.
+    /// Saves each reading that begins in `lines`, before any of them goes out.
+    async fn begin_readings(&mut self, lines: &[Line]) {
+        let mut is_new = false;
+        let mut checked = None;
+        for line in lines {
+            let Some(reading) = &line.reading else {
+                continue;
+            };
+            if checked.replace(reading.id) == Some(reading.id) {
+                continue;
+            }
+            if let Some(reading) = self.cursors.begin(line.start_cursor()) {
+                let closed = ClosedReading {
+                    reading: reading.id,
+                    stream: line.stream.clone(),
+                    lines: 0,
+                    bytes: 0,
+                    began_unix_nanos: reading.began_unix_nanos,
+                    replaces: Arc::clone(&reading.replaces),
+                };
+                self.open_readings.insert(reading.id, closed);
+                // One that lists itself is back after another tailer's took its place, and not all
+                // its lines were counted. Nothing closes it: the next start reads the file again.
+                for id in reading.replaces.iter().filter_map(|old| old.reading) {
+                    self.open_readings.remove(&id);
+                }
+                is_new = true;
+            }
+        }
+        if is_new {
+            self.write_cursors().await;
+        }
+    }
+
+    /// Counts the acknowledged `lines` of readings not closed yet, and returns each such reading's
+    /// last one.
+    fn count_open_readings(&mut self, lines: &[Line]) -> Vec<ReadEnd> {
+        let mut ends: Vec<ReadEnd> = Vec::new();
+        for line in lines {
+            let Some(reading) = &line.reading else {
+                continue;
+            };
+            let Some(closed) = self.open_readings.get_mut(&reading.id) else {
+                continue;
+            };
+            closed.lines += 1;
+            closed.bytes = line.end;
+            ends.retain(|end| end.closed.reading != reading.id);
+            ends.push(ReadEnd {
+                path: line.path.clone(),
+                fingerprint: line.fingerprint,
+                closed: closed.clone(),
+            });
+        }
+        ends
+    }
+
+    /// Says that a reading is complete, if its file holds nothing past it. A refused record is left
+    /// for the reading's next line or the next start.
+    async fn close(&mut self, end: ReadEnd) {
+        let ReadEnd {
+            path,
+            fingerprint,
+            closed,
+        } = end;
+        if !is_read_whole(path.clone(), fingerprint, closed.bytes).await {
+            return;
+        }
+        let request = self.envelope.closed_reading(&closed, unix_nanos_now());
+        if let Err(error) = self
+            .forward_request(self.sanitizer.logs(request).await)
+            .await
+        {
+            debug!(path = %path.display(), code = ?error.code(), "a reading's end was refused");
+            return;
+        }
+        self.open_readings.remove(&closed.reading);
+        self.cursors.close(&path, fingerprint);
+        self.save_cursors().await;
+    }
+
+    /// Advances and saves the cursors of acknowledged lines, and closes each reading they end.
     async fn acknowledge(&mut self, lines: Vec<Line>) {
+        let ends = self.count_open_readings(&lines);
         if self
             .cursors
             .advance(lines.into_iter().map(Line::into_cursor))
@@ -539,6 +654,9 @@ impl Delivery {
             self.saved_at = None;
         }
         self.save_cursors().await;
+        for end in ends {
+            self.close(end).await;
+        }
     }
 
     /// Saves the cursors now, or once `save_interval` has passed since the last save. A start
@@ -693,6 +811,7 @@ mod tests {
             end: start + 2,
             body: vec![b'x'],
             context: FileContext::default(),
+            reading: None,
             read_at_unix_nanos: 1,
         }
     }

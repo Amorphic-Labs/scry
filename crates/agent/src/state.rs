@@ -1,18 +1,26 @@
 //! The agent's state folder: the host id and the cursor file, each written by rename.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::TryLockError;
 use std::io::{self, Write as _};
+use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 
-use scry_pipeline::{AgentCursor, DatabaseCursor, FileCursor, FileFingerprint};
+use rustc_hash::FxHashMap;
+use scry_pipeline::{
+    AgentCursor, DatabaseCursor, FileCursor, FileFingerprint, FileReading, Left, ReplacedReading,
+};
 use scry_schema::{HostId, InvalidUuidError};
 use thiserror::Error;
 use tokio::sync::watch;
 use tracing::debug;
 use uuid::Uuid;
+
+use crate::tail::reading::{identity, latest, named, readings};
+use crate::tail::unix_nanos_now;
 
 const HOST_ID_FILE: &str = "host-id";
 /// The file of acknowledged source positions in the agent's state folder.
@@ -172,18 +180,49 @@ impl CursorFile {
         &self.databases
     }
 
-    /// Records that the collector acknowledged each cursor's file up to it, in order. Returns
-    /// whether one moved back, as when its file was truncated and read again from its start.
+    /// Records that the collector acknowledged each cursor's file up to it, in order, unless the
+    /// file is already read anew. Returns whether one moved back, as when its file was truncated and
+    /// read again from its start.
     pub(crate) fn advance(&self, cursors: impl IntoIterator<Item = FileCursor>) -> bool {
         let mut moved_back = false;
         self.files.send_modify(|files| {
             for cursor in cursors {
+                if files.replaces(&cursor) {
+                    continue;
+                }
                 let offset = cursor.offset;
                 let replaced = files.insert(cursor);
                 moved_back |= replaced.is_some_and(|replaced| replaced.offset > offset);
             }
         });
         moved_back
+    }
+
+    /// Notes that each of `files` no longer has its name.
+    pub(crate) fn mark_left(&self, files: &[(PathBuf, FileFingerprint)]) {
+        self.files.send_modify(|saved| saved.mark_left(files));
+    }
+
+    /// Notes before the first line of a new reading goes out that the file of `cursor` begins it,
+    /// and that a file it replaces no longer has the name. Returns the reading as saved if it is new.
+    pub(crate) fn begin(&self, cursor: FileCursor) -> Option<FileReading> {
+        let mut begun = None;
+        self.files.send_if_modified(|saved| {
+            begun = saved.begin(cursor);
+            begun.is_some()
+        });
+        begun
+    }
+
+    /// Notes that the collector acknowledged that the reading of the file at `path` is closed.
+    pub(crate) fn close(&self, path: &Path, fingerprint: FileFingerprint) {
+        self.files.send_modify(|saved| {
+            if let Some(cursor) = saved.files.get_mut(&CursorKey::new(path, fingerprint))
+                && let Some(reading) = &mut cursor.reading
+            {
+                reading.is_closed = true;
+            }
+        });
     }
 
     /// Replaces only the acknowledged sequence's last cursor: other stores of the
@@ -228,7 +267,15 @@ impl CursorFile {
 
 /// Acknowledged file cursors, each under the key its file finds it by.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SavedCursors(BTreeMap<CursorKey, FileCursor>);
+pub(crate) struct SavedCursors {
+    files: BTreeMap<CursorKey, FileCursor>,
+    /// The names each file lost since the agent started. A line read under one of them can be
+    /// acknowledged after that, and doesn't give the name back.
+    left: FxHashMap<FileFingerprint, BTreeSet<PathBuf>>,
+    /// The files that another took the name of before a line of theirs was acknowledged, so before
+    /// they had a cursor to say so.
+    replaced: BTreeSet<FileId>,
+}
 
 /// What a saved cursor is found by. Where the file system keeps birth times, hard links to one
 /// inode share a key, so they share one cursor.
@@ -265,6 +312,27 @@ impl FileId {
             birth_unix_nanos: fingerprint.birth_unix_nanos?,
         })
     }
+
+    /// Its fingerprint as [`identity`] gives it.
+    pub(crate) fn fingerprint(self) -> FileFingerprint {
+        FileFingerprint {
+            device: 0,
+            inode: self.inode,
+            birth_unix_nanos: Some(self.birth_unix_nanos),
+        }
+    }
+}
+
+impl FromStr for FileId {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (inode, birth_unix_nanos) = text.split_once(':').unwrap_or((text, ""));
+        Ok(Self {
+            inode: inode.parse()?,
+            birth_unix_nanos: birth_unix_nanos.parse()?,
+        })
+    }
 }
 
 impl fmt::Display for FileId {
@@ -274,15 +342,113 @@ impl fmt::Display for FileId {
 }
 
 impl SavedCursors {
-    /// Saves `cursor`, replacing the one its file had, which it returns.
-    pub(crate) fn insert(&mut self, cursor: FileCursor) -> Option<FileCursor> {
-        self.0
-            .insert(CursorKey::new(&cursor.path, cursor.fingerprint), cursor)
+    /// Saves `cursor`, replacing the one its file had, which it returns. What is saved of its reading
+    /// stays, and so does that the file lost its name, when lines read before are acknowledged.
+    pub(crate) fn insert(&mut self, mut cursor: FileCursor) -> Option<FileCursor> {
+        let key = CursorKey::new(&cursor.path, cursor.fingerprint);
+        let left = self.left.get(&identity(cursor.fingerprint));
+        if left.is_some_and(|names| names.contains(&cursor.path)) {
+            cursor.left = Some(Left::Gone);
+        }
+        if FileId::of(cursor.fingerprint).is_some_and(|id| self.replaced.remove(&id)) {
+            cursor.left = Some(Left::Replaced);
+        }
+        if let Some(saved) = self.files.get(&key) {
+            let is_same = saved.fingerprint.inode == cursor.fingerprint.inode;
+            if is_same && (saved.path == cursor.path || saved.left == Some(Left::Replaced)) {
+                cursor.left = saved.left.or(cursor.left);
+            }
+            if let Some(reading) = &mut cursor.reading
+                && let Some(saved) = &saved.reading
+                && saved.id == reading.id
+            {
+                reading.clone_from(saved);
+            }
+        }
+        self.files.insert(key, cursor)
+    }
+
+    /// Whether the saved reading of the file of `cursor` lists the cursor's as an earlier one.
+    fn replaces(&self, cursor: &FileCursor) -> bool {
+        let id = cursor.reading.as_ref().map(|reading| reading.id);
+        let saved = self.get(&cursor.path, cursor.fingerprint);
+        (saved.and_then(|saved| saved.reading.as_ref())).is_some_and(|saved| {
+            Some(saved.id) != id && saved.replaces.iter().any(|old| old.reading == id)
+        })
+    }
+
+    /// Saves `cursor` if it begins a new reading, and returns that reading with all it replaces:
+    /// itself too, when it began before and another took its place since.
+    fn begin(&mut self, mut cursor: FileCursor) -> Option<FileReading> {
+        let new = cursor.reading.as_mut()?;
+        let known = self.get(&cursor.path, cursor.fingerprint);
+        if known
+            .and_then(|known| known.reading.as_ref())
+            .is_some_and(|known| known.id == new.id)
+        {
+            return None;
+        }
+        let own = FileId::of(cursor.fingerprint);
+        let last = new.replaces.last().and_then(|old| named(&old.file));
+        let files: BTreeSet<FileId> = last.into_iter().chain(own).collect();
+        let mut replaces = new.replaces.to_vec();
+        for file in files {
+            let Some(saved) = self.files.get_mut(&CursorKey::Born(file)) else {
+                if Some(file) == own {
+                    self.replaced.remove(&file);
+                } else {
+                    self.replaced.insert(file);
+                }
+                continue;
+            };
+            saved.left = (Some(file) != own).then_some(Left::Replaced);
+            // While a file moves, the tailers of both folders may each find it written anew, and
+            // neither knows what the other began.
+            let Some(known) = &saved.reading else {
+                continue;
+            };
+            let is_listed = |old: &ReplacedReading| {
+                let mut listed = new.replaces.iter();
+                listed.any(|new| new.file == old.file && new.reading == old.reading)
+            };
+            let mut missing = readings(&saved.path, saved.fingerprint, Some(known), u64::MAX);
+            missing.retain(|old| !is_listed(old));
+            if missing.iter().any(|old| old.reading == Some(known.id)) {
+                new.began_unix_nanos = unix_nanos_now();
+            }
+            replaces.splice(..0, missing);
+        }
+        new.replaces = latest(replaces);
+        let begun = new.clone();
+        self.insert(cursor);
+        Some(begun)
+    }
+
+    /// Whether another file's lines carry `path` as their only name: a file system without birth
+    /// times gives `fingerprint` none of its own, and a cursor of another file, or of one that
+    /// left, is saved there.
+    pub(crate) fn has_other_at(&self, path: &Path, fingerprint: FileFingerprint) -> bool {
+        fingerprint.birth_unix_nanos.is_none()
+            && self.files.contains_key(&CursorKey::Placed(path.to_owned()))
+    }
+
+    /// Notes that each of `files` no longer has its name.
+    fn mark_left(&mut self, files: &[(PathBuf, FileFingerprint)]) {
+        for (path, fingerprint) in files {
+            let names = self.left.entry(identity(*fingerprint)).or_default();
+            names.insert(path.clone());
+            if let Some(cursor) = self.files.get_mut(&CursorKey::new(path, *fingerprint))
+                && cursor.path == *path
+                && cursor.fingerprint.inode == fingerprint.inode
+            {
+                cursor.left = cursor.left.or(Some(Left::Gone));
+            }
+        }
     }
 
     /// The cursor of the file `fingerprint` at `path`.
     pub(crate) fn get(&self, path: &Path, fingerprint: FileFingerprint) -> Option<&FileCursor> {
-        let cursor = self.0.get(&CursorKey::new(path, fingerprint))?;
+        let cursor = self.files.get(&CursorKey::new(path, fingerprint))?;
         match fingerprint.birth_unix_nanos {
             // Its key already matched the inode and birth time.
             Some(_) => Some(cursor),
@@ -295,7 +461,7 @@ impl SavedCursors {
 
     /// Every cursor.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &FileCursor> {
-        self.0.values()
+        self.files.values()
     }
 }
 
@@ -336,7 +502,7 @@ async fn write_atomic(path: &Path, bytes: Vec<u8>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use scry_pipeline::{FileContext, FileFingerprint};
+    use scry_pipeline::{FileContext, FileFingerprint, LineFile, ReadingId};
 
     use super::*;
 
@@ -350,6 +516,8 @@ mod tests {
             },
             offset,
             context: FileContext::default(),
+            reading: None,
+            left: None,
         }
     }
 
@@ -440,6 +608,117 @@ mod tests {
         let files = files.borrow();
         assert_eq!(files.iter().count(), 2);
         assert_eq!(files.get(&new.path, new.fingerprint), Some(&new));
+    }
+
+    #[test]
+    fn a_file_that_lost_its_name_stays_without_it_when_its_last_lines_are_acknowledged() {
+        let left = cursor("/t/a.jsonl", 10, Some(1), 4);
+        let mut cursors = SavedCursors::from_iter([left.clone()]);
+        cursors.mark_left(&[(left.path.clone(), left.fingerprint)]);
+
+        let last = cursor("/t/a.jsonl", 10, Some(1), 9);
+        cursors.insert(last.clone());
+
+        let saved = cursors.get(&last.path, last.fingerprint).expect("saved");
+        assert_eq!((saved.offset, saved.left), (9, Some(Left::Gone)));
+    }
+
+    // As when two folders' tailers read the file's last lines, or nothing was acknowledged yet.
+    #[test]
+    fn a_late_acknowledgement_gives_no_file_a_name_back_that_it_lost() {
+        let moved = cursor("/archive/a.jsonl", 10, Some(1), 9);
+        for saved in [None, Some(moved)] {
+            let mut cursors: SavedCursors = saved.into_iter().collect();
+            let late = cursor("/t/a.jsonl", 10, Some(1), 9);
+            cursors.mark_left(&[(late.path.clone(), late.fingerprint)]);
+            cursors.insert(late.clone());
+            let saved = cursors.get(&late.path, late.fingerprint).expect("saved");
+            assert_eq!(saved.left, Some(Left::Gone));
+        }
+    }
+
+    /// As when a file's first lines and those of the file that took its name go out together.
+    #[test]
+    fn a_file_replaced_before_any_line_of_it_is_acknowledged_is_read_again_once_it_is_back() {
+        let old = cursor("/t/a.jsonl", 10, Some(1), 9);
+        let begins = |id: u128, file: &FileCursor, replaces: &str| FileCursor {
+            reading: Some(FileReading {
+                id: ReadingId::from_uuid(Uuid::from_u128(id)),
+                began_unix_nanos: 1,
+                replaces: [ReplacedReading {
+                    file: LineFile::FileId(replaces.into()),
+                    reading: None,
+                    end: 9,
+                }]
+                .into(),
+                is_closed: false,
+            }),
+            ..file.clone()
+        };
+        let new = begins(1, &cursor("/t/a.jsonl", 11, Some(2), 0), "10:1");
+        let mut cursors = SavedCursors::default();
+        assert!(cursors.begin(new).is_some());
+        let mut later = cursors.clone();
+        let left = |cursors: &SavedCursors| {
+            let saved = cursors.get(&old.path, old.fingerprint);
+            saved.expect("saved").left
+        };
+        cursors.insert(old.clone());
+        assert_eq!(left(&cursors), Some(Left::Replaced));
+
+        // Or it is back before that.
+        later.begin(begins(2, &old, "11:2"));
+        assert_eq!(left(&later), None);
+    }
+
+    #[tokio::test]
+    async fn a_reading_replaces_the_one_its_file_had_where_it_was_before_it_moved() {
+        let home = tempfile::tempdir().expect("tempdir");
+        ensure_host_id(home.path()).await.expect("host id");
+        let cursors = CursorFile::load(home.path()).await.expect("loads");
+        let reading = |id: u128, replaces: &[ReplacedReading]| FileReading {
+            id: ReadingId::from_uuid(Uuid::from_u128(id)),
+            began_unix_nanos: 1,
+            replaces: replaces.into(),
+            is_closed: false,
+        };
+        let at = |path: &str, reading: &FileReading| FileCursor {
+            reading: Some(reading.clone()),
+            ..cursor(path, 10, Some(1), 0)
+        };
+        let first = ReplacedReading {
+            file: LineFile::FileId("10:1".into()),
+            reading: None,
+            end: 4,
+        };
+        // Both tailers found the file written anew, and only the first line of each says so.
+        let first_only = std::slice::from_ref(&first);
+        let (here, there) = (reading(1, first_only), reading(2, first_only));
+        let moved = at("/u/a.jsonl", &there);
+        assert!(cursors.begin(at("/t/a.jsonl", &here)).is_some());
+        let begun = cursors.begin(moved.clone()).expect("new");
+
+        let last = ReplacedReading {
+            reading: Some(here.id),
+            end: u64::MAX,
+            ..first.clone()
+        };
+        assert_eq!(*begun.replaces, [last, first]);
+        assert!(
+            begun.began_unix_nanos > there.began_unix_nanos,
+            "the other tailer read until now"
+        );
+        let late = at("/t/a.jsonl", &here);
+        cursors.advance([moved.clone(), late.clone()]);
+        let files = cursors.subscribe_files();
+        let saved = files.borrow().get(&moved.path, moved.fingerprint).cloned();
+        let saved = saved.and_then(|saved| saved.reading).expect("saved");
+        assert_eq!(saved, begun, "an acknowledged line knows less");
+        assert_eq!(cursors.begin(moved), None, "it began before");
+
+        let again = cursors.begin(late).expect("another took its place");
+        let listed: Vec<_> = again.replaces.iter().map(|old| old.reading).collect();
+        assert_eq!(listed, [Some(here.id), Some(there.id), None]);
     }
 
     #[tokio::test]
