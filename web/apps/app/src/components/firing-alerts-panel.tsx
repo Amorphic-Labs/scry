@@ -121,7 +121,9 @@ export function FiringAlertsPanel({ title, rowLimit }: FiringAlertsPanelProps) {
           : {
               sub: firingSub(firing.length),
             })}
-        {...(firing !== null && rowLimit !== null && firing.length > rowLimit
+        {...(firing !== null &&
+        rowLimit !== null &&
+        (firing.length === 0 || firing.length > rowLimit)
           ? {
               actions: (
                 <Link

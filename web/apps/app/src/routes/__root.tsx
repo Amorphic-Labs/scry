@@ -21,6 +21,7 @@ import type { PaletteAction } from "#/components/shell/command-palette";
 import { ShortcutsSheet } from "#/components/shell/shortcuts-sheet";
 import { SignInPage } from "#/components/sign-in-page";
 import { Rail } from "#/components/shell/rail";
+import { ServerStatus } from "#/components/shell/server-status";
 import { SidebarSlotContext } from "#/components/shell/sidebar-facets";
 import { HeaderSlotContext } from "#/components/shell/header-slots";
 import { SkipLink, TopBar } from "#/components/shell/top-bar";
@@ -36,6 +37,7 @@ import {
 import { spendBasisSearchSchema } from "#/lib/billing";
 import { useIsBelow, useIsPhone } from "#/lib/breakpoints";
 import { DEV_NETWORK_SCRIPT } from "#/lib/dev-network";
+import { openLiveFeed } from "#/lib/live-feed";
 import { setRailCollapsed, useRailCollapsed } from "#/lib/rail-state";
 import { rememberVisitedPages } from "#/lib/recent-pages";
 import {
@@ -233,6 +235,7 @@ function Shell() {
                   hasMoney={hasMoney}
                   onOpenPalette={() => setOverlay("palette")}
                 />
+                {typeof EventSource !== "undefined" && <ServerStatus openFeed={openLiveFeed} />}
                 {/* The skip link lands here, on whichever page's <main> is inside. */}
                 <div id="main" tabIndex={-1} className="scroll-mt-top-bar outline-none">
                   {/* A cached route can finish before React attaches to the static loading page.

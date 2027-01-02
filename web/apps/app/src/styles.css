@@ -311,6 +311,13 @@
   --spacing-page-fill: calc(100dvh - var(--spacing-top-bar));
 }
 
+/* Keep sticky headers and full-height panes below the server status as well as the bar. */
+[data-slot="server-status"] + #main {
+  --spacing-top-bar: 4.75rem;
+  --spacing-page-fill: calc(100dvh - var(--spacing-top-bar));
+  --spacing-page-fill-ruled: calc(var(--spacing-page-fill) - 1px);
+}
+
 /* A layout of sections (web/DESIGN.md "Sections"): they meet edge to edge on 1px seams of the
    border colour. */
 @utility section-gap {
