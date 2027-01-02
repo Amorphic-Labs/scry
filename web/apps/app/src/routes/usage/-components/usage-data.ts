@@ -484,6 +484,18 @@ export function basisAnswer(answer: UsageFigureOutput, basis: SpendBasis): Usage
   };
 }
 
+/** All processed tokens, including cache reads, in totals but missing from time charts. */
+export function undatedLine(tokens: UsageFigureOutput | undefined): string | null {
+  if (tokens === undefined) return null;
+  const count = (period: UsageFigurePeriodOutput) =>
+    period.buckets.series.reduce((sum, series) => sum + (series.undated?.values[0] ?? 0), 0);
+  const current = count(tokens.current);
+  const compared = tokens.compared === null ? 0 : count(tokens.compared);
+  if (current === 0 && compared === 0) return null;
+  const comparison = compared === 0 ? "" : ` (${compared.toLocaleString()} in the comparison)`;
+  return `Time charts omit ${current.toLocaleString()} undated ${current === 1 ? "token" : "tokens"}${comparison} included in totals.`;
+}
+
 /** `response` without its cache-read series: what `scry.tokens` counts as new tokens. */
 function withoutCacheReads(response: MetricResponseOutput): MetricResponseOutput {
   return {

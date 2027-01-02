@@ -23,6 +23,7 @@ import {
   splitSeries,
   tokenMix,
   unpricedLine,
+  undatedLine,
 } from "./usage-data";
 
 const HOUR_MS = 3_600_000;
@@ -656,6 +657,26 @@ describe("tokens", () => {
     expect(metricTotal(newTokens.current.headline)).toBe(100);
     expect(metricTotal(newTokens.current.buckets)).toBe(100);
     expect(newTokens.compared === null ? null : metricTotal(newTokens.compared.headline)).toBe(100);
+  });
+
+  test("names undated readings separately for each period and counts cache reads once", () => {
+    const period = {
+      total: tokensTotal,
+      headline: tokensTotal,
+      buckets: tokensTotal,
+      groupings: null,
+    };
+    const tokens = { metric: "scry.tokens", current: period, compared: null };
+    expect(undatedLine(tokens)).toBeNull();
+    const series = tokensTotal.series.map((row, i) => ({
+      ...row,
+      undated: { samples: 1, values: [i + 1] },
+    }));
+    const current = { ...period, buckets: { ...tokensTotal, series } };
+    const compared = { ...period, buckets: { ...tokensTotal, series: series.slice(0, 2) } };
+    expect(undatedLine({ ...tokens, current, compared })).toBe(
+      "Time charts omit 15 undated tokens (3 in the comparison) included in totals.",
+    );
   });
 
   test("sums the token mix per kind, both cache writes together", () => {

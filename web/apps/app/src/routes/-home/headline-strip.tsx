@@ -29,6 +29,7 @@ import {
   billingAmounts,
   groupingsOf,
   newTokensAnswer,
+  undatedLine,
   overallValues,
   basisResponse,
 } from "#/routes/usage/-components/usage-data";
@@ -77,6 +78,7 @@ export function HeadlineStrip({ timeWindow, nowMs, timeZone, metric }: HeadlineS
   const tokenFigure = figures === undefined ? undefined : figureAnswer(figures, "tokens");
   const tokens = tokenFigure === undefined ? undefined : newTokensAnswer(tokenFigure).current;
   const processed = tokenFigure?.current;
+  const undated = undatedLine(tokenFigure);
   const hit = figures === undefined ? undefined : figureAnswer(figures, "hit").current;
   const amounts = spend === undefined ? null : billingAmounts(spend.total);
   const basis = useSpendBasis();
@@ -205,6 +207,11 @@ export function HeadlineStrip({ timeWindow, nowMs, timeZone, metric }: HeadlineS
           )}
         />
       </MetricTileRow>
+      {undated !== null && (
+        <p className="px-5 py-2 text-xs text-muted-foreground tabular-nums max-sm:px-3">
+          {undated}
+        </p>
+      )}
       <div className="flex min-h-10 flex-wrap items-center gap-2 border-t border-line px-5 py-2 text-xs text-muted-foreground tabular-nums max-sm:px-3 md:gap-x-4">
         {basis === "total" && !isFiguresFailed && (
           <div className="flex min-h-8 w-full flex-wrap gap-2 sm:contents">
