@@ -1362,20 +1362,52 @@ impl ClickHouse {
         Ok(sharing.into_iter().collect())
     }
 
-    /// Cancels a previous server's pending raw rewrites that would change saved positions, before
-    /// any scan or purge reads raw. The unfinished purge will submit the rewrite again. Match the
-    /// partition too: another server may be applying a safe mask elsewhere in the same table.
-    pub async fn cancel_unsafe_raw_rewrites(&self) -> Result<(), ClickHouseError> {
+    /// Cancels a previous server's pending raw mask mutations before scans or purges read raw.
+    /// Older versions submitted them even when they would change saved positions. The caller
+    /// holds the replay pass's lock, so every such purge was interrupted and will retry.
+    pub async fn cancel_pending_raw_masks(&self) -> Result<(), ClickHouseError> {
         let tables: Vec<_> = RawTable::ALL.iter().map(|table| table.as_str()).collect();
+        self.retry_transient(|| {
+            self.client
+                .query(
+                    "KILL MUTATION WHERE database = currentDatabase() AND NOT is_done \
+                     AND table IN {tables:Array(String)} \
+                     AND startsWith(command, '(APPLY DELETED MASK IN PARTITION ID ')",
+                )
+                .param("tables", &tables)
+                .execute()
+        })
+        .await
+    }
+
+    /// Whether removing masked rows would change any surviving record's position. ClickHouse
+    /// 26.3 reads a missing _block_offset as the row's current part offset. MutateTask keeps only
+    /// offsets already on disk, so removing an earlier row would redirect raw references and
+    /// saved secret matches. Check only masked parts missing that column. Their survivors start
+    /// at zero without gaps exactly when the greatest offset is less than their count.
+    async fn raw_mask_moves_rows(
+        &self,
+        table: RawTable,
+        partition: &PartitionId,
+    ) -> Result<bool, ClickHouseError> {
         let sql = format!(
-            "KILL MUTATION WHERE database = currentDatabase() AND NOT is_done \
-             AND (table, command) IN (SELECT table, concat('(APPLY DELETED MASK IN PARTITION ID ', \
-               char(39), partition_id, char(39), ')') FROM system.parts_columns \
-               WHERE database = currentDatabase() AND active AND table IN {{tables:Array(String)}} \
-               GROUP BY table, partition_id, name HAVING {MASK_WITHOUT_OFFSETS})"
+            "SELECT count() FROM (SELECT _part FROM {table} WHERE _part IN (\
+               SELECT name FROM system.parts_columns WHERE database = currentDatabase() \
+               AND active AND table = {{table:String}} AND partition_id = {{partition:String}} \
+               GROUP BY name HAVING countIf(column = '_row_exists') > 0 \
+                 AND countIf(column = '_block_offset') = 0) \
+             GROUP BY _part HAVING max(_block_offset) >= count())"
         );
-        self.retry_transient(|| self.client.query(&sql).param("tables", &tables).execute())
-            .await
+        let parts: u64 = self
+            .retry_transient(|| {
+                self.client
+                    .query(&sql)
+                    .param("table", table.as_str())
+                    .param("partition", partition.as_str())
+                    .fetch_one()
+            })
+            .await?;
+        Ok(parts > 0)
     }
 
     /// Submits `rewrite` of `partition`. Hold the settle passes off for tables they write
@@ -1386,41 +1418,25 @@ impl ClickHouse {
         rewrite: PartitionRewrite,
     ) -> Result<(), ClickHouseError> {
         let TablePartition { table, partition } = partition;
-        // ClickHouse 26.3 reads a missing _block_offset as the row's current part offset.
-        // MutateTask keeps only offsets already on disk, so removing an earlier row would
-        // redirect raw references and saved secret matches. MergeTask writes the original
-        // offsets. Force the smallest merge OPTIMIZE supports only for such a masked part.
         // The replay pass owns raw deletes through both steps. After APPLY PATCHES, inserts
-        // add no masks and concurrent merges can only make more parts safe.
-        if matches!(table, PurgedTable::Raw(_)) && rewrite == PartitionRewrite::ApplyDeletedMask {
-            let check = format!(
-                "SELECT count() FROM (SELECT name FROM system.parts_columns \
-                 WHERE database = currentDatabase() AND active AND table = {{table:String}} \
-                 AND partition_id = {{partition:String}} GROUP BY name HAVING {MASK_WITHOUT_OFFSETS})"
-            );
-            let unsafe_parts: u64 = self
-                .retry_transient(|| {
-                    self.client
-                        .query(&check)
-                        .param("table", table.as_str())
-                        .param("partition", partition.as_str())
-                        .fetch_one()
-                })
-                .await?;
-            if unsafe_parts > 0 {
-                // A refused merge must leave the purge unfinished so the next pass retries it.
-                return self
-                    .client
-                    .query(&format!(
-                        "OPTIMIZE TABLE {table} PARTITION ID {{partition:String}} FINAL"
-                    ))
-                    .param("partition", partition.as_str())
-                    .with_setting("optimize_skip_merged_partitions", "0")
-                    .with_setting("optimize_throw_if_noop", "1")
-                    .execute()
-                    .await
-                    .map_err(|error| self.error(error));
-            }
+        // add no masks and concurrent merges can only make more parts safe: MergeTask writes
+        // the original offsets. A partition is the smallest merge OPTIMIZE can force.
+        if let PurgedTable::Raw(raw) = table
+            && rewrite == PartitionRewrite::ApplyDeletedMask
+            && self.raw_mask_moves_rows(*raw, partition).await?
+        {
+            // A refused merge must leave the purge unfinished so the next pass retries it.
+            return self
+                .client
+                .query(&format!(
+                    "OPTIMIZE TABLE {table} PARTITION ID {{partition:String}} FINAL"
+                ))
+                .param("partition", partition.as_str())
+                .with_setting("optimize_skip_merged_partitions", "0")
+                .with_setting("optimize_throw_if_noop", "1")
+                .execute()
+                .await
+                .map_err(|error| self.error(error));
         }
         let sql = format!(
             "ALTER TABLE {table} {} IN PARTITION ID {{partition:String}}",
@@ -1437,10 +1453,6 @@ impl ClickHouse {
         .await
     }
 }
-
-/// A data part in `system.parts_columns` whose deleted mask a mutation must never apply.
-const MASK_WITHOUT_OFFSETS: &str =
-    "countIf(column = '_row_exists') > 0 AND countIf(column = '_block_offset') = 0";
 
 /// The condition picking a session's rows of a table by its `column`, by the `{session:String}`
 /// parameter.

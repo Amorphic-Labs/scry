@@ -490,6 +490,9 @@ fn replay_batch_limit<'de, D: serde::Deserializer<'de>>(
 /// The server couldn't start, or its listener failed.
 #[derive(Debug, Error)]
 pub enum ServerError {
+    /// The replay pass's lock could not be taken or released at startup.
+    #[error("cannot hold off replay while cancelling pending raw rewrites")]
+    HoldReplayPass(#[source] PostgresError),
     /// A pending rewrite from an earlier version could change raw positions.
     #[error("cannot cancel pending rewrites that could change raw positions")]
     CancelRawRewrites(#[source] ClickHouseError),
@@ -677,7 +680,8 @@ async fn read_time_zones(stores: &Stores, config: &ServerConfig) -> Result<TimeZ
 /// connector and raw table, the replay runner, one cursor loop per linker, table and pass, one
 /// settle loop per linker and the monitor runner.
 ///
-/// Fails before serving when cancelling unsafe raw rewrites ([`ServerError::CancelRawRewrites`]),
+/// Fails before serving when cancelling pending raw rewrites
+/// ([`ServerError::HoldReplayPass`], [`ServerError::CancelRawRewrites`]),
 /// reading the raw tables' heads, finding a raw table a scan reads,
 /// starting the scans or retiring the recorded index versions of streams no harness reads fails
 /// ([`ServerError::ReadScanHeads`], [`ServerError::MissingRawTable`], [`ServerError::StartScans`],
@@ -881,11 +885,19 @@ async fn start_scans(
     harnesses: &[Arc<dyn Harness>],
     connectors: &[Box<dyn Connector>],
 ) -> Result<(), ServerError> {
+    // Only cancel a stopped server's mutations. A live pass could otherwise mistake a
+    // cancelled mutation for a completed purge.
+    let held = stores
+        .postgres
+        .lock_replay_pass()
+        .await
+        .map_err(ServerError::HoldReplayPass)?;
     stores
         .clickhouse
-        .cancel_unsafe_raw_rewrites()
+        .cancel_pending_raw_masks()
         .await
         .map_err(ServerError::CancelRawRewrites)?;
+    held.release().await.map_err(ServerError::HoldReplayPass)?;
     let heads = stores
         .clickhouse
         .read_heads()
