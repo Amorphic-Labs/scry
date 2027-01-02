@@ -41,7 +41,7 @@ use crate::live::LiveEvent;
 use crate::metrics::MetricUnit;
 use crate::problem::{FieldError, sql_refusal_message};
 use crate::repeat::{IdleWait, Progress, repeat};
-use crate::{App, Problem, ProblemKind};
+use crate::{App, Problem, ProblemKind, notifications};
 
 /// How often the runner looks for due monitors, and so the shortest run period a monitor may
 /// take.
@@ -85,7 +85,7 @@ struct GroupValue {
 /// Reading a tenant's monitors, open alerts or schedules failed, so its monitors wait for the
 /// next pass.
 #[derive(Debug, Error)]
-pub(super) enum FetchTenantStateError {
+pub(crate) enum FetchTenantStateError {
     /// Reading the monitors failed.
     #[error("cannot read the tenant's monitors")]
     Monitors(#[source] PostgresQueryError),
@@ -276,7 +276,7 @@ pub(super) async fn run_pass(
 /// Runs `tenant`'s monitors that are due at `now`: one that never ran, or whose next run is due.
 /// Every open alert of a monitor that is disabled, snoozed or waiting ends at once: a pending
 /// one is dropped and a firing one resolves.
-pub(super) async fn run_tenant(
+pub(crate) async fn run_tenant(
     app: &App,
     live: &broadcast::Sender<LiveEvent>,
     tenant: TenantId,
@@ -326,8 +326,11 @@ pub(super) async fn run_tenant(
             now,
         };
         let Some(source) = source else {
-            pass.write(transitions(&monitor, &Judgement::default(), open))
-                .await;
+            pass.write(
+                transitions(&monitor, &Judgement::default(), open),
+                EndReason::Inactive,
+            )
+            .await;
             continue;
         };
         // A monitor's first run is due at once, at its last change, which two runners read
@@ -1060,6 +1063,11 @@ struct MonitorPass<'a> {
     now: DateTime<Utc>,
 }
 
+#[derive(Clone, Copy)]
+enum EndReason {
+    Inactive,
+    Reading,
+}
 impl MonitorPass<'_> {
     /// The range the monitor reads now.
     fn range(&self) -> TimeRange {
@@ -1160,7 +1168,10 @@ impl MonitorPass<'_> {
         let groups_returned = groups.len();
         let judgement = Judgement::of(self.monitor, groups, earlier);
         let written = self
-            .write(transitions(self.monitor, &judgement, open))
+            .write(
+                transitions(self.monitor, &judgement, open),
+                EndReason::Reading,
+            )
             .await;
         // Before the run log records the run, so a run it lists has finished its capture; a run
         // that returned no row keeps none.
@@ -1308,12 +1319,13 @@ impl MonitorPass<'_> {
     /// from pending, and a resolution changes only an open alert, so a live event goes out only
     /// for a transition this pass wrote; a firing alert whose level rose or fell sends its new
     /// state. A write that fails is logged and the monitor's other alerts go on.
-    async fn write(&self, transitions: Vec<Transition>) -> Written {
+    async fn write(&self, transitions: Vec<Transition>, reason: EndReason) -> Written {
         let mut written = Written {
             firing_alert_ids: Vec::new(),
             open_alert_ids: BTreeMap::new(),
             has_failed_write: false,
         };
+        let transitions_empty = transitions.is_empty();
         for transition in transitions {
             match transition {
                 Transition::Hold {
@@ -1334,26 +1346,10 @@ impl MonitorPass<'_> {
                     written.has_failed_write |= held.has_failed_write;
                 }
                 Transition::Resolve(alert) => {
-                    let fired_at = alert.fired_at.expect("only a fired alert resolves");
-                    let resolution = resolution_statement(alert.alert_id, self.now);
-                    match self.execute(&resolution).await {
-                        Some(1) => self.send(AlertState::Resolved {
-                            alert: OpenedAlert {
-                                alert_id: alert.alert_id,
-                                target: alert.target,
-                                severity: alert.severity,
-                                unit: self.unit,
-                            },
-                            fired_at,
-                            resolved_at: self.now,
-                            value: alert.value,
-                        }),
-                        Some(_) => {}
-                        // It still fires, as stored.
-                        None => {
-                            written.firing_alert_ids.push(alert.alert_id);
-                            written.has_failed_write = true;
-                        }
+                    let id = alert.alert_id;
+                    if self.resolve(alert, reason).await.is_none() {
+                        written.firing_alert_ids.push(id);
+                        written.has_failed_write = true;
                     }
                 }
                 Transition::Drop(alert) => {
@@ -1383,23 +1379,24 @@ impl MonitorPass<'_> {
                         value,
                     };
                     let insert = open_statement(self.tenant, self.monitor.id, self.now, &opened);
-                    let inserted = self.execute(&insert).await;
-                    if let (Some(1), AlertTarget::Group { group }) = (inserted, &target) {
-                        written.open_alert_ids.insert(group.clone(), alert_id);
-                    }
+                    let inserted = if is_firing_now {
+                        let firing = AlertState::Firing {
+                            alert: self.opened(alert_id, target.clone(), severity),
+                            fired_at: self.now,
+                            value,
+                        };
+                        self.announce(insert, firing).await
+                    } else {
+                        self.execute(&insert).await
+                    };
                     match inserted {
-                        Some(1) if is_firing_now => {
-                            self.send(AlertState::Firing {
-                                alert: OpenedAlert {
-                                    alert_id,
-                                    target,
-                                    severity,
-                                    unit: self.unit,
-                                },
-                                fired_at: self.now,
-                                value,
-                            });
-                            written.firing_alert_ids.push(alert_id);
+                        Some(1) => {
+                            if let AlertTarget::Group { group } = target {
+                                written.open_alert_ids.insert(group, alert_id);
+                            }
+                            if is_firing_now {
+                                written.firing_alert_ids.push(alert_id);
+                            }
                         }
                         Some(_) => {}
                         None => written.has_failed_write = true,
@@ -1407,7 +1404,31 @@ impl MonitorPass<'_> {
                 }
             }
         }
+        // Groups are committed independently. Release them together once this run is complete.
+        if matches!(reason, EndReason::Reading) && !transitions_empty {
+            self.execute(&notifications::finish_run(self.monitor.id, self.now))
+                .await;
+        }
         written
+    }
+
+    async fn resolve(&self, alert: StoredAlert, reason: EndReason) -> Option<u64> {
+        let resolution = resolution_statement(alert.alert_id, self.now);
+        let resolved = AlertState::Resolved {
+            alert: self.opened(alert.alert_id, alert.target, alert.severity),
+            fired_at: alert.fired_at.expect("only a fired alert resolves"),
+            resolved_at: self.now,
+            value: alert.value,
+        };
+        if matches!(reason, EndReason::Reading) {
+            return self.announce(resolution, resolved).await;
+        }
+        // Disabling or snoozing changes the inbox without indicating a recovery.
+        let changed = self.execute(&resolution).await?;
+        if changed == 1 {
+            self.send(resolved);
+        }
+        Some(changed)
     }
 
     /// Writes an open alert's new value and level, then fires it when `is_firing_now`, and sends
@@ -1421,7 +1442,19 @@ impl MonitorPass<'_> {
         is_firing_now: bool,
     ) -> Held {
         let update = hold_statement(alert.alert_id, value, severity);
-        let fired_at = match (self.execute(&update).await, alert.fired_at) {
+        let firing = |fired_at| AlertState::Firing {
+            alert: self.opened(alert.alert_id, alert.target.clone(), severity),
+            fired_at,
+            value,
+        };
+        let changed = if let Some(fired_at) = alert.fired_at
+            && severity > alert.severity
+        {
+            self.announce(update, firing(fired_at)).await
+        } else {
+            self.execute(&update).await
+        };
+        match (changed, alert.fired_at) {
             (None, fired_at) => {
                 return Held {
                     firing: fired_at.map(|_| alert.alert_id),
@@ -1437,7 +1470,7 @@ impl MonitorPass<'_> {
                     has_failed_write: false,
                 };
             }
-            (Some(_), Some(fired_at)) if alert.severity != severity => fired_at,
+            (Some(_), Some(fired_at)) if alert.severity > severity => self.send(firing(fired_at)),
             (Some(_), Some(_)) => {
                 return Held {
                     firing: Some(alert.alert_id),
@@ -1446,11 +1479,9 @@ impl MonitorPass<'_> {
                 };
             }
             (Some(_), None) if is_firing_now => {
-                match self
-                    .execute(&fire_statement(alert.alert_id, self.now))
-                    .await
-                {
-                    Some(1) => self.now,
+                let fire = fire_statement(alert.alert_id, self.now);
+                match self.announce(fire, firing(self.now)).await {
+                    Some(1) => {}
                     // A failed write leaves it pending, as stored; firing none, another runner
                     // fired or ended it first, so whether it is open is unknown.
                     fired => {
@@ -1469,21 +1500,21 @@ impl MonitorPass<'_> {
                     has_failed_write: false,
                 };
             }
-        };
-        self.send(AlertState::Firing {
-            alert: OpenedAlert {
-                alert_id: alert.alert_id,
-                target: alert.target,
-                severity,
-                unit: self.unit,
-            },
-            fired_at,
-            value,
-        });
+        }
         Held {
             firing: Some(alert.alert_id),
             is_known_open: true,
             has_failed_write: false,
+        }
+    }
+
+    /// What the monitor's alert `alert_id` holds in every state.
+    const fn opened(&self, alert_id: Uuid, target: AlertTarget, severity: Severity) -> OpenedAlert {
+        OpenedAlert {
+            alert_id,
+            target,
+            severity,
+            unit: self.unit,
         }
     }
 
@@ -1509,28 +1540,55 @@ impl MonitorPass<'_> {
         }
     }
 
-    /// How many rows `statement` changed; `None` when it failed, which is logged.
-    async fn execute(&self, statement: &Statement) -> Option<u64> {
-        match self
+    /// Writes `change`, which fires or resolves an alert into `state`, and the message about it to
+    /// the address a person set in one transaction, then sends `state` once it changed the alert;
+    /// answers as [`Self::execute`] does.
+    async fn announce(&self, change: Statement, state: AlertState) -> Option<u64> {
+        let alert = Alert::of(self.monitor, state);
+        let message = notifications::alert_statement(self.tenant, self.monitor, &alert, self.now)
+            .expect("the alert fires or resolves");
+        let written = self
             .app
             .stores
             .postgres
-            .execute(self.tenant, statement)
-            .await
-        {
-            Ok(changed) => Some(changed),
-            Err(err) => {
-                debug!(monitor_id = %self.monitor.id, error = &err as &dyn Error, "alert not written");
-                None
-            }
+            .execute_all(self.tenant, &[change, message])
+            .await;
+        let [changed, _] = self.logged(written)?;
+        if changed == 1 {
+            self.send_alert(alert);
         }
+        Some(changed)
+    }
+
+    /// How many rows `statement` changed; `None` when it failed, which is logged.
+    async fn execute(&self, statement: &Statement) -> Option<u64> {
+        self.logged(
+            self.app
+                .stores
+                .postgres
+                .execute(self.tenant, statement)
+                .await,
+        )
+    }
+
+    /// What a write of an alert gave; `None` when it failed, which is logged.
+    fn logged<T>(&self, written: Result<T, PostgresQueryError>) -> Option<T> {
+        written
+            .inspect_err(|err| {
+                debug!(monitor_id = %self.monitor.id, error = err as &dyn Error, "alert not written");
+            })
+            .ok()
     }
 
     fn send(&self, state: AlertState) {
+        self.send_alert(Alert::of(self.monitor, state));
+    }
+
+    fn send_alert(&self, alert: Alert) {
         // No subscriber is fine: the event is only for live views.
         let _ = self.live.send(LiveEvent::Alert {
             tenant_id: self.tenant,
-            alert: Alert::of(self.monitor, state),
+            alert,
         });
     }
 }

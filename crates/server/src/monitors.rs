@@ -363,6 +363,18 @@ impl MonitorCondition {
             Self::Match { .. } => "match",
         }
     }
+
+    /// The value an alert at `severity` crosses; `None` for a match monitor, and for a level that
+    /// isn't set.
+    pub(crate) fn threshold(self, severity: Severity) -> Option<f64> {
+        match self {
+            Self::Threshold { thresholds, .. } => thresholds
+                .levels()
+                .find(|&(level, _)| level == severity)
+                .map(|(_, level)| level.value),
+            Self::Match { .. } => None,
+        }
+    }
 }
 
 /// What a monitor's query reads; `source` names it.
@@ -3210,6 +3222,10 @@ async fn fetch_monitors(app: &App, tenant: TenantId) -> Result<Vec<StoredMonitor
 /// The most resolved alerts the inbox lists, the most recently resolved.
 pub(crate) const INBOX_RESOLVED_ALERTS_MAX: u32 = 200;
 
+/// Which fired alerts reach both the inbox and external destinations.
+pub(crate) const INBOX_ALERT: &str =
+    "monitor_id NOT IN (SELECT monitor_id FROM monitors WHERE category = 'resource')";
+
 /// `tenant`'s alerts that belong in Attention's inbox, by firing time: each that fired and is
 /// still open, and the [`INBOX_RESOLVED_ALERTS_MAX`] most recently resolved of those that fired
 /// before `range` ends and resolved in it or later. A pending alert hasn't fired yet, and a
@@ -3221,8 +3237,7 @@ pub(crate) async fn fetch_inbox_alerts(
 ) -> Result<Vec<Alert>, Problem> {
     let monitors = fetch_monitors(app, tenant).await?;
     // A `resource` monitor's alert is no item, so it takes no place under the cap.
-    let is_item_sql =
-        "monitor_id NOT IN (SELECT monitor_id FROM monitors WHERE category = 'resource')";
+    let is_item_sql = INBOX_ALERT;
     let query = CompiledQuery::new(
         format!(
             "SELECT {ALERT_COLUMNS} FROM (\

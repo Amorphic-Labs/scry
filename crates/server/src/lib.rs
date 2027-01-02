@@ -814,6 +814,7 @@ pub async fn run(
     deletions::spawn_receipts(&app, &tracker, &cancel);
     expiry::spawn(&app, &config, local, &tracker, &cancel);
     monitors::spawn_runner(&app, &live, &tracker, &cancel);
+    notifications::spawn(&app, &tracker, &cancel);
     report::spawn(&app, &config, &tracker, &cancel);
     tracker.close();
 

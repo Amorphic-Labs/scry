@@ -28,6 +28,7 @@ use axum::extract::rejection::JsonRejection;
 use uuid::Uuid;
 
 use self::message::Message;
+pub(crate) use self::outbox::{alert_statement, finish_run, spawn};
 
 /// Where messages go. Whoever has it can post to it, so only a send reads it: no answer, error or
 /// log line holds it, and its `Debug` never shows it.
