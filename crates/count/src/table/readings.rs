@@ -101,6 +101,63 @@ fn balances<'a>(
 ) -> Vec<Cell> {
     let mut listed: Vec<_> = listed.collect();
     listed.sort_by_key(|call| (call.at, call.id));
+    let mut rises = increases(list, &listed);
+    for call in listed {
+        let Some(model) = call.cell.model.as_ref() else {
+            return Vec::new();
+        };
+        let name = model_name(model.as_str());
+        let at = call.at.timestamp_nanos_opt().expect("a joined call");
+        let mut left = call.sum.tokens;
+        // Spend a reply against the first reading that could include it, then
+        // earlier surpluses. An absent output count cannot disprove input.
+        let split = rises
+            .iter()
+            .position(|r| r.reading.at >= at)
+            .unwrap_or(rises.len());
+        let (before, after) = rises.split_at_mut(split);
+        for rise in after.iter_mut().chain(before.iter_mut().rev()) {
+            if model_name(rise.reading.model.as_str()) != name {
+                continue;
+            }
+            for (amount, n) in left.iter_mut().zip(&mut rise.tokens.0) {
+                let taken = (*amount).min(u64::from(*n));
+                *amount -= taken;
+                *n -= u32::try_from(taken).expect("bounded by a bucket");
+            }
+            // Older totals combine both cache lifetimes.
+            let combined = &mut rise.tokens.0[2];
+            let taken = left[3].min(u64::from(*combined));
+            left[3] -= taken;
+            *combined -= u32::try_from(taken).expect("bounded by the combined writes");
+            if left == [0; 6] {
+                break;
+            }
+        }
+        // A positive count below the listed usage contradicts that model's
+        // summary. A bucket absent from every reading says nothing about it.
+        if left != [0; 6]
+            && list.totals.iter().any(|reading| {
+                model_name(reading.model.as_str()) == name
+                    && reading
+                        .tokens
+                        .0
+                        .iter()
+                        .zip(left)
+                        .any(|(&n, rest)| n > 0 && rest > 0)
+            })
+        {
+            rises.retain(|r| model_name(r.reading.model.as_str()) != name);
+        }
+    }
+    rises
+        .into_iter()
+        .filter(|r| r.tokens != Tokens::default())
+        .map(|r| r.cell(list.session, prices))
+        .collect()
+}
+
+fn increases<'a>(list: &'a CallList, listed: &[CountedCall<'_>]) -> Vec<Rise<'a>> {
     // Old resumes can share a reply without marking it. A call owned by another
     // session is evidence against starting this holder at zero.
     let owned: BTreeSet<_> = listed.iter().map(|call| call.id.event()).collect();
@@ -176,49 +233,7 @@ fn balances<'a>(
         }
     }
 
-    // A late record can replace part or all of an inference. Spend it against the
-    // first reading that could include it, then work back through earlier surpluses.
-    for call in listed {
-        let Some(model) = call.cell.model.as_ref() else {
-            return Vec::new();
-        };
-        let name = model_name(model.as_str());
-        let at = call.at.timestamp_nanos_opt().expect("a joined call");
-        let mut left = call.sum.tokens;
-        let split = rises
-            .iter()
-            .position(|r| r.reading.at >= at)
-            .unwrap_or(rises.len());
-        let (before, after) = rises.split_at_mut(split);
-        for rise in after.iter_mut().chain(before.iter_mut().rev()) {
-            if model_name(rise.reading.model.as_str()) != name {
-                continue;
-            }
-            for (amount, n) in left.iter_mut().zip(&mut rise.tokens.0) {
-                let taken = (*amount).min(u64::from(*n));
-                *amount -= taken;
-                *n -= u32::try_from(taken).expect("bounded by a bucket");
-            }
-            // Older totals combine both cache lifetimes. Charge the listed
-            // one-hour writes against that balance before pricing the rest.
-            let combined = &mut rise.tokens.0[2];
-            let taken = left[3].min(u64::from(*combined));
-            left[3] -= taken;
-            *combined -= u32::try_from(taken).expect("bounded by the combined writes");
-            if left == [0; 6] {
-                break;
-            }
-        }
-        // A lower reading or one using different buckets cannot establish a surplus.
-        if left != [0; 6] {
-            return Vec::new();
-        }
-    }
     rises
-        .into_iter()
-        .filter(|r| r.tokens != Tokens::default())
-        .map(|r| r.cell(list.session, prices))
-        .collect()
 }
 
 impl Rise<'_> {

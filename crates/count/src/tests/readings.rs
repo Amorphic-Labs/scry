@@ -27,7 +27,7 @@ fn batch(lines: &[CallLine]) -> Arc<CallList> {
 }
 
 #[test]
-fn a_reply_and_its_summary_cost_the_same_in_every_delivery_order() {
+fn a_reply_and_its_summary_count_once_in_every_delivery_order() {
     let mut rng = TestRng::deterministic_rng(RngAlgorithm::ChaCha);
     for seed in 0..2048 {
         // The model made one listed request and two unlisted helper requests.
@@ -36,7 +36,9 @@ fn a_reply_and_its_summary_cost_the_same_in_every_delivery_order() {
         let last = rng.random_range(1..1000);
         let spent = first + listed + last;
         let mut reply = call(seed);
-        reply.tokens = Some(Tokens([listed, 0, 0, 0, 0, 0]));
+        // Some summaries report only input. The reply still proves its output.
+        let output = rng.random_range(0..100);
+        reply.tokens = Some(Tokens([listed, 0, 0, 0, output, 0]));
         reply.reasoning = 0;
         let at = rng.random_range(0..5000);
         let mut initial = vec![reading(1, 0, 0), reading(1, 20, first)];
@@ -74,8 +76,8 @@ fn a_reply_and_its_summary_cost_the_same_in_every_delivery_order() {
             let range = time(-1)..time(5001);
             let total = counted.sum_by(range.clone(), |_| Some(()))[&()];
             assert_eq!(
-                (total.calls, total.tokens[0]),
-                (1, u64::from(spent)),
+                (total.calls, total.tokens[0], total.tokens[4]),
+                (1, u64::from(spent), u64::from(output)),
                 "seed {seed}, delivery {a} {b} {c}"
             );
             let days = counted.sum_by(range, |cell| Some(cell.day_in(&Utc)));

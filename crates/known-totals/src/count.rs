@@ -156,6 +156,17 @@ struct TranscriptLine {
 /// What the first line of a forked subagent's own says to it: every line before is a copy.
 const FORK_STARTED: &str = "Fork started — that fork is you.";
 
+fn claude_session(line: &Value, readings: &mut Readings) -> Option<String> {
+    let session = text(line, "sessionId");
+    if let Some(agent) = text(line, "agentId").filter(|_| line["isSidechain"] != false) {
+        if let Some(parent) = session {
+            readings.parents.insert(agent.clone(), parent);
+        }
+        return Some(agent);
+    }
+    session
+}
+
 /// A transcript repeats a call once per content block of its reply, and a fork's holds its
 /// original's calls: the original's own last line counts, or a copy's while the original is gone.
 fn claude_code(
@@ -175,11 +186,7 @@ fn claude_code(
         for (number, line) in lines(&file) {
             at = written_at(&line).or(at);
             has_prompt_marker |= line["type"] == "last-prompt";
-            let agent = text(&line, "agentId").filter(|_| line["isSidechain"] != false);
-            if let (Some(id), Some(parent)) = (&agent, text(&line, "sessionId")) {
-                readings.parents.insert(id.to_owned(), parent);
-            }
-            let Some(session) = agent.or_else(|| text(&line, "sessionId")) else {
+            let Some(session) = claude_session(&line, readings) else {
                 continue;
             };
             sessions.insert(session.clone());

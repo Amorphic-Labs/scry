@@ -47,6 +47,7 @@ fn a_daily_total_needs_both_readings_on_that_local_day() {
     let dates = ["2026-01-01", "2026-01-02", "2026-01-02"].map(str::to_owned);
     let (total, days) = params.totals(&counted, range, &dates);
     assert_eq!(total.input_uncached, 12);
+    assert_eq!(total.calls, 0);
     assert!(days.is_empty());
     let (same, days) = params.totals(&counted, range, &["2026-01-01"; 3].map(str::to_owned));
     assert_eq!(same, total);
