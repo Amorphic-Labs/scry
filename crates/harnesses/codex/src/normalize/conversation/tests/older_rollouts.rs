@@ -1195,6 +1195,31 @@ fn a_reordered_total_cannot_drop_a_recorded_cache_write() {
 }
 
 #[test]
+fn a_record_its_fork_copied_under_a_stepped_clock_counts_once() {
+    // The original's total moved ahead of its record, so the total keys the call.
+    let original = [
+        meta(0, "0.180.0", THREAD, None),
+        output(),
+        token_count(5, FIRST, FIRST),
+        first_record(),
+    ];
+    // The clock stepped back before the fork, whose id sorts before the copied turn's.
+    let fork = [
+        meta(0, "0.180.0", PARENT, Some(THREAD)),
+        turn_started(0, TURN),
+        first_record(),
+    ];
+    let mut records = records(THREAD, &original);
+    records.extend(self::records(PARENT, &fork));
+    let mapped = normalize(&records);
+    let [call] = calls(&mapped)[..] else {
+        panic!("one call")
+    };
+    assert_eq!(call.step.session_id, session_id(&native(THREAD)));
+    assert_eq!(Counts::of(call), FIRST);
+}
+
+#[test]
 fn a_record_after_its_total_counts_the_response_once() {
     let record = first_record();
     let lines = vec![token_count(5, FIRST, FIRST), record.clone(), record];

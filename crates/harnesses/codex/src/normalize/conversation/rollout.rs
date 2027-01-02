@@ -11,7 +11,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
     MapOutcome, MappedRows, Normalizer, RawInput, RawRecord, RawSignal, RowContext, RuleName,
-    SkipRule, SkippedRecord, message_template,
+    SkipRule, SkippedRecord, envelope, message_template,
 };
 use scry_schema::{
     CompactionRow, ContentMessageRow, CoreRow, CoreTable, Entrypoint, ErrorClass, ErrorRow,
@@ -28,9 +28,9 @@ use super::{
     speed_of, stamped, turn_id,
 };
 use crate::capture::{
-    COMPACTION_RESPONSE_ID, Change, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW, INHERITED_BY,
-    INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID, UNNAMED_CALL,
-    USAGE_RECORDS, difference, ids, is_past_a_call, release_of,
+    COMPACTION_RESPONSE_ID, COPIED_FROM, Change, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW,
+    INHERITED_BY, INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID,
+    UNNAMED_CALL, USAGE_RECORDS, difference, ids, is_past_a_call, release_of, thread_of,
 };
 use crate::normalize::inventory::{self, COPIED_HISTORY};
 use crate::normalize::{Identity, position};
@@ -613,6 +613,18 @@ impl Normalizer for RolloutNormalizer {
             }
             (Item::EventMsg(Event::TokenCount { info, rate_limits }), _) => {
                 return line.token_count(thread, info, rate_limits);
+            }
+            // A clock set back before a fork makes the copied turns look like its own, but their
+            // records still name the original, whose rollout may key the call on its total.
+            (Item::TokenUsageRecord(record), _)
+                if stamped(raw, &COPIED_FROM).is_some()
+                    && log
+                        .attributes
+                        .get(envelope::FILE)
+                        .and_then(|path| thread_of(path))
+                        .is_some_and(|holder| holder != record.thread_id) =>
+            {
+                return MapOutcome::Skipped(COPIED_HISTORY);
             }
             (Item::TokenUsageRecord(record), _)
                 if stamped(line.raw, &crate::capture::COUNTED_RESPONSE)
