@@ -953,6 +953,34 @@ pub fn normalizer_versions(
     )
 }
 
+/// How many of a session's stored records a rule skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkippedRow {
+    /// The records.
+    pub record_count: u64,
+}
+
+/// How many records of `tenant`'s session `session` were skipped under `rule`.
+pub fn skipped_records(
+    tenant: TenantId,
+    session: SessionId,
+    rule: &'static str,
+) -> CompiledQuery<SkippedRow> {
+    CompiledQuery::new(
+        format!(
+            "SELECT sum(skipped_count_by_rule[{{rule:String}}]) AS record_count \
+             FROM core_pipeline_range \
+             WHERE {TENANT_PARAM_SQL} AND session_id = {SESSION_SQL}"
+        ),
+        vec![
+            TenantCondition::param(tenant),
+            Param::new("session_id", ParamValue::Text(session.to_string())),
+            Param::new("rule", ParamValue::Text(rule.to_owned())),
+        ],
+    )
+}
+
 /// How a session's provider bills it, from its harness's billing facet.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

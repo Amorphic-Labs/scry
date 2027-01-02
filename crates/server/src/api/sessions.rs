@@ -22,6 +22,7 @@ use scry_feature_sessions::{
     RootOrder, RootPage, RootSort, SessionTrees, SortDirection, StepFacts, StepRow, StoredArtifact,
     StoredSessionRow, ThreadCursor,
 };
+use scry_pipeline::REPLACED_RULE;
 use scry_query::{CompiledQuery, TimeRange};
 use scry_schema::{EventId, HarnessKind, SessionId, TenantId};
 use scry_store::ReaderPool;
@@ -975,6 +976,9 @@ pub(crate) struct SessionDetail {
     /// Its billing facet; null when its harness wrote none.
     #[schema(required = true)]
     pub(crate) billing: Option<Billing>,
+    /// How many of its stored records no longer count, because its session file was shortened,
+    /// rewritten or replaced after scry read them. Nothing else in the answer holds them.
+    pub(crate) replaced_record_count: u64,
 }
 
 /// What a session's read answers besides the session.
@@ -2216,7 +2220,7 @@ pub(crate) async fn session_detail(
 ) -> Result<SessionDetail, Problem> {
     let tenant = app.reader_tenant(caller).await?;
     let clickhouse = &app.stores.clickhouse;
-    let ((root, trees), versions, billing) = tokio::try_join!(
+    let ((root, trees), versions, billing, replaced) = tokio::try_join!(
         tree_of(app, tenant, session_id),
         async {
             clickhouse
@@ -2232,6 +2236,16 @@ pub(crate) async fn session_detail(
                 .fetch_in(
                     ReaderPool::Session,
                     &sessions::session_billing(tenant, session_id),
+                )
+                .await
+                .map_err(Problem::internal)
+        },
+        async {
+            let rule = REPLACED_RULE.name.as_str();
+            clickhouse
+                .fetch_in(
+                    ReaderPool::Session,
+                    &sessions::skipped_records(tenant, session_id, rule),
                 )
                 .await
                 .map_err(Problem::internal)
@@ -2258,6 +2272,7 @@ pub(crate) async fn session_detail(
             claude_code_fast_mode_state: row.claude_code_fast_mode_state,
             claude_code_fast_mode_disabled_reason: row.claude_code_fast_mode_disabled_reason,
         }),
+        replaced_record_count: replaced.iter().map(|row| row.record_count).sum(),
     })
 }
 

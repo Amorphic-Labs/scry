@@ -21,6 +21,7 @@ export function sessionDetail(session: Partial<SessionSummary>): SessionDetail {
     },
     normalizer_versions: [{ stream: "claude-code.transcript", version: 3 }],
     billing: null,
+    replaced_record_count: 0,
   };
 }
 

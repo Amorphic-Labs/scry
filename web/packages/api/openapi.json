@@ -10425,7 +10425,14 @@
       "SessionDetail": {
         "type": "object",
         "description": "One session in full.",
-        "required": ["session", "tree", "root_tree", "normalizer_versions", "billing"],
+        "required": [
+          "session",
+          "tree",
+          "root_tree",
+          "normalizer_versions",
+          "billing",
+          "replaced_record_count"
+        ],
         "properties": {
           "billing": {
             "oneOf": [
@@ -10444,6 +10451,12 @@
               "$ref": "#/components/schemas/NormalizerVersion"
             },
             "description": "Each normalizer version that wrote its rows, by stream."
+          },
+          "replaced_record_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of its stored records no longer count, because its session file was shortened,\nrewritten or replaced after scry read them. Nothing else in the answer holds them.",
+            "minimum": 0
           },
           "root_tree": {
             "oneOf": [

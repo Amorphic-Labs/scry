@@ -9,6 +9,8 @@ import * as zod from 'zod';
 
 export const sessionDetailNormalizerVersionsItemVersionMin = 0;
 
+export const sessionDetailReplacedRecordCountMin = 0;
+
 export const sessionDetailRootTreeOneNodesItemSessionArtifactsItemOneOneNumberMin = 0;
 
 export const sessionDetailRootTreeOneNodesItemSessionCompactionCountMin = 0;
@@ -233,6 +235,7 @@ export const SessionDetail = zod.object({
   "stream": zod.string().describe('The stream it read, such as `claude-code.transcript`.'),
   "version": zod.int().min(sessionDetailNormalizerVersionsItemVersionMin).describe('The version.')
 }).describe('A normalizer version that wrote some of a session\'s rows.')).describe('Each normalizer version that wrote its rows, by stream.'),
+  "replaced_record_count": zod.int().min(sessionDetailReplacedRecordCountMin).describe('How many of its stored records no longer count, because its session file was shortened,\nrewritten or replaced after scry read them. Nothing else in the answer holds them.'),
   "root_tree": zod.union([zod.object({
   "nodes": zod.array(zod.object({
   "session": zod.object({

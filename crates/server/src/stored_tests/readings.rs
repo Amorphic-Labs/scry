@@ -1,6 +1,6 @@
 //! What a file written anew does to the records of its earlier content.
 
-use scry_pipeline::{ClosedReading, LineFile, ReadingId, ReplacedReading, envelope};
+use scry_pipeline::{ClosedReading, LineFile, REPLACED_RULE, ReadingId, ReplacedReading, envelope};
 use scry_store::{FileRange, RAW_READ_BUDGET_BYTES, ReadTimes};
 
 use super::*;
@@ -160,19 +160,21 @@ impl Files {
             .expect("reads raw")
     }
 
-    /// How many records of each session are counted as replaced.
-    async fn replaced_counts(&self) -> Vec<(String, u64)> {
+    /// How many records of session `name` its page says no longer count.
+    async fn replaced_count(&self, name: &str) -> u64 {
+        let (tenant, session) = (self.r.tenant, EventsHarness::session(name));
+        let rule = REPLACED_RULE.name.as_str();
+        let query =
+            scry_feature_sessions::skipped_records(TenantId::from_uuid(tenant), session, rule);
+        // The server's own reader sees only the install's tenant.
         client_on(&self.r.database)
-            .query(
-                "SELECT lower(hex(assumeNotNull(session_id))), \
-                    sum(skipped_count_by_rule['replaced']) AS replaced FROM core_pipeline_range \
-                 WHERE tenant_id = {tenant:UUID} AND session_id IS NOT NULL \
-                 GROUP BY ALL HAVING replaced > 0 ORDER BY ALL",
-            )
-            .param("tenant", self.r.tenant.to_string())
-            .fetch_all()
+            .query(query.sql())
+            .param("tenant_id", tenant.to_string())
+            .param("session_id", session.to_string())
+            .param("rule", rule)
+            .fetch_one()
             .await
-            .expect("reads core_pipeline_range")
+            .expect("reads the count")
     }
 }
 
@@ -204,10 +206,8 @@ async fn the_records_of_a_file_written_anew_count_no_more_once_its_new_content_i
             ["v1:kept"],
             "the new content holds no line of it"
         );
-        assert_eq!(
-            f.replaced_counts().await,
-            [(EventsHarness::session("a").to_string(), 2)]
-        );
+        assert_eq!(f.replaced_count("a").await, 2);
+        assert_eq!(f.replaced_count("b").await, 0);
         let none = String::new();
         assert_eq!(
             f.stored().await,
@@ -320,7 +320,7 @@ async fn records_count_again_once_a_late_one_shows_that_their_name_held_two_cont
         f.r.titles("a").await,
         ["v1:one", "v1:seven", "v1:three", "v1:two"]
     );
-    assert_eq!(f.replaced_counts().await, []);
+    assert_eq!(f.replaced_count("a").await, 0);
 }
 
 #[tokio::test]

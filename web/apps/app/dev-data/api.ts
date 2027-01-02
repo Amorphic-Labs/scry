@@ -1153,6 +1153,8 @@ function sessionDetail({ world, params, url }: RouteInput): HandlerResult {
           input.streams.some((stream) => stream.startsWith(record.summary.harness)),
         )
         .map((input) => ({ stream: input.streams[0] ?? input.id, version: input.version })),
+      // One session in 16 had its file rewritten.
+      replaced_record_count: record.summary.id.endsWith("7") ? 1_204 : 0,
     },
   };
 }
