@@ -1159,6 +1159,26 @@ async fn a_pass_rerun_after_some_chunks_landed_writes_every_other_row_once() {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_scan_can_read_the_session_fixture_in_its_block_range() {
+    // The scan decodes every row before filtering by tenant. Seed the other test's rows
+    // inside the range so the read covers them even when tests run one at a time.
+    let n = Normalizing::new().await;
+    let (_database, linking) = Linking::isolated().await;
+    let app = app(site_tenant()).await;
+    let fixture = crate::api::sessions::tests::stored::seed(&app).await;
+    let child = fixture.child.parse().expect("session id");
+    let rows = n.ends(*site_tenant().as_uuid()).await;
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, CoreRow::SessionEnd(end) if end.session_id == child))
+    );
+    // The API's partial session rows must stay out of the linker's full-row scan.
+    linking.enqueue(&settle_at_once()).await;
+    assert_eq!(linking.queued().await, 0);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_pass_over_a_range_without_its_streams_finishes_unread_and_the_next_misses_no_row() {
     let n = Normalizing::new().await;
     let scan = n.scan(blocks(1000));
@@ -1525,9 +1545,12 @@ impl Linking {
         }
     }
 
-    /// A linker on this worktree's test databases, its cursor pairs opened past every block.
-    async fn new() -> Self {
-        Self::on(stores().await).await
+    /// The linker decodes every session before checking its harness. Other tests insert
+    /// just the columns their queries need, so give this scan its own tables.
+    async fn isolated() -> (DedicatedDatabase, Self) {
+        let database = DedicatedDatabase::new("session-linker");
+        let linking = Self::on(stores_on((*database).clone()).await).await;
+        (database, linking)
     }
 
     /// A linker on `stores`, its cursor pairs opened past every block.
@@ -1632,7 +1655,7 @@ impl Linking {
 
     /// The `unit_version` of each batch of `unit`, lowest first.
     async fn batches(&self, unit: SessionId) -> Vec<u64> {
-        raw_client()
+        client_on(self.stores.clickhouse.database())
             .query(
                 "SELECT unit_version FROM core_link WHERE tenant_id = {tenant:UUID} \
                  AND linker = {linker:String} AND unit = unhex({unit:String}) AND kind = 'batch' \
@@ -3310,7 +3333,7 @@ async fn the_call_lines_settle_on_their_own_longest_wait() {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_session_linkers_batch_queues_the_sessions_call_lines() {
-    let l = Linking::new().await;
+    let (_database, l) = Linking::isolated().await;
     let session = SessionId::from_bytes(random().to_be_bytes());
     l.write(vec![
         l.origin.session(session, None),
@@ -4214,7 +4237,7 @@ async fn a_replays_wait_ends_only_once_the_bulk_statement_in_flight_lands() {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_session_linkers_batch_queues_the_sessions_facts_at_once() {
-    let l = Linking::new().await;
+    let (_database, l) = Linking::isolated().await;
     let session = SessionId::from_bytes(random().to_be_bytes());
     l.write(vec![
         l.origin.session(session, None),
@@ -4577,7 +4600,7 @@ async fn facts_startup_and_repricing_replace_older_versions_above_the_stored_gen
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_session_linkers_batch_queues_the_sessions_steps() {
-    let l = Linking::new().await;
+    let (_database, l) = Linking::isolated().await;
     let session = SessionId::from_bytes(random().to_be_bytes());
     l.write(vec![
         l.origin.session(session, None),
@@ -4813,7 +4836,7 @@ async fn a_failed_delete_of_superseded_steps_fails_the_pass_and_the_next_batch_d
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn linking_a_unit_twice_writes_its_batch_once() {
-    let l = Linking::new().await;
+    let (_database, l) = Linking::isolated().await;
     let session = SessionId::from_bytes(random().to_be_bytes());
     l.write(vec![
         l.origin.session(session, None),
@@ -4863,7 +4886,7 @@ async fn linking_a_unit_twice_writes_its_batch_once() {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_late_row_relinks_its_unit_at_a_higher_unit_version() {
-    let l = Linking::new().await;
+    let (_database, l) = Linking::isolated().await;
     let session = SessionId::from_bytes(random().to_be_bytes());
     l.write(vec![l.origin.session(session, None)]).await;
     l.link(&settle_at_once()).await;
@@ -4877,7 +4900,7 @@ async fn a_late_row_relinks_its_unit_at_a_higher_unit_version() {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn an_unsettled_unit_is_not_linked() {
-    let l = Linking::new().await;
+    let (_database, l) = Linking::isolated().await;
     let session = SessionId::from_bytes(random().to_be_bytes());
     l.write(vec![l.origin.session(session, None)]).await;
 
@@ -4890,7 +4913,7 @@ async fn an_unsettled_unit_is_not_linked() {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_late_parent_relinks_its_child_and_a_late_grandparent_both() {
-    let l = Linking::new().await;
+    let (_database, l) = Linking::isolated().await;
     let [child, parent, grandparent] =
         [(); 3].map(|()| SessionId::from_bytes(random().to_be_bytes()));
     let config = settle_at_once();
@@ -7755,7 +7778,7 @@ impl Linker for FlakyLinker {
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_settle_loop_reports_a_unit_that_fails_to_link_until_it_links() {
-    let l = Linking::new().await;
+    let (_database, l) = Linking::isolated().await;
     // The failing unit settles first, so the other one linking shows the pass goes on past it:
     // units of one enqueue settle in unit id order.
     let [failing, linking] = {

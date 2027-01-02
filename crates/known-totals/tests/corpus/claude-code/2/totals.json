@@ -1,0 +1,23 @@
+{
+  "01a01edd-1340-7e42-aff2-bcbfdd7e532f": {
+    "cache_read": 74131,
+    "cache_write_1h": 9069,
+    "cache_write_5m": 3618,
+    "calls": 2,
+    "file_and_line": [
+      [
+        "projects/-work-demo/01a01edd-1340-7e42-aff2-bcbfdd7e532f.jsonl",
+        5
+      ],
+      [
+        "projects/-work-demo/01a01edd-1340-7e42-aff2-bcbfdd7e532f.jsonl",
+        7
+      ]
+    ],
+    "input_uncached": 1987,
+    "nano_usd": 160056200,
+    "output": 2332,
+    "reasoning": 539,
+    "rule": "Count each listed reply once at its final line. Sum its requests at their model prices on that day. Reasoning is part of output."
+  }
+}

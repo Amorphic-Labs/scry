@@ -3776,8 +3776,9 @@ pub(crate) mod tests {
             .await;
             // The child fails after its call at 67: an end with activity after it isn't one.
             run(&format!(
-                "INSERT INTO core_session_end (tenant_id, event_id, ts, session_id, end_time, \
-                 status) VALUES ('{tenant}', {}, '{end}', {}, '{end}', 'error')",
+                "INSERT INTO core_session_end (tenant_id, event_id, ts, stream, raw_ref, \
+                 session_id, end_time, status) VALUES ('{tenant}', {}, '{end}', \
+                 'claude-code.transcript', ('raw_otel_logs', 1, 0), {}, '{end}', 'error')",
                 id(&new_id()),
                 id(child),
                 end = at(68)

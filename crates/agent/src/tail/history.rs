@@ -286,9 +286,15 @@ mod tests {
         else {
             panic!("first scan")
         };
-        // test-wait: the rewrite needs a later change time even on a 10 ms clock.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        fs::write(&path, format!("{ends}2\n{ends}")).unwrap();
+        let changed = || {
+            let file = fs::metadata(&path).unwrap();
+            (file.ctime(), file.ctime_nsec())
+        };
+        let before = changed();
+        // The clock behind a file's change time can stand still for 10 ms.
+        while changed() == before {
+            fs::write(&path, format!("{ends}2\n{ends}")).unwrap();
+        }
         fs::File::open(&path)
             .unwrap()
             .set_modified(old.modified.unwrap())

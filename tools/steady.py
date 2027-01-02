@@ -1,4 +1,4 @@
-"""One quarter of the weekly run. Print each seed before scheduling its tests."""
+"""One of five parallel batches per weekly clock."""
 
 import json
 import os
@@ -6,7 +6,10 @@ from pathlib import Path
 import random
 import re
 import subprocess
+import sys
 import tempfile
+
+from test_issues import record_failures
 
 LIBRARY = "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1"
 
@@ -41,12 +44,28 @@ def rust_clock():
     return env
 
 
+def test_names(ignored):
+    tests = json.loads(subprocess.check_output([
+        "cargo", "nextest", "list", "--locked", "--workspace", "--run-ignored",
+        "only" if ignored else "default", "--message-format", "json"]))
+    return [name for suite in tests["rust-suites"].values() for name, case in suite["testcases"].items()
+            if case["filter-match"]["status"] == "matches"]
+
+
+def failed_suite(command, env, cwd=".", report="target/nextest/ci/tests.xml"):
+    status = subprocess.run(command, cwd=cwd, env=os.environ | env)
+    if status.returncode:
+        record_failures(Path(cwd) / report)
+    return status.returncode != 0
+
+
+def stores():
+    return failed_suite(["just", "test-int-all"], rust_clock() | {"NEXTEST_TEST_THREADS": "8"})
+
+
 def main():
     nextest = ["cargo", "nextest"]
-    tests = json.loads(subprocess.check_output(
-        [*nextest, "list", "--locked", "--workspace", "--message-format", "json"]))
-    names = [name for suite in tests["rust-suites"].values() for name, case in suite["testcases"].items()
-             if not case["ignored"] and case["filter-match"]["status"] == "matches"]
+    names = test_names(False)
     failed = False
     with tempfile.TemporaryDirectory() as directory:
         config = Path(directory) / "nextest.toml"
@@ -54,17 +73,31 @@ def main():
             seed = random.randrange(1, 2**31)
             print(f"Round {round_number + 1}, seed {seed}", flush=True)
             config.write_text(shuffled_config(names, seed))
-            rust = subprocess.run([*nextest, "--config-file", config, "run", "--locked",
-                                   "--workspace", "--status-level", "fail"],
-                                  env=os.environ | (rust_clock() if not round_number else {}))
-            web = subprocess.run(["node_modules/.bin/vp", "test", "run", "--sequence.shuffle",
-                                  f"--sequence.seed={seed}"], cwd="web",
-                                 env=os.environ | (clock() if not round_number else {}))
-            failed |= rust.returncode != 0 or web.returncode != 0
-    stores = subprocess.run(["just", "test-int-all"],
-                            env=os.environ | rust_clock() | {"NEXTEST_TEST_THREADS": "8"})
-    return failed or stores.returncode != 0
+            failed |= failed_suite([*nextest, "--config-file", config, "run", "--locked",
+                                    "--workspace", "--status-level", "fail"], rust_clock() if not round_number else {})
+            failed |= failed_suite(["node_modules/.bin/vp", "test", "run", "--sequence.shuffle",
+                                    f"--sequence.seed={seed}", "--reporter=default", "--reporter=junit",
+                                    "--outputFile.junit=tests.xml"], clock() if not round_number else {}, "web", "tests.xml")
+    return stores() or failed
+
+
+def weekly(batch):
+    seed = random.randrange(1, 2**31)
+    print(f"Batch {batch}, seed {seed}", flush=True)
+    with tempfile.TemporaryDirectory() as directory:
+        config = Path(directory) / "nextest.toml"
+        config.write_text(shuffled_config(test_names(True), seed))
+        os.environ["SHUFFLE_CONFIG"] = str(config)
+        # Build the unit tests on just one runner per zone. Its five rounds include
+        # the shifted date once, and each runner handles one full integration round.
+        failed = main() if batch == 1 else stores()
+        failed |= failed_suite(["just", "test-e2e"], rust_clock() | {"NEXTEST_TEST_THREADS": "4"})
+    browser = clock()
+    browser["BROWSER_CLOCK"] = browser.pop("LD_PRELOAD", "")
+    failed |= failed_suite(["just", "web-browser"], browser | {"SHUFFLE_SEED": str(seed)},
+                           report="web/apps/app/tests.xml")
+    return failed
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(weekly(int(sys.argv[1])))

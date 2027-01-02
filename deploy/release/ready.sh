@@ -15,6 +15,7 @@ problem() {
 [ "$GITHUB_REF" = refs/heads/main ] || problem "a release comes from main, not $GITHUB_REF"
 ci="$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --json conclusion --jq '.[0].conclusion')"
 [ "$ci" = success ] || problem "CI hasn't passed on main for $GITHUB_SHA (${ci:-not finished}): run this again once it has"
+python3 deploy/release/first_attempts.py || problem "cannot verify 49 first-attempt passes in the last 50 completed main CI runs"
 
 # A passing rerun leaves the failure visible until its issue is resolved.
 if ! unsteady="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --paginate \
