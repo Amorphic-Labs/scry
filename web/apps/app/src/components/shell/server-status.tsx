@@ -90,11 +90,15 @@ function measureStatus(line: HTMLDivElement | null) {
   };
 }
 
-/** One warning under the top bar while the visible page has lost the server's heartbeat. */
-export function ServerStatus({ openFeed }: { openFeed: OpenLiveFeed }) {
+/**
+ * One warning under the top bar while the visible page has lost the server's heartbeat. Without a
+ * feed to open it stays silent.
+ */
+export function ServerStatus({ openFeed }: { openFeed: OpenLiveFeed | null }) {
   const client = useQueryClient();
   const [isSilent, setIsSilent] = useState(false);
   useEffect(() => {
+    if (openFeed === null) return undefined;
     let feed: LiveFeed | null = null;
     let subscription: AbortController | null = null;
     let timer: ReturnType<typeof setTimeout>;

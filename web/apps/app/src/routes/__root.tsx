@@ -235,7 +235,8 @@ function Shell() {
                   hasMoney={hasMoney}
                   onOpenPalette={() => setOverlay("palette")}
                 />
-                <ServerStatus openFeed={openLiveFeed} />
+                {/* The static page is made without EventSource, yet must hold the same elements. */}
+                <ServerStatus openFeed={typeof EventSource === "undefined" ? null : openLiveFeed} />
                 {/* The skip link lands here, on whichever page's <main> is inside. */}
                 <div id="main" tabIndex={-1} className="scroll-mt-top-bar outline-none">
                   {/* A cached route can finish before React attaches to the static loading page.
