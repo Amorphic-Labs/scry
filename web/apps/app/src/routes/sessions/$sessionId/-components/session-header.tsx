@@ -600,6 +600,16 @@ function Facts({
             </Link>
           ),
         },
+    detail.replaced_record_count === 0
+      ? null
+      : {
+          label: "File rewritten",
+          title:
+            "This session's file was shortened, rewritten or replaced after scry read it. Only its new content counts and shows.",
+          value: `${countOf(detail.replaced_record_count, "older record")} no longer ${
+            detail.replaced_record_count === 1 ? "counts" : "count"
+          }`,
+        },
   ];
   return (
     <dl className={FACTS_LINE}>

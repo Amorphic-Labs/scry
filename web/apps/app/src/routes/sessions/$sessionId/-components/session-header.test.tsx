@@ -56,6 +56,32 @@ function Harness() {
 }
 
 test.each([
+  { count: 0, line: null },
+  { count: 1, line: "1 older record no longer counts" },
+  { count: 1_204, line: "1,204 older records no longer count" },
+])(
+  "a session with $count replaced records says so only when there are any",
+  async ({ count, line }) => {
+    server.use(
+      getGetSessionMockHandler({
+        ...sessionDetail({ id: SESSION_ID }),
+        replaced_record_count: count,
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await renderInRouter(
+      <QueryClientProvider client={client}>
+        <Harness />
+      </QueryClientProvider>,
+      "/",
+    );
+
+    await screen.findByText("Started");
+    expect(screen.queryByText("File rewritten")?.nextSibling?.textContent ?? null).toBe(line);
+  },
+);
+
+test.each([
   { url: "/", name: "Total by turn", yTitle: "USD at API prices" },
   { url: "/?basis=spent", name: "Spent by turn", yTitle: "USD spent" },
   { url: "/?basis=plan_value", name: "Plan value by turn", yTitle: "USD of plan value" },
