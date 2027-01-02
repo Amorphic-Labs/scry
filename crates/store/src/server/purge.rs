@@ -657,8 +657,8 @@ pub struct Purge {
     pub requested_by: String,
     /// When.
     pub requested_at: DateTime<Utc>,
-    /// When its last step was done and its partitions rewritten, so no old byte is left;
-    /// `None` until then.
+    /// When its last step was done and its partitions rewritten, so no old byte is left but the
+    /// raw rows a full disk keeps masked ([`ClickHouse::submit_rewrite`]); `None` until then.
     pub ended_at: Option<DateTime<Utc>>,
     /// Its steps done.
     pub steps_done: u64,
@@ -1380,11 +1380,11 @@ impl ClickHouse {
         .await
     }
 
-    /// Whether removing masked rows would change any surviving record's position. ClickHouse
-    /// 26.3 reads a missing `_block_offset` as the row's current part offset. `MutateTask` keeps only
-    /// offsets already on disk, so removing an earlier row would redirect raw references and
-    /// saved secret matches. Check only masked parts missing that column. Their survivors start
-    /// at zero without gaps exactly when the greatest offset is less than their count.
+    /// Whether a mutation that removes `partition`'s masked rows would move a surviving one, and so
+    /// every raw reference and secret match naming it. ClickHouse 26.3 stores no `_block_offset` in
+    /// a part until a merge, reads it as the row's place in the part, and a mutation doesn't add
+    /// it. In such a part no row moves only when the survivors come first: then the greatest
+    /// offset is below their count.
     async fn raw_mask_moves_rows(
         &self,
         table: RawTable,
@@ -1410,22 +1410,70 @@ impl ClickHouse {
         Ok(parts > 0)
     }
 
-    /// Submits `rewrite` of `partition`. Hold the settle passes off for tables they write
-    /// ([`Postgres::exclude_settle_passes`]). Mutations run asynchronously, merges here wait.
+    /// The raw partitions holding masked rows that the disk has room to merge away. ClickHouse
+    /// 26.3 refuses a forced merge unless more than twice the partition's size is free
+    /// (`DISK_USAGE_COEFFICIENT_TO_SELECT`).
+    pub async fn read_mergeable_raw_partitions(
+        &self,
+    ) -> Result<BTreeSet<TablePartition>, ClickHouseError> {
+        let tables: Vec<_> = RawTable::ALL.iter().map(|table| table.as_str()).collect();
+        let found: Vec<(String, String)> = self
+            .retry_transient(|| {
+                self.client
+                    .query(
+                        "SELECT table, partition_id FROM system.parts \
+                         WHERE database = currentDatabase() AND active \
+                           AND table IN {tables:Array(String)} \
+                           AND NOT startsWith(partition_id, 'patch-') \
+                         GROUP BY table, partition_id \
+                         HAVING max(has_lightweight_delete) AND 2 * sum(bytes_on_disk) < \
+                           (SELECT unreserved_space FROM system.disks WHERE name = 'default')",
+                    )
+                    .param("tables", &tables)
+                    .fetch_all()
+            })
+            .await?;
+        found
+            .into_iter()
+            .map(|(table, partition)| {
+                Ok(TablePartition {
+                    table: table
+                        .parse()
+                        .map_err(|e| self.invalid("system.parts", "table", e))?,
+                    partition: PartitionId(partition),
+                })
+            })
+            .collect()
+    }
+
+    /// Submits `rewrite` of `partition`: a mutation, which runs on after this returns, or the
+    /// merge that takes its place ([`PartitionRewrite::ApplyDeletedMask`]), which this waits for.
+    /// Without room for the merge, the dead raw rows stay masked, so no query reads them, until
+    /// ClickHouse merges their parts or [`Self::read_mergeable_raw_partitions`] lists the
+    /// partition. Hold the settle passes off for the tables they write
+    /// ([`Postgres::exclude_settle_passes`]).
     pub async fn submit_rewrite(
         &self,
         partition: &TablePartition,
         rewrite: PartitionRewrite,
     ) -> Result<(), ClickHouseError> {
+        let target = partition;
         let TablePartition { table, partition } = partition;
-        // The replay pass owns raw deletes through both steps. After APPLY PATCHES, inserts
-        // add no masks and concurrent merges can only make more parts safe: MergeTask writes
-        // the original offsets. A partition is the smallest merge OPTIMIZE can force.
+        // No part turns unsafe after the check: only the replay pass deletes raw rows, and a
+        // merge stores the offsets. A partition is the smallest merge OPTIMIZE can force.
         if let PurgedTable::Raw(raw) = table
             && rewrite == PartitionRewrite::ApplyDeletedMask
             && self.raw_mask_moves_rows(*raw, partition).await?
         {
-            // A refused merge must leave the purge unfinished so the next pass retries it.
+            if !self.read_mergeable_raw_partitions().await?.contains(target) {
+                tracing::info!(
+                    %table,
+                    partition = partition.as_str(),
+                    "too little free disk to merge deleted raw rows away; they stay hidden"
+                );
+                return Ok(());
+            }
+            // Any other refusal must leave the purge unfinished so the next pass retries it.
             return self
                 .client
                 .query(&format!(

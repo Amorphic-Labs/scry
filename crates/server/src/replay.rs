@@ -1063,10 +1063,11 @@ impl Runner {
     }
 
     /// Rewrites the partitions each purge whose run has done its last step touched, outside
-    /// every cursor lock, so no old byte of what it removed is left, queues every day's slow
-    /// thresholds, whose calls it may have removed, and ends it, deleting the kept monitor match
-    /// rows of the sessions it recorded. A purge whose rewrite fails records the error as its
-    /// run's stall and is tried again next pass; the others go on.
+    /// every cursor lock, so no old byte of what it removed is left but what a full disk keeps
+    /// masked ([`ClickHouse::submit_rewrite`]), queues every day's slow thresholds, whose calls it
+    /// may have removed, and ends it, deleting the kept monitor match rows of the sessions it
+    /// recorded. A purge whose rewrite fails records the error as its run's stall and is tried
+    /// again next pass; the others go on.
     async fn rewrite_purges(&self, stores: &Stores) -> Result<(), ReplayError> {
         let unrewritten = stores
             .postgres
@@ -1191,14 +1192,23 @@ impl Runner {
     }
 
     /// Rewrites the partitions of the superseded batches' tables that are due
-    /// ([`due_partitions`]), unless a run started first.
+    /// ([`due_partitions`]) and the raw ones whose dead rows a purge left masked for want of disk
+    /// and that now fit ([`ClickHouse::read_mergeable_raw_partitions`]), unless a run started
+    /// first.
     async fn apply_due_patches(&self, stores: &Stores) -> Result<(), ReplayError> {
         // Read once: an applied patch part stays listed in `system.parts` for a while, so a reread
         // would find it again.
-        let partitions = due_partitions(
+        let mut partitions = due_partitions(
             stores
                 .clickhouse
                 .read_patched_partitions()
+                .await
+                .map_err(ReplayError::ReadPatchedPartitions)?,
+        );
+        partitions.extend(
+            stores
+                .clickhouse
+                .read_mergeable_raw_partitions()
                 .await
                 .map_err(ReplayError::ReadPatchedPartitions)?,
         );
@@ -2604,8 +2614,7 @@ async fn submit_rewrite(
     partition: &TablePartition,
     rewrite: PartitionRewrite,
 ) -> Result<Result<(), ClickHouseError>, ReplayError> {
-    // Only the replay pass deletes or masks raw. A synchronous merge must let the settle
-    // passes keep storing live sessions.
+    // The settle passes delete nothing from raw, and a raw merge may take minutes.
     if matches!(partition.table, PurgedTable::Raw(_)) {
         return Ok(clickhouse.submit_rewrite(partition, rewrite).await);
     }

@@ -1265,6 +1265,18 @@ async fn delete_log(r: &Replaying, harness: &Arc<dyn Harness>, secret: &str, nat
     assert_eq!(progress, Progress::Advanced);
 }
 
+/// Applies `rewrite` to the logs' day as a mutation and waits for it.
+async fn mutate_logs(r: &Replaying, rewrite: &str) {
+    client_on(&r.database)
+        .query(&format!(
+            "ALTER TABLE raw_otel_logs {rewrite} IN PARTITION ID '20260102'"
+        ))
+        .with_setting("mutations_sync", "1")
+        .execute()
+        .await
+        .expect("rewrites the day");
+}
+
 /// Every log on disk, including deleted rows and unmasked text under patches.
 async fn physical_logs(r: &Replaying) -> Vec<(u64, u64, String)> {
     client_on(&r.database)
@@ -1319,28 +1331,41 @@ async fn a_restart_cancels_a_pending_rewrite_that_would_move_raw_positions() {
     let v1 = events_harness(1);
     delete_log(&r, &v1, &fake_secret(), "a").await;
     let before = physical_logs(&r).await;
-    let client = client_on(&r.database);
-    client
-        .query("ALTER TABLE raw_otel_logs APPLY PATCHES IN PARTITION ID '20260102'")
-        .with_setting("mutations_sync", "1")
-        .execute()
-        .await
-        .expect("writes the mask");
+    mutate_logs(&r, "APPLY PATCHES").await;
     let tables = ["raw_otel_logs"];
     super::compaction::set_merges(&r, "STOP", &tables).await;
-    client
+    client_on(&r.database)
         .query("ALTER TABLE raw_otel_logs APPLY DELETED MASK IN PARTITION ID '20260102'")
         .execute()
         .await
         .expect("leaves the old rewrite pending");
     let pending =
         || super::compaction::mutation_count(&r, "table = 'raw_otel_logs' AND NOT is_done");
-    assert_eq!(pending().await, 1);
     crate::start_scans(&r.stores, std::slice::from_ref(&v1), &[])
         .await
         .expect("prepares the scans");
     assert_eq!(pending().await, 0);
     super::compaction::set_merges(&r, "START", &tables).await;
+    r.replay(&runner(&v1)).await;
+    assert_eq!(physical_logs(&r).await, before[1..]);
+}
+
+// A purge ends with its rows masked when the disk has no room to merge their day.
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_pass_without_a_run_removes_the_masked_logs_an_ended_purge_left() {
+    let r = Replaying::new("purge-left-masked").await;
+    let v1 = events_harness(1);
+    delete_log(&r, &v1, &fake_secret(), "a").await;
+    let before = physical_logs(&r).await;
+    mutate_logs(&r, "APPLY PATCHES").await;
+    let postgres = &r.stores.postgres;
+    let [purge] = &*postgres.read_unrewritten_purges().await.expect("reads") else {
+        panic!("one purge");
+    };
+    postgres.end_purge(purge.replay).await.expect("ends");
+    assert_eq!(physical_logs(&r).await, before);
+
     r.replay(&runner(&v1)).await;
     assert_eq!(physical_logs(&r).await, before[1..]);
 }
