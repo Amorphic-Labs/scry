@@ -637,14 +637,52 @@ async fn a_rewrite_is_submitted_once_no_batch_is_being_stored() {
     let postgres = &r.stores.postgres;
     let held = postgres.share_settle_passes().await.expect("holds");
     let runner = runner(&events_harness(1));
-    let release = async {
-        wait_for_blocked_advisory_lock(postgres).await;
-        assert_eq!(mutation_count(&r, "command LIKE '(APPLY %'").await, 0);
-        held.release().await.expect("releases");
-    };
-    let (passed, ()) = tokio::join!(runner.pass(&r.stores), release);
-    passed.expect("compacts");
+    let mut pass = std::pin::pin!(runner.pass(&r.stores));
+    tokio::select! {
+        result = &mut pass => panic!("compacted while held: {result:?}"),
+        () = wait_for_blocked_advisory_lock(postgres) => {}
+    }
+    assert_eq!(mutation_count(&r, "command LIKE '(APPLY %'").await, 0);
+    held.release().await.expect("releases");
+    pass.await.expect("compacts");
     assert_eq!(patched_partitions(&r).await, []);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_threshold_batch_waits_for_the_rewrite_and_its_submission() {
+    let r = Replaying::new("compact-thresholds").await;
+    let client = client_on(&r.database);
+    let tenant = TenantId::from_uuid(r.tenant);
+    write_a_recent_call_line(&client, tenant).await;
+    client
+        .query("INSERT INTO core_slow_threshold (tenant_id, day) SELECT {tenant:UUID}, today()")
+        .param("tenant", tenant.to_string())
+        .execute()
+        .await
+        .expect("writes an older threshold");
+    let postgres = &r.stores.postgres;
+    let held = postgres.exclude_settle_passes().await.expect("holds");
+    let consumer = Arc::new(LinkConsumer::slow_thresholds());
+    let config = ServerConfig::default();
+    let mut pass = std::pin::pin!(consumer.settle(&r.stores, &config));
+    tokio::select! {
+        result = &mut pass => panic!("stored during submission: {result:?}"),
+        () = wait_for_blocked_advisory_lock(postgres) => {}
+    }
+    let tables = ["core_slow_threshold"];
+    set_merges(&r, "STOP", &tables).await;
+    client
+        .query("ALTER TABLE core_slow_threshold APPLY DELETED MASK IN PARTITION ID 'all'")
+        .execute()
+        .await
+        .expect("submits the rewrite");
+    held.release().await.expect("releases");
+    let passed = tokio::time::timeout(Duration::from_secs(1), &mut pass).await;
+    assert!(passed.is_err(), "the thresholds wait: {passed:?}");
+    set_merges(&r, "START", &tables).await;
+    pass.await.expect("settles");
+    assert_eq!(queued_days(postgres, tenant).await, []);
 }
 
 #[tokio::test]
