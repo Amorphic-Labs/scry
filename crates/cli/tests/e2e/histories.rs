@@ -477,3 +477,188 @@ fn the_total_agrees_with_the_histories_even_when_only_a_fork_survives() {
     assert!(check_total(&written.site, expected) > number);
     assert!(written.site.stop().success());
 }
+
+/// How a session file comes to hold other content.
+#[derive(Clone, Copy, Debug)]
+enum Rewrite {
+    /// Its second half is cut off.
+    Shorten,
+    /// Other content is written into it.
+    InPlace,
+    /// Another file takes its name.
+    Rename,
+}
+
+/// A session file that gets other content.
+struct Rewritten {
+    harness: Harness,
+    how: Rewrite,
+    path: PathBuf,
+    session: String,
+    old: Vec<u8>,
+    new: Vec<u8>,
+    /// How many records scry must hold of it that no longer count.
+    replaced: usize,
+}
+
+impl Rewritten {
+    /// The only file of a history of `harness` with a last line of a kind scry doesn't know, and for
+    /// [`Rewrite::Shorten`] its first half, else another history's only file under the same session
+    /// id.
+    fn invent(harness: Harness, how: Rewrite, seed: u64) -> Self {
+        let [history, other] = [seed, seed + 500].map(|seed| History::invent(harness, &[], seed));
+        let [file] = &*history.files else {
+            panic!("a history without troubles is one file");
+        };
+        let session = &history.calls[0].session;
+        let new = match how {
+            Rewrite::Shorten => {
+                let half = file.bytes.len() / 2;
+                let line_end = file.bytes[half..].iter().position(|byte| *byte == b'\n');
+                file.bytes[..=half + line_end.expect("a line ends")].to_vec()
+            }
+            Rewrite::InPlace | Rewrite::Rename => str::from_utf8(&other.files[0].bytes)
+                .expect("JSON")
+                .replace(&other.calls[0].session, session)
+                .into_bytes(),
+        };
+        let unknown = json!({
+            "type": "unknown", "sessionId": session, "timestamp": "2026-08-15T00:00:00Z",
+        });
+        Self {
+            harness,
+            how,
+            path: file.path.clone(),
+            session: session.clone(),
+            old: [&*file.bytes, format!("{unknown}\n").as_bytes()].concat(),
+            new,
+            replaced: 0,
+        }
+    }
+
+    /// Gives the file its new content.
+    fn write(&mut self, written: &mut Written) {
+        let path = written
+            .site
+            .dir
+            .path()
+            .join(self.harness.as_str())
+            .join(&self.path);
+        match self.how {
+            Rewrite::Shorten => OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_len(self.new.len() as u64))
+                .expect("shortens the session file"),
+            Rewrite::InPlace => fs::write(&path, &self.new).expect("rewrites the session file"),
+            Rewrite::Rename => {
+                let other = path.with_extension("tmp");
+                fs::write(&other, &self.new).expect("writes the other file");
+                fs::rename(&other, &path).expect("replaces the session file");
+            }
+        }
+        written.texts.insert(path, self.new.clone());
+        self.replaced = lines_read(&self.old);
+    }
+}
+
+impl Written {
+    /// Waits until scry counts what `files` hold now, each one's session says how many of its records
+    /// no longer count, and the unknown line is listed as uncounted only while its file holds it.
+    fn wait_for_new_content(&self, what: &str, files: &[Rewritten]) {
+        let mut wrong = Vec::new();
+        let is_right = poll(|| {
+            wrong.clear();
+            for harness in Harness::ALL {
+                let root = self.site.dir.path().join(harness.as_str());
+                let held = self.texts.iter().filter_map(|(path, bytes)| {
+                    Some(HistoryFile {
+                        path: path.strip_prefix(&root).ok()?.to_owned(),
+                        bytes: bytes.clone(),
+                    })
+                });
+                let stored = self.stored_calls(harness);
+                let files = CountedFiles::of(harness, held);
+                let comparison = Comparison::new(&files, &stored, DateTime::<Utc>::MAX_UTC);
+                wrong.extend(
+                    comparison
+                        .partings
+                        .iter()
+                        .map(|parting| format!("{parting:?}")),
+                );
+            }
+            for file in files {
+                let Rewritten {
+                    harness,
+                    how,
+                    session,
+                    replaced,
+                    ..
+                } = file;
+                let id = stored_id(*harness, session);
+                // Its page may come after its calls.
+                let (_, detail) = http(
+                    self.site.port(5),
+                    "GET",
+                    &format!("/api/v0/sessions/{id}"),
+                    &[("Authorization", self.site.authorization())],
+                    "",
+                )
+                .expect("the API answers");
+                let detail: Value = serde_json::from_str(&detail).expect("JSON");
+                let uncounted = format!("/api/v0/uncounted?{MONTH}&session_id={id}");
+                let uncounted = &self.site.api(&uncounted)["record_count"];
+                let count = &detail["replaced_record_count"];
+                if count != replaced || *uncounted != u64::from(*replaced == 0) {
+                    wrong.push(format!(
+                        "{harness:?} {how:?}: {count} replaced, not {replaced}; {uncounted} uncounted"
+                    ));
+                }
+            }
+            let queued = &self.site.api("/api/v0/pipeline/links")["units_queued"];
+            if *queued != 0 {
+                wrong.push(format!("{queued} units queued"));
+            }
+            wrong.is_empty()
+        });
+        assert!(is_right, "{what}: {wrong:#?}");
+    }
+}
+
+#[test]
+#[ignore = "needs the services"]
+fn a_rewritten_files_old_content_no_longer_counts() {
+    let mut written = Written {
+        site: Site::new("rewrites"),
+        texts: BTreeMap::new(),
+        totals: BTreeMap::new(),
+    };
+    let ways = [Rewrite::Shorten, Rewrite::InPlace, Rewrite::Rename];
+    let mut files: Vec<Rewritten> = (2_000..2_012)
+        .zip(Harness::ALL.into_iter().cycle())
+        .zip(ways.into_iter().flat_map(|how| [how; 2]).cycle())
+        .map(|((seed, harness), how)| Rewritten::invent(harness, how, seed))
+        .collect();
+    for file in &files {
+        written.append(file.harness, &file.path, &file.old, &file.old);
+    }
+    written.site.start();
+    written.wait_until_read();
+    written.wait_for_new_content("before any rewrite", &files);
+
+    // Half of them are rewritten while scry runs, the rest while it is down.
+    for file in &mut files[..6] {
+        file.write(&mut written);
+    }
+    written.wait_for_new_content("after the rewrites while scry ran", &files);
+    written.site.kill();
+    for file in &mut files[6..] {
+        file.write(&mut written);
+    }
+    written.site.start();
+    written.wait_for_new_content("after the rewrites while scry was down", &files);
+
+    written.site.replay();
+    written.wait_for_new_content("after a replay", &files);
+    assert!(written.site.stop().success());
+}
