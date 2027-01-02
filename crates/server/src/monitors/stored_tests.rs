@@ -1119,6 +1119,37 @@ async fn a_snoozed_monitor_resolves_its_alerts_and_runs_again_once_the_snooze_en
     assert_eq!(drained_kinds(&mut events), ["firing", "resolved", "firing"]);
 }
 
+async fn enable_daily_spend(setup: &Setup) -> String {
+    setup
+        .app
+        .stores
+        .postgres
+        .install_tenant(setup.tenant)
+        .await
+        .expect("tenant");
+    crate::api::usage_cost::seed_prices(&setup.app.stores, setup.tenant)
+        .await
+        .expect("prices");
+    let (_, _, list) = send(&setup.app, Method::GET, "/api/v0/monitors", None).await;
+    let daily = list["monitors"]
+        .as_array()
+        .expect("monitors")
+        .iter()
+        .find(|monitor| monitor["name"] == "Daily spend")
+        .expect("built-in monitor")["id"]
+        .as_str()
+        .expect("id");
+    let (status, _, body) = send(
+        &setup.app,
+        Method::PATCH,
+        &format!("/api/v0/monitors/{daily}"),
+        Some(json!({ "is_enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    daily.to_owned()
+}
+
 #[tokio::test]
 #[ignore = "needs the services"]
 #[expect(
@@ -1131,6 +1162,14 @@ async fn a_token_monitor_and_its_chart_read_the_same_count() {
     monitor["query"]["metric_id"] = json!("scry.tokens");
     monitor["group_by"] = json!(["harness"]);
     let id = create(&setup.app, monitor).await;
+    let daily = enable_daily_spend(&setup).await;
+    let daily = daily.as_str();
+    let (live, _events) = broadcast::channel(16);
+    setup.run(&live, minutes(1)).await;
+    for monitor in [id.as_str(), daily] {
+        assert_eq!(runs(&setup.app, monitor).await, [] as [Value; 0]);
+        assert_eq!(listed(&setup.app, monitor).await[0].0, "ok");
+    }
     let client = client_on(&setup.database);
     client
         .query(
@@ -1144,9 +1183,22 @@ async fn a_token_monitor_and_its_chart_read_the_same_count() {
         .execute()
         .await
         .expect("calls");
+    // A priced call before the spend monitor's one-minute delay, above its $50 threshold.
+    client
+        .query(
+            "INSERT INTO core_llm_call (tenant_id, event_id, ts, stream, served_model, output) \
+             SELECT {tenant:UUID}, MD5('spend'), fromUnixTimestamp64Nano({at:Int64}, 'UTC'), \
+                    'claude-code.transcript', 'claude-opus-5-5', 3000000",
+        )
+        .param("tenant", setup.tenant.to_string())
+        .param("at", minutes(-1).timestamp_nanos_opt().expect("time"))
+        .execute()
+        .await
+        .expect("priced call");
     crate::stored_tests::count_calls(&setup.app, &client, setup.tenant).await;
-    let (live, _events) = broadcast::channel(16);
     setup.run(&live, minutes(1)).await;
+    let spend = listed(&setup.app, daily).await;
+    assert_eq!(spend[0].0, "firing", "{spend:?}");
     let alerts = listed(&setup.app, &id).await;
     let uri = format!(
         "/api/v0/metrics/scry.tokens?from={}&to={}&group_by=harness&filter=model:{}",
@@ -1169,6 +1221,17 @@ async fn a_token_monitor_and_its_chart_read_the_same_count() {
         .await;
     let (status, _, _) = send(&setup.app, Method::GET, &pinned, None).await;
     assert_eq!(status, StatusCode::GONE);
+    setup.run(&live, minutes(6)).await;
+    assert_eq!(listed(&setup.app, &id).await, alerts);
+    assert_eq!(listed(&setup.app, daily).await, spend);
+    for monitor in [id.as_str(), daily] {
+        assert_eq!(runs(&setup.app, monitor).await.len(), 1);
+    }
+    crate::stored_tests::count_usage(&setup.app, setup.tenant).await;
+    setup.run(&live, minutes(6)).await;
+    for monitor in [id.as_str(), daily] {
+        assert_eq!(runs(&setup.app, monitor).await.len(), 2);
+    }
 }
 
 #[tokio::test]

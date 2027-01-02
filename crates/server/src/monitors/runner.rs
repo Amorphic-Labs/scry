@@ -1081,7 +1081,11 @@ impl MonitorPass<'_> {
     /// is recorded in `core_monitor_run`, after a certified match monitor's run keeps its rows.
     async fn run(&self, source: &Source<'_>, due_at: DateTime<Utc>, open: Vec<StoredAlert>) {
         let range = self.range();
-        if !self.claim(due_at).await {
+        // A first load or a deletion can leave a counted monitor without a table. Keep
+        // its run due for the next pass instead of skipping a whole alerting period.
+        let counted = matches!(source, Source::Metric(metric)
+            if matches!(metric.metric.source, scry_query::MetricSource::Counted(_)));
+        if !counted && !self.claim(due_at).await {
             return;
         }
         // Taken before the query begins, so a purge that ends after it withholds the rows.
@@ -1092,7 +1096,18 @@ impl MonitorPass<'_> {
                 .map(|generation| (certificate, generation)),
             None => None,
         };
-        let Readings { answer, earlier } = match self.read(source, range).await {
+        let result = self.read(source, range).await;
+        if counted {
+            if matches!(&result, Err(QueryError::Count(problem))
+                if problem.is(ProblemKind::Busy) || problem.is(ProblemKind::TableGone))
+            {
+                return;
+            }
+            if !self.claim(due_at).await {
+                return;
+            }
+        }
+        let Readings { answer, earlier } = match result {
             Ok(readings) => readings,
             Err(err) => {
                 debug!(monitor_id = %self.monitor.id, error = &err as &dyn Error, "monitor's query failed");
