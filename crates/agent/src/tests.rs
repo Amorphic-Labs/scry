@@ -196,7 +196,8 @@ const DATABASE_STREAM: &str = "test-db.rows";
 struct TestConnector {
     id: ExtId,
     resumed: Arc<Mutex<Vec<Vec<AgentCursor>>>>,
-    /// The rows its source emits, as (body, watermark), 200 ms apart.
+    collector: Collector,
+    /// The rows its source emits, as (body, watermark), one per refused batch.
     rows: &'static [(&'static str, &'static str)],
 }
 
@@ -211,6 +212,7 @@ impl Connector for TestConnector {
                 streams: Box::new([DATABASE_STREAM.parse().expect("a valid stream")]),
             },
             resumed: Arc::clone(&self.resumed),
+            collector: self.collector.clone(),
             rows: self.rows,
         })]
     }
@@ -226,6 +228,7 @@ impl Connector for TestConnector {
 
 struct DatabaseRows {
     descriptor: SourceDescriptor,
+    collector: Collector,
     resumed: Arc<Mutex<Vec<Vec<AgentCursor>>>>,
     rows: &'static [(&'static str, &'static str)],
 }
@@ -243,8 +246,11 @@ impl Source for DatabaseRows {
             .push(ctx.resume().to_vec());
         for (index, &(body, watermark)) in self.rows.iter().enumerate() {
             if index > 0 {
-                // test-wait: separate the fake source's rows across delivery batches.
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                // Two rows in one rejected batch would never exercise the next delivery.
+                eventually("the preceding refusal", || {
+                    self.collector.refused() >= index
+                })
+                .await;
             }
             let record = Captured {
                 stream: DATABASE_STREAM.parse().expect("a valid stream"),
@@ -1017,6 +1023,7 @@ async fn a_source_record_is_forwarded_and_its_cursor_saved_only_once_acknowledge
         let connector = TestConnector {
             id: "test-db".parse().expect("a valid id"),
             resumed: Arc::clone(&resumed),
+            collector: collector.clone(),
             rows: &[("row 1", "w1")],
         };
         Agent::start_with_harness_and_connectors(
@@ -1076,6 +1083,7 @@ async fn a_source_stream_the_collector_refuses_for_good_keeps_its_cursor_and_sen
     let connector = TestConnector {
         id: "test-db".parse().expect("a valid id"),
         resumed: Arc::new(Mutex::new(Vec::new())),
+        collector: collector.clone(),
         rows: &[("row 1", "w1"), ("row 2", "w2")],
     };
     let agent = Agent::start_with_harness_and_connectors(

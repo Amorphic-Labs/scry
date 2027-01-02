@@ -855,6 +855,18 @@ impl TokenInfo {
             Change::Damage(rise) => return vec![rest_of(rise, UsageSource::WorkedOut)],
         };
         let last_counts = last.usage.counts();
+        // A cache write is part of input. If the adjacent record confirms this total
+        // and the last response lost only that field, no other request can own it.
+        if let Some([0, 0, writes, 0, 0]) = difference(rise, last_counts)
+            && writes > 0
+            && stamped(raw, &crate::capture::COUNTED_RESPONSE).is_some()
+        {
+            return vec![CountedUsage {
+                name: total.response_name(),
+                usage: Usage::of(rise),
+                source: UsageSource::Recorded,
+            }];
+        }
         let recorded = || CountedUsage {
             name: total.response_name(),
             usage: last.usage,

@@ -27,6 +27,7 @@ use super::*;
 use crate::envelope::{AgentAttributes, Envelope};
 
 mod counters;
+mod damage;
 mod lists;
 mod odd_files;
 mod orders;
@@ -412,7 +413,7 @@ struct Mixed {
 }
 
 /// A history of `harness` for each of `seeds`, which one import can read side by side.
-fn mixed_histories(harness: HarnessName, seeds: std::ops::Range<u64>) -> Vec<Mixed> {
+fn mixed_histories(harness: HarnessName, seeds: impl Iterator<Item = u64>) -> Vec<Mixed> {
     seeds
         .map(|seed| Mixed {
             harness,
@@ -559,24 +560,21 @@ async fn twice(histories: &[Mixed]) -> Import {
     import
 }
 
-/// How many damaged files of one harness a run reads, unless [`DAMAGE_TIME`] is over first.
-const DAMAGED_FILES: u64 = 5_000;
-
-/// How long a run reads them at most, on a slow machine.
-const DAMAGE_TIME: Duration = Duration::from_secs(30);
+/// The minimum number of changed files that must reach each reader.
+const DAMAGED_FILES: usize = 5_000;
 
 /// How many histories are damaged and read at once.
-const BATCH: u64 = 100;
+const BATCH: u64 = 25;
 
 /// The variable that names the seed to start from, to see one failure again.
 const DAMAGE_SEED: &str = "SCRY_DAMAGE_SEED";
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_damaged_transcript_loses_only_the_replies_it_damages() {
     read_damaged(HarnessName::ClaudeCode).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_damaged_rollout_loses_only_the_replies_it_damages() {
     read_damaged(HarnessName::Codex).await;
 }
@@ -595,48 +593,86 @@ fn first_seed(variable: &str) -> u64 {
     clippy::print_stdout,
     reason = "the seed a failed run is repeated from"
 )]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the run ends at a wall-clock deadline"
-)]
 async fn read_damaged(harness: HarnessName) {
     let first_seed = first_seed(DAMAGE_SEED);
     println!("damaged files from {DAMAGE_SEED}={first_seed}");
-    let deadline = std::time::Instant::now() + DAMAGE_TIME;
-    let normalizers = normalizers();
     let mut read_files = 0;
     let mut seed = first_seed;
-    while read_files < DAMAGED_FILES && std::time::Instant::now() < deadline {
-        let mut import = Import::new();
-        let mut histories = mixed_histories(harness, seed..seed + BATCH);
-        let mut originals = Vec::new();
-        for Mixed {
-            harness,
-            seed,
-            history,
-        } in &mut histories
-        {
-            originals.push(history.files.clone());
-            let mut random = Random::new(*seed);
-            for file in &mut history.files {
-                damage(&mut file.bytes, &mut random);
-            }
-            import.write_history(*harness, history);
-            read_files += history.files.len() as u64;
+    while read_files < DAMAGED_FILES {
+        // Four separate homes keep the same 100 histories in flight without sharing cursors.
+        let mut batches = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            batches.spawn(damaged_batch(harness, seed));
+            seed = seed.wrapping_add(BATCH);
         }
-        import.read().await;
-        for record in &import.records {
-            assert_no_row_from_half_a_line(&normalizers, record, seed);
+        let before = read_files;
+        while let Some(batch) = batches.join_next().await {
+            read_files += batch.expect("damage batch");
         }
-        let listed = lists::damaged(&import);
-        let counted = import.calls();
-        for (damaged, originals) in histories.iter().zip(&originals) {
-            assert_intact_calls_count_once(damaged, originals, &listed);
-            assert_intact_calls_count_once(damaged, originals, &counted);
-        }
-        seed += BATCH;
+        assert!(
+            read_files > before,
+            "no damaged files reached the reader, {DAMAGE_SEED}={first_seed}"
+        );
     }
+    assert!(
+        read_files >= 5_000,
+        "{harness:?}, {DAMAGE_SEED}={first_seed}"
+    );
     println!("read {read_files} damaged files of {harness:?}");
+}
+
+async fn damaged_batch(harness: HarnessName, seed: u64) -> usize {
+    let normalizers = normalizers();
+    let mut import = Import::new();
+    let mut histories =
+        mixed_histories(harness, (0..BATCH).map(|offset| seed.wrapping_add(offset)));
+    let mut originals = Vec::new();
+    for Mixed {
+        harness,
+        seed,
+        history,
+    } in &mut histories
+    {
+        originals.push(history.files.clone());
+        let mut random = Random::new(*seed);
+        for file in &mut history.files {
+            damage(&mut file.bytes, &mut random);
+        }
+        import.write_history(*harness, history);
+    }
+    import.read().await;
+    let mut read_files = 0;
+    let root = import.home.path().join(folder(harness));
+    let mut by_file = HashMap::<_, Vec<_>>::new();
+    for record in &import.records {
+        let RawSignal::Log(log) = &record.signal else {
+            panic!("a tailed line is a log record")
+        };
+        let path = Path::new(&log.attributes[envelope::FILE]);
+        by_file.entry(path).or_default().push(record);
+    }
+    let listed = lists::damaged(&import);
+    let counted = import.calls();
+    for (damaged, originals) in histories.iter().zip(&originals) {
+        damage::check(
+            damaged.harness,
+            damaged.seed,
+            &damaged.history.files,
+            || {
+                for (file, original) in damaged.history.files.iter().zip(originals) {
+                    if let Some(records) = by_file.remove(root.join(&file.path).as_path()) {
+                        read_files += usize::from(file != original);
+                        for record in records {
+                            assert_no_row_from_half_a_line(&normalizers, record, damaged.seed);
+                        }
+                    }
+                }
+                assert_intact_calls_count_once(damaged, originals, [&listed, &counted]);
+            },
+        );
+    }
+    assert!(by_file.is_empty(), "records outside the invented histories");
+    read_files
 }
 
 /// Damages `bytes` in one to three places.
@@ -707,6 +743,7 @@ fn assert_no_row_from_half_a_line(
             lists::read(&record).is_empty(),
             "{DAMAGE_SEED}={seed}: call list from half a line"
         );
+        damage::check_malformed(normalizers, &record, seed);
         let rows = test_util::rows(normalizers, &record);
         assert!(
             rows.is_empty(),
@@ -720,7 +757,7 @@ fn assert_no_row_from_half_a_line(
 fn assert_intact_calls_count_once(
     damaged: &Mixed,
     originals: &[HistoryFile],
-    counted: &[CountedCall],
+    readers: [&[CountedCall]; 2],
 ) {
     let Mixed {
         harness,
@@ -774,39 +811,46 @@ fn assert_intact_calls_count_once(
             let message = message_id(up_to_it);
             let names = [Some(call.id.as_str()), message.as_deref()];
             let names_it = |text: &str| names.iter().flatten().any(|name| text.contains(name));
-            if changed.iter().any(|line| names_it(line)) {
-                let is_counted = counted.iter().any(|counted| names_it(counted.id.as_str()));
-                assert!(
-                    is_counted,
-                    "{harness:?}, {DAMAGE_SEED}={seed}: {call:?} isn't counted"
-                );
-                continue;
-            }
-            // A reply without an id of its own goes by all its running totals, the last of which is
-            // the call's id here.
+            let ambiguous = changed.iter().any(|line| names_it(line));
             let total = format!("/{}", call.id);
-            let sessions: Vec<SessionId> = counted
-                .iter()
-                .filter(|counted| {
-                    counted.is_call
-                        && (counted.id.as_str() == call.id || counted.id.as_str().ends_with(&total))
-                        && (counted.tokens, counted.reasoning) == (call.tokens(), call.reasoning)
-                })
-                .map(|counted| counted.session)
-                .collect();
             let own = session_id(*harness, &call.session);
-            let is_right = match sessions.as_slice() {
-                [session] => *session == own,
-                sessions => {
-                    let in_own = sessions.iter().filter(|session| **session == own).count();
-                    can_repeat && (in_own == 1 || in_own == 2 && has(Trouble::ClockStep))
+            let tokens = call.tokens();
+            for counted in readers {
+                if ambiguous {
+                    let is_counted = counted
+                        .iter()
+                        .any(|counted| counted.is_call && names_it(counted.id.as_str()));
+                    assert!(
+                        is_counted,
+                        "{harness:?}, {DAMAGE_SEED}={seed}: {call:?} isn't counted"
+                    );
+                    continue;
                 }
-            };
-            assert!(
-                is_right,
-                "{harness:?}, {DAMAGE_SEED}={seed}, {:?}: {call:?} counts in {sessions:?}",
-                history.troubles
-            );
+                // A reply without an id of its own goes by all its running totals, the last of which is
+                // the call's id here.
+                let sessions: Vec<SessionId> = counted
+                    .iter()
+                    .filter(|counted| {
+                        counted.is_call
+                            && (counted.id.as_str() == call.id
+                                || counted.id.as_str().ends_with(&total))
+                            && (counted.tokens, counted.reasoning) == (tokens, call.reasoning)
+                    })
+                    .map(|counted| counted.session)
+                    .collect();
+                let is_right = match sessions.as_slice() {
+                    [session] => *session == own,
+                    sessions => {
+                        let in_own = sessions.iter().filter(|session| **session == own).count();
+                        can_repeat && in_own == 1
+                    }
+                };
+                assert!(
+                    is_right,
+                    "{harness:?}, {DAMAGE_SEED}={seed}, {:?}: {call:?} counts in {sessions:?}",
+                    history.troubles
+                );
+            }
         }
     }
 }

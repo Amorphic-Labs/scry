@@ -72,6 +72,27 @@ fn records(session: &str, text: &str) -> Vec<RawRecord> {
 }
 
 #[test]
+fn fixed_transcripts_map_each_planner_step_once() {
+    let readers = Antigravity.normalizers();
+    for index in 1..=5 {
+        let text = fs::read_to_string(format!(
+            "../../known-totals/tests/corpus/antigravity/{index}.jsonl"
+        ))
+        .expect("fixed transcript");
+        let mut calls = std::collections::BTreeSet::new();
+        for raw in records(CONVERSATION, &text) {
+            assert_eq!(test_util::outcome(&readers, &raw), RecordOutcome::Mapped);
+            for row in test_util::rows(&readers, &raw) {
+                if let CoreRow::LlmCall(call) = row {
+                    assert!(calls.insert(call.header.event_id));
+                }
+            }
+        }
+        assert_eq!(calls.len(), index);
+    }
+}
+
+#[test]
 fn only_full_transcripts_own_steps() {
     for (path, expected) in [
         (

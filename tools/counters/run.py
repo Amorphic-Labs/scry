@@ -1,4 +1,4 @@
-"""just other-counters [ccusage@VERSION|tokscale@VERSION|t3@VERSION] on x86-64 Linux."""
+"""just other-counters [ccusage@VERSION|tokscale@VERSION|t3@VERSION|cchv@VERSION] on x86-64 Linux."""
 
 import base64
 import ctypes
@@ -24,6 +24,7 @@ TARGET = HERE.parents[1] / "target/counters"
 PINS = HERE / "pins.json"
 NPM = {"ccusage": "@ccusage/ccusage-linux-x64", "tokscale": "@tokscale/cli-linux-x64-gnu"}
 RELEASE = "https://github.com/pingdotgg/t3code/releases/download"
+CCHV = "https://github.com/jhlee0409/claude-code-history-viewer/releases/download"
 SANDBOX = [
     "bwrap", "--unshare-all", "--hostname", "demo", "--new-session", "--die-with-parent", "--clearenv",
     "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
@@ -44,6 +45,9 @@ def update(pins, spec):
     if reader == "t3":
         sums = fetch(f"{RELEASE}/v{version}/SHA256SUMS").decode()
         digest = next(line.split()[0] for line in sums.splitlines() if line.endswith(f" t3-{version}-linux-x64.tar.gz"))
+    elif reader == "cchv":
+        sums = fetch(f"{CCHV}/v{version}/CHECKSUMS.sha256").decode()
+        digest = next(line.split()[0] for line in sums.splitlines() if line.endswith(" cchv-server-linux-x64.tar.gz"))
     else:
         digest = json.loads(fetch(f"https://registry.npmjs.org/{NPM[reader]}/{version}"))["dist"]["integrity"]
     pins[reader] = [version, digest]
@@ -55,14 +59,16 @@ def install(reader, version, digest, destination):
     # Fetch only the npm platform binary. No install scripts or floating dependencies.
     if reader == "t3":
         url = f"{RELEASE}/v{version}/t3-{version}-linux-x64.tar.gz"
+    elif reader == "cchv":
+        url = f"{CCHV}/v{version}/cchv-server-linux-x64.tar.gz"
     else:
         package = NPM[reader]
         url = f"https://registry.npmjs.org/{package}/-/{package.split('/')[1]}-{version}.tgz"
-    archive = TARGET / url.split("/")[-1]
+    archive = TARGET / (f"cchv-{version}.tar.gz" if reader == "cchv" else url.split("/")[-1])
     if not archive.exists():
         archive.write_bytes(fetch(url))
     with archive.open("rb") as stream:
-        if reader == "t3":
+        if reader not in NPM:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
         else:
             actual = "sha512-" + base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode()
@@ -70,6 +76,9 @@ def install(reader, version, digest, destination):
             raise ValueError(f"{reader} {version} integrity mismatch")
         stream.seek(0)
         with tarfile.open(fileobj=stream) as tar:
+            if reader == "cchv":
+                tar.extract("cchv-server", destination, filter="data")
+                return destination
             if reader == "t3":
                 tar.extractall(destination, filter="data")
                 return destination / "t3-linux-x64"
@@ -91,8 +100,8 @@ def generate(groups):
 
 def run(reader, folder, root):
     args = [*SANDBOX, "--ro-bind", folder, "/reader", "--ro-bind", root, f"/demo/{root.name}"]
-    if reader == "t3":
-        args += ["--ro-bind", HERE / "t3.py", "/scan.py", "python3", "-B", "/scan.py"]
+    if reader in ("t3", "cchv"):
+        args += ["--ro-bind", HERE / f"{reader}.py", "/scan.py", "python3", "-B", "/scan.py"]
     elif reader == "ccusage":
         args += ["/reader/ccusage", root.name[1:], "session", "--offline", "--json"]
     else:
@@ -106,7 +115,8 @@ def run(reader, folder, root):
 
 
 def scan(reader, folder, root):
-    # These CLIs don't list the files they opened. Watch the files themselves for Linux IN_ACCESS.
+    # Memory-mapped reads produce no IN_ACCESS. Track IN_OPEN for cchv-server and
+    # still require the fresh control session in the response.
     libc = ctypes.CDLL(None, use_errno=True)
     fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
     if fd < 0:
@@ -114,7 +124,7 @@ def scan(reader, folder, root):
     try:
         watched = {}
         for path in root.rglob("*.jsonl*"):
-            watch = libc.inotify_add_watch(fd, os.fsencode(path), 1)
+            watch = libc.inotify_add_watch(fd, os.fsencode(path), 32 if reader == "cchv" else 1)
             if watch < 0:
                 raise OSError(ctypes.get_errno(), path)
             watched[watch] = str(path.relative_to(root))
@@ -200,19 +210,21 @@ def changes(listed, observed):
 
 
 def check(groups, pins):
-    listed = set()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    listed = {}
     for line in (HERE / "differences.txt").read_text().splitlines():
         if line and not line.startswith("#"):
             figures, reason = line.split(" | ")
             if not reason or figures in listed:
                 raise ValueError(line)
-            listed.add(figures)
+            listed[figures] = reason
     observed = set()
+    verdicts = []
     for group in sorted(groups.iterdir()):
         known = json.loads((group / "manifest.json").read_text())["known"]
         version = json.loads((group / "independent.json").read_text())["version"]
         if known:
-            listed.add(f"scry {group.name} {known}")
+            listed[f"scry {group.name} {known}"] = "The generated calls define the expected counts and owners."
         tools = {"scry": "scry", "independent": f"independent@{version}"}
         tools.update({reader: f"{reader}@{pin[0]}" for reader, pin in pins.items()})
         for reader, tool in tools.items():
@@ -221,8 +233,15 @@ def check(groups, pins):
             except (ValueError, LookupError, TypeError, AttributeError, ArithmeticError) as error:
                 raise RuntimeError(f"{reader} {group.name} can't be read ({type(error).__name__})") from None
             if difference:
-                observed.add(f"{tool} {group.name} {difference}")
-    delta = changes(listed, observed)
+                key = f"{tool} {group.name} {difference}"
+                observed.add(key)
+                verdicts.append({"counter": f"scry@{revision}" if reader == "scry" else tool,
+                                 "group": group.name, "manifest/counter": difference,
+                                 "correct": "manifest" if key in listed else "unreviewed",
+                                 "reason": listed.get(key)})
+    report = {"revision": revision, "differences": verdicts}
+    (TARGET / "differences.json").write_text(json.dumps(report, indent=2) + "\n")
+    delta = changes(set(listed), observed)
     for line in delta:
         print(ascii(line)[1:-1])
     print(f"{len(list(groups.iterdir()))} groups, {len(observed)} disagreements, {len(delta)} changes")
@@ -230,8 +249,9 @@ def check(groups, pins):
 
 
 def main():
+    (TARGET / "differences.json").unlink(missing_ok=True)
     pins = json.loads(PINS.read_text())
-    if pins.keys() != {*NPM, "t3"}:
+    if pins.keys() != {*NPM, "t3", "cchv"}:
         raise ValueError("expected a pin for each reader")
     if len(sys.argv) > 1 and sys.argv[1]:
         update(pins, sys.argv[1])

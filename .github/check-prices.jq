@@ -18,7 +18,7 @@ def makers: ["anthropic", "openai", "google", "xai"];
     # OpenAI's healthcare configurations aren't offered in any agent; a "-latest" id is an alias.
     | select(.release_date >= $since and (.id | test("-(healthcare|latest)$") | not))
     | select($ours[.id] | .["input_uncached standard  base"] and .["output standard  base"] | not)
-    | "no price: \(.id), released \(.release_date)"),
+    | "no price: \(.id), released \(.release_date)" | need(test("[[:cntrl:]]") | not; "printable model or release date")),
   ({input_cost_per_token: "input_uncached", cache_read_input_token_cost: "cache_read",
     cache_creation_input_token_cost: "cache_write_5m", cache_creation_input_token_cost_above_1hr: "cache_write_1h",
     cache_creation_input_token_cost_above_12hr: "cache_write_1h", output_cost_per_token: "output"} as $buckets
@@ -33,4 +33,5 @@ def makers: ["anthropic", "openai", "google", "xai"];
     # Dollars per token to billionths of a dollar per million tokens.
     | ($theirs[$bucket.key + $tier.key + $speed.key] // empty | . * 1e15 | round) as $nano
     | $ours[$model][$key] // empty | select(index($nano) | not)
-    | "rate differs: \($model) \($key): scry $\(last / 1e9), LiteLLM $\($nano / 1e9)")
+    | "rate differs: \($model) \($key): scry $\(last / 1e9), LiteLLM $\($nano / 1e9)"
+    | need(test("[[:cntrl:]]") | not; "printable model or rate"))

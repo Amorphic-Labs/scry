@@ -1145,16 +1145,58 @@ fn tool_results_before_a_resumed_threads_first_total_are_not_new_output() {
     );
 }
 
-#[test]
-fn a_record_after_its_total_counts_the_response_once() {
-    let record = line_at(
+fn first_record() -> String {
+    line_at(
         6,
         "token_usage_record",
         &json!({
             "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-1",
             "usage": FIRST.usage(), "thread_token_usage": FIRST.usage()
         }),
+    )
+}
+
+#[test]
+fn a_late_header_does_not_restart_counting_from_totals() {
+    let record = first_record();
+    let lines = [
+        record.clone(),
+        meta(0, "0.180.0", THREAD, None),
+        output(),
+        token_count(5, FIRST, FIRST),
+        record,
+    ];
+    let mapped = normalize(&records(THREAD, &lines));
+    assert_eq!(calls(&mapped).len(), 1);
+    assert_eq!(
+        calls(&mapped)[0].header.event_id,
+        call_id(&native("resp-1")).into()
     );
+}
+
+#[test]
+fn a_reordered_total_cannot_drop_a_recorded_cache_write() {
+    let mut usage = FIRST.usage();
+    usage["cache_write_input_tokens"] = json!(200);
+    let record = line_at(
+        6,
+        "token_usage_record",
+        &json!({
+            "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-1",
+            "usage": usage, "thread_token_usage": usage
+        }),
+    );
+    // The last response lost the cache field, but the total and the record agree.
+    let total = usage_line(5, &usage, &FIRST.usage());
+    let mapped = normalize(&without_records("0.180.0", vec![total, record]));
+    let calls = calls(&mapped);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tokens.cache_write_5m, Some(200));
+}
+
+#[test]
+fn a_record_after_its_total_counts_the_response_once() {
+    let record = first_record();
     let lines = vec![token_count(5, FIRST, FIRST), record.clone(), record];
     let mut records = without_records("0.170.0", lines);
     let partial = without_records("0.170.0", vec![token_count(5, FIRST, FIRST)]);
@@ -1200,14 +1242,7 @@ fn a_record_names_the_last_of_the_responses_its_total_holds() {
 fn a_damaged_last_response_cannot_take_the_next_records_usage() {
     let mut bad = SECOND.usage();
     bad["input_tokens"] = json!(-1);
-    let record = line_at(
-        6,
-        "token_usage_record",
-        &json!({
-            "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-1",
-            "usage": FIRST.usage(), "thread_token_usage": FIRST.usage()
-        }),
-    );
+    let record = first_record();
     let broken = usage_line(5, &FIRST.usage(), &bad);
     let mapped = normalize(&without_records("0.170.0", vec![broken.clone(), record]));
     let [call] = calls(&mapped)[..] else {

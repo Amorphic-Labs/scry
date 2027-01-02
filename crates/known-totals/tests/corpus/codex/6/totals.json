@@ -1,0 +1,44 @@
+{
+  "01a01ecd-82e0-7f46-839b-9812edd0da90": {
+    "cache_read": 123789,
+    "cache_write_1h": 0,
+    "cache_write_5m": 11571,
+    "calls": 3,
+    "file_and_line": [
+      [
+        "sessions/2026/08/20/rollout-2026-08-20T10-53-00-01a01ecd-82e0-7f46-839b-9812edd0da90.jsonl",
+        8
+      ],
+      [
+        "sessions/2026/08/20/rollout-2026-08-20T10-53-00-01a01ecd-82e0-7f46-839b-9812edd0da90.jsonl",
+        14
+      ],
+      [
+        "sessions/2026/08/20/rollout-2026-08-20T10-53-00-01a01ecd-82e0-7f46-839b-9812edd0da90.jsonl",
+        20
+      ]
+    ],
+    "input_uncached": 2874,
+    "nano_usd": 369083250,
+    "output": 7350,
+    "reasoning": 3731,
+    "rule": "Count each listed reply once at its final line. Sum its requests at their model prices on that day. Reasoning is part of output."
+  },
+  "01a023f4-44a7-7949-b37e-65a5a2fe46a3": {
+    "cache_read": 20387,
+    "cache_write_1h": 0,
+    "cache_write_5m": 4418,
+    "calls": 1,
+    "file_and_line": [
+      [
+        "sessions/2026/08/21/rollout-2026-08-21T10-53-26-01a023f4-44a7-7949-b37e-65a5a2fe46a3.jsonl",
+        7
+      ]
+    ],
+    "input_uncached": 1047,
+    "nano_usd": 40072800,
+    "output": 282,
+    "reasoning": 281,
+    "rule": "Count each listed reply once at its final line. Sum its requests at their model prices on that day. Reasoning is part of output."
+  }
+}

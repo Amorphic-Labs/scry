@@ -9,12 +9,19 @@ def sessions(reader, report, codex):
     rows = defaultdict(Counter)
     for row in report["sessions"]:
         session = row["sessionId"]
-        if codex:
+        if codex and reader != "cchv":
             match = re.fullmatch(r"(?:.*/)?rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([\da-f-]{36})", session)
             if not match:
                 raise ValueError("unexpected rollout name")
             session = match[1]
-        if reader == "ccusage":
+        if reader == "cchv":
+            counts = Counter()
+            for model in row["models"]:
+                stats = model["stats"]
+                counts.update(input=stats["input_tokens"], read=stats["cache_read_tokens"], output=stats["output_tokens"])
+                for tier in stats["context_breakdown"]:
+                    counts.update(write5m=tier["cache_creation_tokens_5m"], write1h=tier["cache_creation_tokens_1h"])
+        elif reader == "ccusage":
             counts = Counter(input=row["inputTokens"], read=row["cacheReadTokens"], output=row["outputTokens"])
             if codex:
                 counts.update(write5m=row["cacheCreationTokens"], reasoning=row["reasoningOutputTokens"])
@@ -79,6 +86,10 @@ def t3_calls(cache, manifest):
 
 def projected(reader, counts, codex):
     row = Counter(counts)
+    if reader == "cchv":
+        del row["nanoUSD"], row["reasoning"]
+        if codex:
+            row["input"] += row.pop("write5m") + row.pop("write1h")
     if reader == "tokscale":
         row["write"] = row.pop("write5m") + row.pop("write1h")
         row["calls"] = 1
