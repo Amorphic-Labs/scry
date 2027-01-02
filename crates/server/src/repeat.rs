@@ -35,6 +35,8 @@ pub(crate) enum Progress {
 /// within a pass.
 #[derive(Debug, Error)]
 pub(crate) enum PassError {
+    #[error("cannot join the stored call copies")]
+    JoinCopies(#[source] crate::counter::CopyError),
     /// Reading the source tables' heads failed.
     #[error("cannot read the source tables' heads")]
     ReadHeads(#[source] ClickHouseError),

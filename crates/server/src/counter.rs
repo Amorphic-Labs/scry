@@ -1,0 +1,576 @@
+//! Each tenant has one writer. Scans merge into the next batch while it counts.
+//! Readers hold an immutable table and never wait for a store read or a recount.
+
+mod copies;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use scry_count::{
+    CallFacts, CallList, CallTable, CatalogPrice, ClassId, JoinError, PriceBook, PriceEntry,
+    PriceKind, PriceRow,
+};
+use scry_feature_usage_cost as usage;
+use scry_schema::{CallCopyRow, CoreRow, CoreTable, SessionId, TableRows, TenantId};
+use scry_store::server::counter::{CallClass, Holders};
+use scry_store::{ClickHouseError, IDS_PER_QUERY, PostgresError, PostgresQueryError};
+use thiserror::Error;
+use tokio::sync::watch;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tracing::instrument;
+
+use self::copies::Batch;
+pub(crate) use self::copies::CopyError;
+use crate::normalize::run_off_workers;
+use crate::{Problem, ProblemKind, Stores};
+
+const KEEP: Duration = Duration::from_mins(5);
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "publication expiry and wakeups use monotonic time"
+)]
+fn monotonic_now() -> Instant {
+    Instant::now()
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Counters(Arc<BTreeMap<TenantId, Arc<Counter>>>);
+
+/// A count and the dimensions in force when it was made.
+#[derive(Debug)]
+pub(crate) struct Counted {
+    pub(crate) number: u64,
+    pub(crate) table: CallTable,
+    pub(crate) classes: BTreeMap<ClassId, CallClass>,
+    pub(crate) harnesses: Arc<BTreeMap<SessionId, Box<str>>>,
+    pub(crate) repositories: Arc<BTreeMap<SessionId, String>>,
+}
+
+#[derive(Default)]
+struct Tables {
+    current: Option<Arc<Counted>>,
+    recent: VecDeque<(Instant, Arc<Counted>)>,
+    // A deletion during a recount also invalidates the count still being built.
+    deletions: u64,
+    changes: Changes,
+    counting: bool,
+}
+
+#[derive(Default)]
+struct Changes {
+    reload: BTreeSet<SessionId>,
+    facts: BTreeSet<SessionId>,
+    prices: bool,
+    identities: bool,
+    repositories: bool,
+}
+
+impl Changes {
+    fn is_empty(&self) -> bool {
+        self.reload.is_empty()
+            && self.facts.is_empty()
+            && !self.prices
+            && !self.identities
+            && !self.repositories
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Counter {
+    // Only blocking workers lock the batch. No store operation runs under either lock.
+    batch: Mutex<Batch>,
+    tables: Mutex<Tables>,
+}
+
+impl Counters {
+    pub(crate) async fn for_stores(stores: &Stores) -> Result<Self, crate::ServerError> {
+        Ok(Self::new(
+            stores
+                .postgres
+                .fetch_tenants()
+                .await
+                .map_err(crate::ServerError::CountTenants)?,
+        ))
+    }
+
+    pub(crate) fn new(tenants: Vec<TenantId>) -> Self {
+        Self(Arc::new(
+            tenants
+                .into_iter()
+                .map(|tenant| (tenant, Arc::default()))
+                .collect(),
+        ))
+    }
+
+    pub(crate) fn get(&self, tenant: TenantId) -> Option<&Arc<Counter>> {
+        self.0.get(&tenant)
+    }
+
+    pub(crate) fn spawn(
+        &self,
+        stores: &Arc<Stores>,
+        feeds: &watch::Sender<usize>,
+        tracker: &TaskTracker,
+        cancel: &CancellationToken,
+    ) {
+        for (&tenant, counter) in &*self.0 {
+            tracker.spawn(Arc::clone(counter).run(
+                tenant,
+                Arc::clone(stores),
+                feeds.subscribe(),
+                cancel.clone(),
+            ));
+        }
+    }
+
+    /// Set aside only the copies on the scan's mapping worker, before the insert takes the rows.
+    pub(crate) fn copies(&self, tables: &[TableRows]) -> Vec<CallCopyRow> {
+        tables
+            .iter()
+            .filter(|rows| rows.table() == CoreTable::CallCopy)
+            .flat_map(TableRows::rows)
+            .filter_map(|row| match row {
+                CoreRow::CallCopy(copy) if self.get(copy.header.tenant_id).is_some() => {
+                    Some((**copy).clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Join everything the pass stored, including rows that landed on a failed first try.
+    pub(crate) async fn join(
+        &self,
+        mut copies: Vec<CallCopyRow>,
+        replaying: BTreeSet<(TenantId, SessionId)>,
+    ) -> Result<(), CopyError> {
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let counters = self.clone();
+        run_off_workers(move || {
+            copies.sort_unstable_by_key(|row| {
+                (
+                    row.header.tenant_id,
+                    row.session_id,
+                    row.source_id,
+                    row.part,
+                )
+            });
+            let mut rows = copies.into_iter().peekable();
+            while let Some(first) = rows.peek() {
+                let tenant = first.header.tenant_id;
+                let counter = &counters.0[&tenant];
+                let mut joined = Vec::new();
+                let mut batch = counter.batch.lock().expect("a scan worker panicked");
+                while let Some(first) = rows.peek().filter(|row| row.header.tenant_id == tenant) {
+                    let session = first.session_id;
+                    let mut holder = Vec::new();
+                    while let Some(row) = rows
+                        .next_if(|row| row.header.tenant_id == tenant && row.session_id == session)
+                    {
+                        holder.push(row);
+                    }
+                    if !replaying.contains(&(tenant, session)) {
+                        copies::join(&mut batch, holder)?;
+                        joined.push(session);
+                    }
+                }
+                counter.facts_changed(joined.into_iter());
+                drop(batch);
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl Counter {
+    /// Keep old readings out of the next table, even if they had more tokens.
+    pub(crate) fn reload(&self, sessions: &[SessionId]) {
+        self.tables
+            .lock()
+            .expect("counter panicked")
+            .changes
+            .reload
+            .extend(sessions);
+    }
+
+    /// Deletion also removes identities that might be shared across sessions.
+    pub(crate) async fn invalidate(&self) {
+        let old = {
+            let mut tables = self.tables.lock().expect("counter panicked");
+            tables.deletions += 1;
+            (tables.current.take(), std::mem::take(&mut tables.recent))
+        };
+        run_off_workers(move || drop(old)).await;
+    }
+
+    pub(crate) fn facts_changed(&self, sessions: impl Iterator<Item = SessionId>) {
+        self.tables
+            .lock()
+            .expect("counter panicked")
+            .changes
+            .facts
+            .extend(sessions);
+    }
+
+    pub(crate) fn repositories_changed(&self) {
+        self.tables
+            .lock()
+            .expect("counter panicked")
+            .changes
+            .repositories = true;
+    }
+
+    pub(crate) fn prices_changed(&self) {
+        self.tables.lock().expect("counter panicked").changes.prices = true;
+    }
+
+    pub(crate) fn identities_changed(&self) {
+        self.tables
+            .lock()
+            .expect("counter panicked")
+            .changes
+            .identities = true;
+    }
+
+    /// A pinned read never falls forward to a newer count.
+    pub(crate) fn at(&self, number: Option<u64>) -> Result<Arc<Counted>, Problem> {
+        let tables = self.tables.lock().expect("counter panicked");
+        let Some(number) = number else {
+            return tables.current.clone().ok_or_else(|| {
+                Problem::busy(
+                    "The first usage count is loading.".into(),
+                    Duration::from_secs(1),
+                )
+            });
+        };
+        let now = monotonic_now();
+        tables
+            .current
+            .iter()
+            .chain(
+                tables
+                    .recent
+                    .iter()
+                    .filter(|(until, _)| *until > now)
+                    .map(|(_, count)| count),
+            )
+            .find(|count| count.number == number)
+            .cloned()
+            .ok_or_else(|| Problem::new(ProblemKind::TableGone))
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        let tables = self.tables.lock().expect("counter panicked");
+        tables.counting || !tables.changes.is_empty()
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        tenant: TenantId,
+        stores: Arc<Stores>,
+        mut feeds: watch::Receiver<usize>,
+        cancel: CancellationToken,
+    ) {
+        let mut inputs = Inputs::default();
+        loop {
+            let started = monotonic_now();
+            let counter = Arc::clone(&self);
+            let stores = Arc::clone(&stores);
+            inputs = run_off_workers(move || {
+                // RowBinary decoding and list construction run on the same worker as the count.
+                let result = tokio::runtime::Handle::current().block_on(counter.refresh(
+                    &stores,
+                    tenant,
+                    &mut inputs,
+                ));
+                if let Err(error) = result {
+                    tracing::warn!(%tenant, ?error, "cannot count usage");
+                    // The stores include every drained batch. Start over on the next tick.
+                    inputs = Inputs::default();
+                }
+                inputs
+            })
+            .await;
+            loop {
+                let wait = if *feeds.borrow_and_update() == 0 {
+                    15
+                } else {
+                    1
+                };
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    changed = feeds.changed() => if changed.is_err() { return },
+                    () = tokio::time::sleep_until(started + Duration::from_secs(wait)) => break,
+                }
+            }
+        }
+    }
+
+    #[instrument(skip_all, fields(%tenant))]
+    async fn refresh(
+        &self,
+        stores: &Stores,
+        tenant: TenantId,
+        inputs: &mut Inputs,
+    ) -> Result<(), CountError> {
+        let mut expired = Vec::new();
+        let (batch, changes, previous, deletions) = {
+            let mut batch = self.batch.lock().expect("a scan worker panicked");
+            let mut tables = self.tables.lock().expect("counter panicked");
+            let now = monotonic_now();
+            while tables
+                .recent
+                .front()
+                .is_some_and(|(until, _)| *until <= now)
+            {
+                expired.push(tables.recent.pop_front());
+            }
+            if tables.current.is_some() && inputs.prices.is_some() && tables.changes.is_empty() {
+                return Ok(());
+            }
+            tables.counting = true;
+            (
+                std::mem::take(&mut *batch),
+                std::mem::take(&mut tables.changes),
+                tables.current.clone(),
+                tables.deletions,
+            )
+        };
+        drop(expired);
+        if previous.is_none() || inputs.prices.is_none() {
+            *inputs = Inputs::load(stores, tenant).await?;
+        } else {
+            inputs.update(stores, tenant, batch, changes).await?;
+        }
+        let mut table = scry_count::count(
+            &inputs.lists.values().cloned().collect::<Vec<_>>(),
+            inputs.prices.as_ref().expect("prices loaded"),
+        );
+        if let Some(previous) = &previous {
+            table.reuse(&previous.table);
+        }
+        // The durable sequence also orders counts across restarts and backwards clock changes.
+        let number = stores.postgres.draw_generation().await?;
+        let counted = Arc::new(Counted {
+            number,
+            table,
+            classes: inputs
+                .classes
+                .iter()
+                .map(|(class, &id)| (id, class.clone()))
+                .collect(),
+            harnesses: Arc::clone(&inputs.harnesses),
+            repositories: Arc::clone(&inputs.repositories),
+        });
+        let mut tables = self.tables.lock().expect("counter panicked");
+        if tables.deletions == deletions {
+            if let Some(old) = tables.current.replace(counted) {
+                tables.recent.push_back((monotonic_now() + KEEP, old));
+            }
+            tables.counting = false;
+        }
+        drop(tables);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Error)]
+enum CountError {
+    #[error("cannot read the holders")]
+    Load(#[from] ClickHouseError),
+    #[error("cannot join call lists")]
+    Join(#[from] JoinError),
+    #[error("cannot read prices")]
+    Prices(#[from] PostgresQueryError),
+    #[error("cannot number the count")]
+    Number(#[from] PostgresError),
+}
+
+#[derive(Default)]
+pub(crate) struct Inputs {
+    prices: Option<PriceBook>,
+    lists: BTreeMap<SessionId, Arc<CallList>>,
+    classes: BTreeMap<CallClass, ClassId>,
+    harnesses: Arc<BTreeMap<SessionId, Box<str>>>,
+    repositories: Arc<BTreeMap<SessionId, String>>,
+}
+
+impl Inputs {
+    #[cfg(test)]
+    pub(crate) async fn tick(&mut self, app: &crate::App, tenant: TenantId) -> Arc<Counted> {
+        let counter = app.counters.get(tenant).expect("configured tenant");
+        counter
+            .refresh(&app.stores, tenant, self)
+            .await
+            .expect("counts usage");
+        counter.at(None).expect("a table")
+    }
+
+    async fn load(stores: &Stores, tenant: TenantId) -> Result<Self, CountError> {
+        let mut inputs = Self {
+            prices: Some(load_prices(stores, tenant).await?),
+            repositories: Arc::new(stores.clickhouse.read_call_repositories(tenant).await?),
+            ..Self::default()
+        };
+        inputs.replace(stores, tenant, Holders::All).await?;
+        inputs.load_facts(stores, tenant, Holders::All).await?;
+        Ok(inputs)
+    }
+
+    async fn update(
+        &mut self,
+        stores: &Stores,
+        tenant: TenantId,
+        batch: Batch,
+        mut changes: Changes,
+    ) -> Result<(), CountError> {
+        for (session, holder) in batch {
+            if !changes.reload.contains(&session) {
+                if !self.harnesses.contains_key(&session) {
+                    Arc::make_mut(&mut self.harnesses).insert(session, holder.harness);
+                }
+                Arc::make_mut(
+                    self.lists
+                        .entry(session)
+                        .or_insert_with(|| Arc::new(CallList::new(session))),
+                )
+                .merge(holder.list)?;
+            }
+        }
+        if !changes.reload.is_empty() {
+            let sessions: Vec<_> = changes.reload.into_iter().collect();
+            for chunk in sessions.chunks(IDS_PER_QUERY) {
+                self.replace(stores, tenant, Holders::Sessions(chunk))
+                    .await?;
+            }
+            changes.facts.extend(sessions);
+        }
+        if changes.identities {
+            self.classes.clear();
+            self.load_facts(stores, tenant, Holders::All).await?;
+        } else {
+            for chunk in changes
+                .facts
+                .into_iter()
+                .collect::<Vec<_>>()
+                .chunks(IDS_PER_QUERY)
+            {
+                self.load_facts(stores, tenant, Holders::Sessions(chunk))
+                    .await?;
+            }
+        }
+        if changes.prices {
+            self.prices = Some(load_prices(stores, tenant).await?);
+        }
+        if changes.repositories {
+            self.repositories = Arc::new(stores.clickhouse.read_call_repositories(tenant).await?);
+        }
+        Ok(())
+    }
+
+    async fn replace(
+        &mut self,
+        stores: &Stores,
+        tenant: TenantId,
+        holders: Holders<'_>,
+    ) -> Result<(), CountError> {
+        let mut batch = Batch::new();
+        stores
+            .clickhouse
+            .read_call_copies(tenant, holders, |rows| copies::join(&mut batch, rows))
+            .await?;
+        if let Holders::Sessions(sessions) = holders {
+            for session in sessions {
+                self.lists.remove(session);
+                Arc::make_mut(&mut self.harnesses).remove(session);
+            }
+        }
+        for (session, holder) in batch {
+            Arc::make_mut(&mut self.harnesses).insert(session, holder.harness);
+            self.lists.insert(session, Arc::new(holder.list));
+        }
+        Ok(())
+    }
+
+    async fn load_facts(
+        &mut self,
+        stores: &Stores,
+        tenant: TenantId,
+        holders: Holders<'_>,
+    ) -> Result<(), CountError> {
+        let mut facts = BTreeMap::<SessionId, CallFacts>::new();
+        stores
+            .clickhouse
+            .read_call_classes(tenant, holders, |session, id, class| {
+                let next = ClassId(
+                    u32::try_from(self.classes.len() + 1).expect("fewer than four billion classes"),
+                );
+                let class = *self.classes.entry(class).or_insert(next);
+                facts.entry(session).or_default().insert(id, class);
+            })
+            .await?;
+        let empty = CallFacts::new();
+        match holders {
+            Holders::All => {
+                for (session, list) in &mut self.lists {
+                    list.set_facts(facts.get(session).unwrap_or(&empty))?;
+                }
+            }
+            Holders::Sessions(sessions) => {
+                for session in sessions {
+                    if let Some(list) = self.lists.get_mut(session) {
+                        list.set_facts(facts.get(session).unwrap_or(&empty))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn load_prices(stores: &Stores, tenant: TenantId) -> Result<PriceBook, PostgresQueryError> {
+    let rates = stores
+        .postgres
+        .fetch(tenant, &usage::list_prices(None, i32::MAX.unsigned_abs()))
+        .await?;
+    let aliases = stores
+        .postgres
+        .fetch(
+            tenant,
+            &usage::list_model_aliases(None, i32::MAX.unsigned_abs()),
+        )
+        .await?;
+    let rates = rates
+        .into_iter()
+        .rev()
+        .filter(|rate| rate.origin == usage::Origin::User)
+        .map(|rate| PriceEntry {
+            model: rate.model.into(),
+            kind: PriceKind::Change,
+            row: PriceRow::Rate(CatalogPrice {
+                bucket: rate.bucket,
+                speed: rate.speed,
+                service_tier: rate.service_tier.into(),
+                region: rate.region.into(),
+                prompt_tier: rate.prompt_tier,
+                effective_from: rate.effective_from,
+                nano_usd_per_mtok: rate.nano_usd_per_mtok,
+            }),
+        });
+    let aliases = aliases.into_iter().rev().map(|alias| PriceEntry {
+        model: alias.alias.into(),
+        kind: PriceKind::Change,
+        row: PriceRow::Alias {
+            from: alias.effective_from,
+            target: alias.model.into(),
+        },
+    });
+    Ok(PriceBook::built_in().with(rates.chain(aliases)))
+}

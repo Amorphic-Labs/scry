@@ -658,6 +658,55 @@ async fn a_deletion_keeps_copies_only_while_it_keeps_usage() {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_purge_revokes_every_number_even_when_it_keeps_the_usage() {
+    let mut r = Replaying::new("purged-table").await;
+    r.tenant = *site_tenant().as_uuid();
+    let harness = events_harness(1);
+    let (_, deletions) = following();
+    r.insert(&["a:1:x"]).await;
+    r.normalize(&harness).await;
+    r.write_rows("a", "INSERT INTO core_call_copy (tenant_id, event_id, ts, session_id, source_id, kind, stream, output, call_id, raw_ref) \
+        SELECT {tenant:UUID}, unhex({event:String}), toDateTime64('2026-01-02 03:04:05', 9), \
+        unhex({session:String}), unhex({event:String}), 'request', 'test-replay.events', 5, unhex({event:String}), ('raw_otel_logs', 1, 0)").await;
+    let app = app_on(Arc::clone(&r.stores), r.tenant_id());
+    let counter = app.counters.get(r.tenant_id()).expect("one tenant");
+    let purging = runner(&harness)
+        .with_deletions(&deletions)
+        .with_counters(&app.counters);
+    let mut inputs = crate::counter::Inputs::default();
+    for drop_usage in [false, true] {
+        let before = inputs.tick(&app, r.tenant_id()).await;
+        assert_eq!(
+            before.table.calls(EventsHarness::session("a"))[0]
+                .sum
+                .tokens[4],
+            5
+        );
+        assert_eq!(
+            r.ask_purge(&deletions, "a", drop_usage).await,
+            StatusCode::ACCEPTED
+        );
+        r.replay(&purging).await;
+        assert!(counter.at(Some(before.number)).is_err());
+        let after = inputs.tick(&app, r.tenant_id()).await;
+        assert!(after.number > before.number);
+        assert_eq!(
+            after.table.calls(EventsHarness::session("a")).is_empty(),
+            drop_usage
+        );
+        let restarted = app_on(Arc::clone(&r.stores), r.tenant_id());
+        assert_eq!(
+            after.table,
+            crate::counter::Inputs::default()
+                .tick(&restarted, r.tenant_id())
+                .await
+                .table
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_deletion_keeps_the_tokens_until_asked_to_drop_them_too() {
     let r = Replaying::new("deletions-usage").await;
     let harness = events_harness(1);

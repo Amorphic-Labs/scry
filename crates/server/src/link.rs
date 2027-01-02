@@ -449,6 +449,14 @@ impl LinkConsumer {
         self
     }
 
+    /// Notify the counter after a batch changes billing or repository membership.
+    pub(crate) fn with_counters(mut self, counters: &crate::counter::Counters) -> Self {
+        if let Self::CallLines(consumer) | Self::SessionFacts(consumer) = &mut self {
+            consumer.counters = counters.clone();
+        }
+        self
+    }
+
     /// Core's `core.call_lines` consumer, with no session isolated yet.
     pub(crate) fn call_lines() -> Self {
         Self::CallLines(SessionConsumer::new(&CALL_LINES_STORAGE))
@@ -1438,6 +1446,21 @@ impl LinkConsumer {
                 .await;
             let stored_entries = match (stored, held.entries()) {
                 (Ok(()), stored_entries) => {
+                    if let Some(counter) = stored_entries
+                        .first()
+                        .and_then(|entry| consumer.counters.get(entry.tenant_id()))
+                    {
+                        if matches!(self, Self::CallLines(_)) {
+                            counter.facts_changed(stored_entries.iter().filter_map(|entry| {
+                                match entry.unit() {
+                                    Unit::Session(session) => Some(session),
+                                    Unit::Turn { .. } => None,
+                                }
+                            }));
+                        } else {
+                            counter.repositories_changed();
+                        }
+                    }
                     isolated.remove(stored_entries);
                     stored_entries.to_vec()
                 }
@@ -2324,6 +2347,7 @@ pub enum StoreBulkError {
 /// What a consumer that stores sessions' rows holds besides its triggers, which stay on its
 /// [`LinkConsumer`] variant: how it stores them, and the sessions it isolates.
 pub(crate) struct SessionConsumer {
+    counters: crate::counter::Counters,
     storage: &'static SessionStorage,
     isolated: IsolatedSessions,
     /// Empty for the consumers other than the call lines.
@@ -2336,6 +2360,7 @@ impl SessionConsumer {
     fn new(storage: &'static SessionStorage) -> Self {
         Self {
             storage,
+            counters: crate::counter::Counters::default(),
             isolated: IsolatedSessions::default(),
             called: CalledSessions::default(),
             live: None,

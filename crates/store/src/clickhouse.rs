@@ -514,7 +514,7 @@ pub struct ClickHouse {
     /// `client` without schema validation, for the core entity tables: the crate's type parser
     /// (clickhouse-types 0.1.4) rejects their named `raw_ref` tuple. The round-trip test of
     /// every core table checks the row structs instead.
-    core: Client,
+    pub(crate) core: Client,
     /// The site's feature reader on the database. Its profile is read-only and sets the output
     /// format `fetch` decodes, so the client sends no settings of its own.
     feature: Client,

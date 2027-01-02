@@ -41,6 +41,7 @@ use crate::{ServerError, Stores};
 /// One cursor over one raw table and the normalizers that read the table through it: a
 /// harness's or a connector's scan.
 pub(crate) struct Scan {
+    counters: crate::counter::Counters,
     /// The harness whose normalizers these are, whose ids place a record in its session and its
     /// session index, whose replaying sessions the pass leaves to the replay and whose version
     /// ranges say which versions are untested; `None` for a connector's.
@@ -130,6 +131,7 @@ impl Scan {
                 streams,
                 live: live.clone(),
                 blocks: PassBlocks::new(blocks_max),
+                counters: crate::counter::Counters::default(),
                 deletions: Arc::default(),
             })
             .collect()
@@ -139,6 +141,14 @@ impl Scan {
     pub(crate) fn with_deletions(self, deletions: &Arc<Deletions>) -> Self {
         Self {
             deletions: Arc::clone(deletions),
+            ..self
+        }
+    }
+
+    /// Join each tenant's stored copies before the scan advances.
+    pub(crate) fn with_counters(self, counters: &crate::counter::Counters) -> Self {
+        Self {
+            counters: counters.clone(),
             ..self
         }
     }
@@ -228,12 +238,15 @@ impl Scan {
         };
         self.deletions.withhold(&mut purge_reach, tenants);
         let record_count = records.len();
-        let MappedRange {
-            tables,
-            counts,
-            purged_writers,
-            session_blocks,
-        } = self.map_records(records, purge_reach).await;
+        let (
+            MappedRange {
+                tables,
+                counts,
+                purged_writers,
+                session_blocks,
+            },
+            copies,
+        ) = self.map_records(records, purge_reach).await;
 
         // Index every record of the range before any row of it lands, a replaying session's
         // included: a replay and a purge find a session's records through the index whatever its
@@ -298,6 +311,11 @@ impl Scan {
             .await
             .map_err(PassError::InsertCounts)?;
 
+        self.counters
+            .join(copies, replaying)
+            .await
+            .map_err(PassError::JoinCopies)?;
+
         // Mark the plan done and report it, once per normalizer, which the live views follow.
         plan.finish()
             .await
@@ -321,10 +339,18 @@ impl Scan {
 
 impl Scan {
     /// Drops the raw records on the blocking thread before the pass starts writing.
-    async fn map_records(&self, records: Vec<RawRecord>, purge_reach: PurgeReach) -> MappedRange {
+    async fn map_records(
+        &self,
+        records: Vec<RawRecord>,
+        purge_reach: PurgeReach,
+    ) -> (MappedRange, Vec<scry_schema::CallCopyRow>) {
+        let counters = self.counters.clone();
         let (normalizers, harness) = (self.normalizers.clone(), self.harness.clone());
         run_off_workers(move || {
-            MappedRange::from_records(&normalizers, harness.as_deref(), &records, &purge_reach)
+            let mapped =
+                MappedRange::from_records(&normalizers, harness.as_deref(), &records, &purge_reach);
+            let copies = counters.copies(&mapped.tables);
+            (mapped, copies)
         })
         .await
     }

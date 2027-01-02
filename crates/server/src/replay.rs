@@ -671,6 +671,7 @@ struct SwapLocks<'r> {
 /// The replay runner: works through every run's steps, a batch at a time, earliest in its run's
 /// queue first, so runs listed together take turns.
 pub(crate) struct Runner {
+    counters: crate::counter::Counters,
     owners: Box<[OwnerReplay]>,
     /// The scan passes' permits: a replay holds one while it reads, maps and inserts, so
     /// live passes always keep the rest and the reads together stay within their budget.
@@ -720,6 +721,7 @@ impl Runner {
             .iter()
             .map(|connector| OwnerReplay::connector(&**connector));
         Self {
+            counters: crate::counter::Counters::default(),
             owners: owned.chain(connected).collect(),
             permits: Arc::new(Semaphore::new(config.parallel_normalize_passes.get())),
             blocks_max: config.pass_blocks_max,
@@ -736,6 +738,23 @@ impl Runner {
             links_swept_on: Mutex::default(),
             live: None,
             deletions: None,
+        }
+    }
+
+    /// Replace holders after a swap and invalidate pinned reads after a deletion.
+    pub(crate) fn with_counters(self, counters: &crate::counter::Counters) -> Self {
+        Self {
+            counters: counters.clone(),
+            ..self
+        }
+    }
+
+    async fn replaced(&self, tenant: TenantId, sessions: &[SessionId], kind: SwapKind) {
+        if let Some(counter) = self.counters.get(tenant) {
+            match kind {
+                SwapKind::Replay => counter.reload(sessions),
+                SwapKind::SecretPurge => counter.invalidate().await,
+            }
         }
     }
 
@@ -1618,6 +1637,7 @@ impl Runner {
             staged.keep_unread_copies(&counts);
         }
         swap(stores, queued, staged, rederived, &tail, swap_kind, counts).await?;
+        self.replaced(tenant, sessions, swap_kind).await;
         let swap_time = stopwatch.lap();
 
         // A session the replay left with no rows, such as a purged one, has no units now.
@@ -1848,6 +1868,7 @@ impl Runner {
                 stores, queued, staged, rederived, &cursors, swap_kind, counts,
             )
             .await?;
+            self.replaced(tenant, &saved, swap_kind).await;
             let purged: Vec<SessionId> = match &scope {
                 ReplayScope::ConnectorBlocks { purge_reach, .. } => linked
                     .keys()
@@ -2019,6 +2040,9 @@ impl Runner {
             .delete_session_rows(tenant, session, &units, kept.usage)
             .await
             .map_err(ReplayError::DeleteRows)?;
+        if let Some(counter) = self.counters.get(tenant) {
+            counter.invalidate().await;
+        }
         postgres
             .finish_session_purge(queued, &heads)
             .await

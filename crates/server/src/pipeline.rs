@@ -500,15 +500,22 @@ pub(crate) async fn links(
     )
 )]
 #[instrument(name = "query", skip_all, fields(route = "pipeline_history_import"))]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a session's age is judged at the read"
-)]
 pub(crate) async fn history_import(
     State(app): State<Arc<App>>,
     caller: Caller,
 ) -> Result<axum::Json<HistoryImport>, Problem> {
     let tenant = app.tenant(caller).await?;
+    Ok(axum::Json(read_history_import(&app, tenant).await?))
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a session's age is judged at the read"
+)]
+pub(crate) async fn read_history_import(
+    app: &App,
+    tenant: TenantId,
+) -> Result<HistoryImport, Problem> {
     let progress = app
         .stores
         .clickhouse
@@ -521,10 +528,7 @@ pub(crate) async fn history_import(
         .is_import_on_low_disk()
         .await
         .map_err(Problem::internal)?;
-    Ok(axum::Json(HistoryImport::new(
-        progress,
-        is_waiting_for_disk,
-    )))
+    Ok(HistoryImport::new(progress, is_waiting_for_disk))
 }
 
 impl From<scry_store::CursorPass> for CursorPass {

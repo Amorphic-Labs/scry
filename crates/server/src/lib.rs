@@ -3,6 +3,7 @@
 
 mod api;
 mod caller;
+mod counter;
 mod deletions;
 #[cfg(test)]
 mod dev_catalog;
@@ -144,6 +145,7 @@ use crate::sign_in::SignInScheme;
         api::usage_cost::costliest_sessions,
         api::usage_cost::work_costs,
         api::usage_cost::usage_figures,
+        api::usage_total::usage_total,
         api::quota::route_hint,
         api::quota::extra_usage,
         api::sessions::list_sessions,
@@ -488,6 +490,9 @@ fn replay_batch_limit<'de, D: serde::Deserializer<'de>>(
 /// The server couldn't start, or its listener failed.
 #[derive(Debug, Error)]
 pub enum ServerError {
+    /// Could not start a counter for every tenant.
+    #[error("cannot list tenants for usage counting")]
+    CountTenants(#[source] scry_store::server::monitors::FetchTenantsError),
     /// `core_link` holds batches of a newer version of a linker this server runs, which would
     /// always win over its own.
     #[error("core_link holds newer linker versions than this server runs: {}", NewerList(.0))]
@@ -718,36 +723,29 @@ pub async fn run(
         connectors,
     } = roles;
     let harnesses: Arc<[Arc<dyn Harness>]> = harnesses.into();
-    let loop_set = LoopSet::new(&harnesses, &connectors, &live, config.pass_blocks_max);
+    let counters = counter::Counters::for_stores(&stores).await?;
+    let loop_set = LoopSet::new(
+        &harnesses,
+        &connectors,
+        &live,
+        config.pass_blocks_max,
+        &counters,
+    );
     let settle_loops = loop_set
         .consumers
         .iter()
         .map(|consumer| consumer.settle_loop())
         .collect();
     let normalizer_inputs = loop_set.normalizer_inputs();
-    let LoopSet {
-        scans,
-        consumers,
-        cursors,
-    } = loop_set;
     let deletions = Arc::new(Deletions::new(Arc::clone(deleted)));
-    let scans = following(scans, &deletions);
-
     let runner = Runner::new(&harnesses, &connectors, &config)
         .with_live(&live)
+        .with_counters(&counters)
         .with_deletions(&deletions);
     let owners = runner.owners();
-    let delivery_notice = Arc::clone(&listeners.delivery_notice);
-    let open_feeds = listeners.open_feeds.clone();
-    open_feeds.send_replace(0);
-    let loops = CursorLoops::new(
-        scans,
-        cursors,
-        runner,
-        delivery_notice,
-        open_feeds.subscribe(),
-    );
+    let (loops, consumers) = loop_set.follow(runner, &deletions, &listeners, &counters);
     let running = Arc::clone(&loops.running);
+    let open_feeds = listeners.open_feeds.clone();
     start_scans(&stores, &harnesses, &connectors).await?;
     expiry::withdraw_queued(&stores).await?;
     prepare_deletions(&stores, local, &deletions, &loops.runner).await?;
@@ -769,6 +767,8 @@ pub async fn run(
         &open_feeds,
     );
     let app = Arc::new(App {
+        counters,
+        usage_reads: Arc::new(Semaphore::new(2)),
         states,
         stores,
         tenants,
@@ -796,6 +796,8 @@ pub async fn run(
     // Before the sweep and expiry, which would queue the same purges, and the monitors, which would
     // match what is about to go.
     clear_returned(&app, local, listeners.restore_pending, &tracker, &cancel).await?;
+    app.counters
+        .spawn(&app.stores, &app.open_feeds, &tracker, &cancel);
     reprice::spawn(&app, &live, &tracker, &cancel);
     deletions::spawn(&app, local, &tracker, &cancel);
     expiry::spawn(&app, &config, local, &tracker, &cancel);
@@ -864,14 +866,6 @@ async fn prepare_prices(stores: &Stores, local: TenantId) -> Result<(), ServerEr
         .reload_price_dictionaries()
         .await
         .map_err(ServerError::ReloadPrices)
-}
-
-/// `scans`, each storing no row of a session `deletions` lists.
-fn following(scans: Vec<Scan>, deletions: &Arc<Deletions>) -> Vec<Scan> {
-    scans
-        .into_iter()
-        .map(|scan| scan.with_deletions(deletions))
-        .collect()
 }
 
 /// Prepares the scans of `harnesses` and `connectors`. One whose normalizers' versions changed, or
@@ -1148,8 +1142,9 @@ impl LoopSet {
         connectors: &[Box<dyn Connector>],
         live: &broadcast::Sender<LiveEvent>,
         blocks_max: NonZeroU64,
+        counters: &counter::Counters,
     ) -> Self {
-        let consumers = link_consumers(harnesses, connectors, live);
+        let consumers = link_consumers(harnesses, connectors, live, counters);
         Self {
             scans: scans(harnesses, connectors, live, blocks_max),
             cursors: consumers
@@ -1158,6 +1153,32 @@ impl LoopSet {
                 .collect(),
             consumers,
         }
+    }
+
+    /// Follow deletions and publish the stored copies before each scan advances.
+    fn follow(
+        self,
+        runner: Runner,
+        deletions: &Arc<Deletions>,
+        listeners: &Listeners,
+        counters: &counter::Counters,
+    ) -> (CursorLoops, Vec<Arc<LinkConsumer>>) {
+        let scans = self
+            .scans
+            .into_iter()
+            .map(|scan| scan.with_deletions(deletions).with_counters(counters))
+            .collect();
+        listeners.open_feeds.send_replace(0);
+        (
+            CursorLoops::new(
+                scans,
+                self.cursors,
+                runner,
+                Arc::clone(&listeners.delivery_notice),
+                listeners.open_feeds.subscribe(),
+            ),
+            self.consumers,
+        )
     }
 
     /// The actual scan readers' immutable input metadata, in stable order.
@@ -1194,6 +1215,7 @@ fn link_consumers(
     harnesses: &[Arc<dyn Harness>],
     connectors: &[Box<dyn Connector>],
     live: &broadcast::Sender<LiveEvent>,
+    counters: &counter::Counters,
 ) -> Vec<Arc<LinkConsumer>> {
     let owned = harnesses
         .iter()
@@ -1215,7 +1237,10 @@ fn link_consumers(
         // Core's consumers store what harnesses' rows hold, so a server without one stores none.
         .chain(
             (!harnesses.is_empty())
-                .then(|| LinkConsumer::core().map(|consumer| Arc::new(consumer.with_live(live))))
+                .then(|| {
+                    LinkConsumer::core()
+                        .map(|consumer| Arc::new(consumer.with_live(live).with_counters(counters)))
+                })
                 .into_iter()
                 .flatten(),
         )
@@ -1271,6 +1296,8 @@ async fn serve(
 
 /// What the API handlers share.
 pub(crate) struct App {
+    pub(crate) counters: counter::Counters,
+    usage_reads: Arc<Semaphore>,
     /// The local agent's tenant and latest in-memory snapshot.
     states: (TenantId, watch::Receiver<Arc<scry_agent::StateTable>>),
     pub(crate) stores: Arc<Stores>,
@@ -1436,6 +1463,7 @@ fn api_routes() -> Router<Arc<App>> {
         )
         .route("/api/v0/usage/work", get(api::usage_cost::work_costs))
         .route("/api/v0/usage/figures", get(api::usage_cost::usage_figures))
+        .route("/api/v0/usage/total", get(api::usage_total::usage_total))
         .route(
             "/api/v0/people/{person_id}",
             get(api::usage_cost::get_person)
@@ -1489,10 +1517,10 @@ mod tests {
     #[test]
     fn core_consumers_run_only_with_a_harness_even_if_it_has_no_linker() {
         let (live, _) = broadcast::channel(1);
-        assert!(link_consumers(&[], &[], &live).is_empty());
+        assert!(link_consumers(&[], &[], &live, &counter::Counters::default()).is_empty());
 
         let harness = Arc::new(fixtures::Installed::new(None));
-        let consumers = link_consumers(&[harness], &[], &live);
+        let consumers = link_consumers(&[harness], &[], &live, &counter::Counters::default());
         assert!(
             consumers
                 .iter()
