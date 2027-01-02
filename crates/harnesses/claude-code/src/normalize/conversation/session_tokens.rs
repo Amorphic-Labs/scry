@@ -143,7 +143,7 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
         };
         // Only a fresh series has a known zero. Repeated snapshots share this initial reading.
         if !carried && !resumed && at.is_some() && offset > 0 {
-            lines.push(reading(start, 0, model.clone(), Some(Tokens::default())));
+            lines.push(reading(start, 0, model.clone(), Some(Tokens::from([0; 6]))));
         }
         // With no preceding time a restored total is a baseline only.
         lines.push(reading(at.unwrap_or(start), offset, model, counts));
@@ -247,7 +247,7 @@ impl CostState {
 
 #[cfg(test)]
 mod tests {
-    use scry_pipeline::RecordOutcome;
+    use scry_pipeline::{Harness as _, RecordOutcome};
     use serde_json::{Value, json};
 
     use super::super::records::{native, outcome, rows, transcript};
@@ -321,6 +321,33 @@ mod tests {
                 of("claude-opus-5-5[1m]", "output", 1000.0),
             ]
         );
+    }
+
+    /// Stored without a count, the first reading would be read back as none, and the tokens up to
+    /// the next one would have nothing to count from.
+    #[test]
+    fn a_fresh_total_is_stored_from_a_reading_of_zero() {
+        let prompt = json!({
+            "type": "user", "sessionId": "s-1", "uuid": "u-1",
+            "timestamp": "2026-11-02T17:00:02.000Z", "version": "2.1.358",
+        });
+        let usage = json!({ "claude-opus-5-5": { "inputTokens": 5 } });
+        let records = transcript(&[prompt.to_string(), total(1_000, &usage)]);
+        let readers: Vec<_> = crate::ClaudeCode::default()
+            .storage_normalizers()
+            .into_iter()
+            .filter(|normalizer| normalizer.reads_whole_stream())
+            .collect();
+        let read: Vec<_> = scry_pipeline::test_util::rows(&readers, &records[1])
+            .into_iter()
+            .map(|row| {
+                let CoreRow::CallCopy(row) = row else {
+                    panic!("only copies, got {row:?}");
+                };
+                (row.source_offset == Some(0), row.input_uncached, row.output)
+            })
+            .collect();
+        assert_eq!(read, [(true, Some(0), Some(0)), (false, Some(5), None)]);
     }
 
     #[test]
