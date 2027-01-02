@@ -359,6 +359,8 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   ["DELETE", /^\/api\/v0\/attention\/mutes$/, removeMute],
   ["GET", /^\/api\/v0\/notifications$/, notifications],
   ["POST", /^\/api\/v0\/notifications$/, saveNotifications],
+  ["PUT", /^\/api\/v0\/notifications\/page$/, () => ({ status: 204, body: null })],
+  ["POST", /^\/api\/v0\/notifications\/snooze$/, () => ({ status: 204, body: null })],
   ["PUT", /^\/api\/v0\/notifications\/([^/]+)$/, saveNotifications],
   ["DELETE", /^\/api\/v0\/notifications\/([^/]+)$/, removeNotifications],
   ["POST", /^\/api\/v0\/notifications\/test$/, testNotifications],

@@ -376,7 +376,85 @@ async fn save(
             .await
             .map_err(Problem::internal)?;
     }
+    app.notify_waits.notify_one();
     answer(app, tenant).await
+}
+
+/// A tab reports only the session it has in front. A closed tab's lease expires on its own.
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct FocusedSession {
+    tab_id: Uuid,
+    revision: u32,
+    #[schema(value_type=Option<String>,required=true)]
+    session_id: Option<scry_schema::SessionId>,
+}
+
+#[utoipa::path(put,path="/api/v0/notifications/page",tag="notifications",request_body=FocusedSession,
+responses((status=204,description="Page updated")))]
+pub(crate) async fn session_page(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(page): Json<FocusedSession>,
+) -> Result<StatusCode, Problem> {
+    let tenant = app.tenant(caller).await?;
+    // A slow heartbeat mustn't put a background tab back in front after a blur.
+    let change=Statement::new(
+        "INSERT INTO notification_pages (tenant_id,tab_id,session_id,revision,expires_at)
+         VALUES ($1,$2::uuid,decode(NULLIF($3,''),'hex'),$4,$5)
+         ON CONFLICT (tenant_id,tab_id) DO UPDATE SET session_id=excluded.session_id,
+         revision=excluded.revision,expires_at=excluded.expires_at WHERE excluded.revision>notification_pages.revision",
+        vec![Param::new("tenant",ParamValue::Tenant(tenant)),text("tab",&page.tab_id.to_string()),
+        text("session",&page.session_id.map_or_default(|id|id.to_string())),
+        Param::new("revision",ParamValue::Int64(i64::from(page.revision))),Param::new("expires",ParamValue::Instant(now()+chrono::TimeDelta::seconds(9)))]);
+    app.stores
+        .postgres
+        .execute(tenant, &change)
+        .await
+        .map_err(Problem::internal)?;
+    app.notify_waits.notify_one();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct SnoozeWait {
+    #[schema(value_type=String)]
+    id: scry_schema::EventId,
+    hours: u32,
+}
+
+/// Hold this occurrence only. A later question in the same session has a different id.
+#[utoipa::path(post,path="/api/v0/notifications/snooze",tag="notifications",request_body=SnoozeWait,
+responses((status=204,description="Wait snoozed"),(status=422,description="Unknown duration",body=Problem)))]
+pub(crate) async fn snooze_wait(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Json(wait): Json<SnoozeWait>,
+) -> Result<StatusCode, Problem> {
+    if !matches!(wait.hours, 1 | 24) {
+        return Err(refused_field("/hours", "Choose one hour or one day."));
+    }
+    let tenant = app.tenant(caller).await?;
+    let at = now();
+    outbox::queue_waits(&app, tenant, at)
+        .await
+        .map_err(Problem::internal)?;
+    let hold = Statement::new(
+        "UPDATE notifications SET snoozed_until=$2 WHERE kind='wait' AND event_id=$1::uuid AND stopped_at IS NULL AND delivered_at IS NULL",
+        vec![
+            text("id", &wait.id.to_string()),
+            Param::new(
+                "until",
+                ParamValue::Instant(at + chrono::TimeDelta::hours(i64::from(wait.hours))),
+            ),
+        ],
+    );
+    app.stores
+        .postgres
+        .execute(tenant, &hold)
+        .await
+        .map_err(Problem::internal)?;
+    app.notify_waits.notify_one();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Removes a destination and all its queued messages.

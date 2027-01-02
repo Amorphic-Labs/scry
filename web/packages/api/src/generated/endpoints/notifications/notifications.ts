@@ -29,9 +29,11 @@ import {
   Notifications
 } from '../../model';
 import type {
+  FocusedSession,
   NewNotificationSettings,
   NotificationTest,
-  Problem
+  Problem,
+  SnoozeWait
 } from '../../model';
 
 import { apiFetch } from '../../../fetch.ts';
@@ -293,6 +295,213 @@ export const useAddDestination = <TError = ErrorType<Problem>,
         TContext
       > => {
       return useMutation(getAddDestinationMutationOptions(options), queryClient);
+    }
+    export type sessionPageResponse204 = {
+  data: void
+  status: 204
+}
+
+export type sessionPageResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type sessionPageResponseSuccess = (sessionPageResponse204) & {
+  headers: Headers;
+};
+export type sessionPageResponseError = (sessionPageResponse400) & {
+  headers: Headers;
+};
+
+export const getSessionPageUrl = () => {
+
+
+
+
+  return `/api/v0/notifications/page`
+}
+
+export const sessionPage = async (focusedSession: FocusedSession, options?: Parameters<typeof apiFetch>[1]): Promise<sessionPageResponseSuccess> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<sessionPageResponseSuccess>(getSessionPageUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(focusedSession)
+  }
+);}
+
+
+
+
+
+export const getSessionPageMutationKey = () => ['sessionPage'] as const;
+
+export const getSessionPageMutationOptions = <TError = ErrorType<Problem>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sessionPage>>, TError,SessionPageMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof sessionPage>>, TError,SessionPageMutationVariables, TContext> => {
+
+const mutationKey = getSessionPageMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sessionPage>>, SessionPageMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  sessionPage(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SessionPageMutationResult = NonNullable<Awaited<ReturnType<typeof sessionPage>>>
+    export type SessionPageMutationBody = FocusedSession
+    export type SessionPageMutationError = ErrorType<Problem>
+    export type SessionPageMutationVariables = {data: FocusedSession}
+
+    export const useSessionPage = <TError = ErrorType<Problem>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sessionPage>>, TError,SessionPageMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sessionPage>>,
+        TError,
+        SessionPageMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSessionPageMutationOptions(options), queryClient);
+    }
+    export type snoozeWaitResponse204 = {
+  data: void
+  status: 204
+}
+
+export type snoozeWaitResponse400 = {
+  data: Problem
+  status: 400
+}
+
+export type snoozeWaitResponse422 = {
+  data: Problem
+  status: 422
+}
+
+export type snoozeWaitResponseSuccess = (snoozeWaitResponse204) & {
+  headers: Headers;
+};
+export type snoozeWaitResponseError = (snoozeWaitResponse400 | snoozeWaitResponse422) & {
+  headers: Headers;
+};
+
+export const getSnoozeWaitUrl = () => {
+
+
+
+
+  return `/api/v0/notifications/snooze`
+}
+
+/**
+ * @summary Hold this occurrence only. A later question in the same session has a different id.
+ */
+export const snoozeWait = async (snoozeWaitBody: SnoozeWait, options?: Parameters<typeof apiFetch>[1]): Promise<snoozeWaitResponseSuccess> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<snoozeWaitResponseSuccess>(getSnoozeWaitUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(snoozeWaitBody)
+  }
+);}
+
+
+
+
+
+export const getSnoozeWaitMutationKey = () => ['snoozeWait'] as const;
+
+export const getSnoozeWaitMutationOptions = <TError = ErrorType<Problem>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof snoozeWait>>, TError,SnoozeWaitMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof snoozeWait>>, TError,SnoozeWaitMutationVariables, TContext> => {
+
+const mutationKey = getSnoozeWaitMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof snoozeWait>>, SnoozeWaitMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  snoozeWait(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SnoozeWaitMutationResult = NonNullable<Awaited<ReturnType<typeof snoozeWait>>>
+    export type SnoozeWaitMutationBody = SnoozeWait
+    export type SnoozeWaitMutationError = ErrorType<Problem>
+    export type SnoozeWaitMutationVariables = {data: SnoozeWait}
+
+    /**
+ * @summary Hold this occurrence only. A later question in the same session has a different id.
+ */
+export const useSnoozeWait = <TError = ErrorType<Problem>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof snoozeWait>>, TError,SnoozeWaitMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof snoozeWait>>,
+        TError,
+        SnoozeWaitMutationVariables,
+        TContext
+      > => {
+      return useMutation(getSnoozeWaitMutationOptions(options), queryClient);
     }
     export type testNotificationsResponse200 = {
   data: NotificationDelivery

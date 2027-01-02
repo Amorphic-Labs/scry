@@ -66,21 +66,21 @@ pub(crate) enum InboxWaitKind {
 pub(crate) struct LiveWait {
     /// Identifies this occurrence even when two calls start together.
     #[schema(value_type = String)]
-    id: EventId,
+    pub(crate) id: EventId,
     #[schema(value_type = String)]
-    session_id: SessionId,
+    pub(crate) session_id: SessionId,
     #[schema(value_type = String)]
-    harness: scry_schema::HarnessKind,
-    since: DateTime<Utc>,
-    wait_kind: InboxWaitKind,
+    pub(crate) harness: scry_schema::HarnessKind,
+    pub(crate) since: DateTime<Utc>,
+    pub(crate) wait_kind: InboxWaitKind,
     label: String,
     /// Tool or question. Absent without permission or when the source gives only a state.
     #[schema(required = true)]
-    detail: Option<String>,
+    pub(crate) detail: Option<String>,
 }
 
 impl LiveWait {
-    fn from_session(
+    pub(crate) fn from_session(
         id: SessionId,
         session: &scry_agent::LiveSession,
         caller: Caller,
@@ -142,7 +142,7 @@ impl LiveWait {
             .expect("a session id is never empty")
     }
 
-    fn into_item(self) -> (scry_schema::InboxItem, InboxDetail) {
+    pub(crate) fn into_item(self) -> (scry_schema::InboxItem, InboxDetail) {
         let fingerprint = self.fingerprint();
         let (tool, question) = match self.wait_kind {
             InboxWaitKind::Permission => (self.detail, None),

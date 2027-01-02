@@ -183,6 +183,8 @@ pub use crate::tailscale::tailscale_addresses;
         notifications::put_notifications,
         notifications::delete_notifications,
         notifications::test_notifications,
+        notifications::snooze_wait,
+        notifications::session_page,
         api::pipeline_health::harnesses,
         api::pipeline_health::uncounted,
         purge::purge_session,
@@ -787,6 +789,7 @@ pub async fn run(
         usage_reads: Arc::new(Semaphore::new(2)),
         serve: notifications::Serve::new(listeners.api_port()),
         shutdown: cancel.clone(),
+        notify_waits: tokio::sync::Notify::new(),
         states,
         stores,
         tenants,
@@ -1329,6 +1332,8 @@ pub(crate) struct App {
     /// How other devices reach this server.
     serve: notifications::Serve,
     shutdown: CancellationToken,
+    /// Wakes delivery when a page releases an unanswered wait or a destination changes.
+    notify_waits: tokio::sync::Notify,
     /// The local agent's tenant and latest in-memory snapshot.
     states: states::LocalStates,
     pub(crate) stores: Arc<Stores>,
@@ -1548,6 +1553,14 @@ fn attention_routes() -> Router<Arc<App>> {
             "/api/v0/notifications/{destination_id}",
             axum::routing::put(notifications::put_notifications)
                 .delete(notifications::delete_notifications),
+        )
+        .route(
+            "/api/v0/notifications/page",
+            put(notifications::session_page),
+        )
+        .route(
+            "/api/v0/notifications/snooze",
+            post(notifications::snooze_wait),
         )
         .route(
             "/api/v0/notifications/test",

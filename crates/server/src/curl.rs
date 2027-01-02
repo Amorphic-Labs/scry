@@ -56,6 +56,10 @@ impl Request {
         request
     }
 
+    pub(crate) fn put(url: &Url) -> Self {
+        Self::new(url, "PUT")
+    }
+
     fn new(url: &Url, method: &str) -> Self {
         let mut request = Self(String::new());
         request.option("request", method);

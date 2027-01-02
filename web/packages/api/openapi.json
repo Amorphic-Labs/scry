@@ -2324,6 +2324,79 @@
         }
       }
     },
+    "/api/v0/notifications/page": {
+      "put": {
+        "tags": ["notifications"],
+        "operationId": "session_page",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FocusedSession"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Page updated"
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/notifications/snooze": {
+      "post": {
+        "tags": ["notifications"],
+        "summary": "Hold this occurrence only. A later question in the same session has a different id.",
+        "operationId": "snooze_wait",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeWait"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Wait snoozed"
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown duration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/notifications/test": {
       "post": {
         "tags": ["notifications"],
@@ -7289,6 +7362,25 @@
           }
         ],
         "description": "The page of a recorded request that starts at message 0."
+      },
+      "FocusedSession": {
+        "type": "object",
+        "description": "A tab reports only the session it has in front. A closed tab's lease expires on its own.",
+        "required": ["tab_id", "revision", "session_id"],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "session_id": {
+            "type": ["string", "null"]
+          },
+          "tab_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
       },
       "ForkParent": {
         "type": "object",
@@ -12454,6 +12546,20 @@
             "format": "double",
             "description": "The preceding seven UTC days' p95 duration, in milliseconds.",
             "minimum": 0
+          }
+        }
+      },
+      "SnoozeWait": {
+        "type": "object",
+        "required": ["id", "hours"],
+        "properties": {
+          "hours": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
           }
         }
       },

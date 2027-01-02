@@ -16,10 +16,12 @@ import type {
 } from 'msw';
 
 import type {
+  FocusedSession,
   NewNotificationSettings,
   NotificationDelivery,
   NotificationTest,
-  Notifications
+  Notifications,
+  SnoozeWait
 } from '../../model';
 
 import {
@@ -52,6 +54,26 @@ export const getAddDestinationMockHandler = (overrideResponse?: Notifications | 
     ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
     : getAddDestinationResponseMock(),
       { status: 200
+      })
+  }, options)
+}
+
+export const getSessionPageMockHandler = (overrideResponse?: void | ((info: Parameters<HttpResponseResolver<PathParams, FocusedSession>>[0]) => Promise<void> | void), options?: RequestHandlerOptions) => {
+  return http.put<PathParams, FocusedSession>('*/api/v0/notifications/page', async (info: Parameters<HttpResponseResolver<PathParams, FocusedSession>>[0]) => {
+  if (typeof overrideResponse === 'function') {await overrideResponse(info); }
+
+    return new HttpResponse(null,
+      { status: 204
+      })
+  }, options)
+}
+
+export const getSnoozeWaitMockHandler = (overrideResponse?: void | ((info: Parameters<HttpResponseResolver<PathParams, SnoozeWait>>[0]) => Promise<void> | void), options?: RequestHandlerOptions) => {
+  return http.post<PathParams, SnoozeWait>('*/api/v0/notifications/snooze', async (info: Parameters<HttpResponseResolver<PathParams, SnoozeWait>>[0]) => {
+  if (typeof overrideResponse === 'function') {await overrideResponse(info); }
+
+    return new HttpResponse(null,
+      { status: 204
       })
   }, options)
 }
@@ -92,6 +114,8 @@ export const getDeleteNotificationsMockHandler = (overrideResponse?: void | ((in
 export const getNotificationsMock = () => [
   getGetNotificationsMockHandler(),
   getAddDestinationMockHandler(),
+  getSessionPageMockHandler(),
+  getSnoozeWaitMockHandler(),
   getTestNotificationsMockHandler(),
   getPutNotificationsMockHandler(),
   getDeleteNotificationsMockHandler()

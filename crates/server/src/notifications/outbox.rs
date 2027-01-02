@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::curl::SendError;
 #[cfg(test)]
 use crate::curl::TIMEOUT as ATTEMPT_TIMEOUT;
+use crate::{api::attention::LiveWait, caller::Caller};
 #[cfg(test)]
 use axum::http::StatusCode;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -125,7 +126,13 @@ fn subjects(item: &InboxItem) -> Vec<String> {
         .collect()
 }
 
+/// Starts the loop on `tracker` that queues a message for each session that waits too long, and
+/// sends every queued message. The loop ends on `cancel`, once the attempt under way is recorded.
 pub(crate) fn spawn(app: &Arc<App>, tracker: &TaskTracker, cancel: &CancellationToken) {
+    tracker.spawn(
+        watch_waits(Arc::clone(app), tracker.clone(), cancel.clone())
+            .instrument(info_span!("waiting_agents")),
+    );
     let (app, attempts) = (Arc::clone(app), tracker.clone());
     let looped = repeat(
         cancel.clone(),
@@ -148,6 +155,81 @@ pub(crate) fn spawn(app: &Arc<App>, tracker: &TaskTracker, cancel: &Cancellation
     tracker.spawn(looped.instrument(info_span!("notifications")));
 }
 
+// The live table wakes us at a new prompt or answer. An unrelated session update mustn't
+// postpone a deadline, nor do database work while the agent is just working.
+async fn watch_waits(app: Arc<App>, attempts: TaskTracker, cancel: CancellationToken) {
+    let tenant = app.states.tenant;
+    let mut tables = app.states.tables.clone();
+    let mut previous = None;
+    let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
+    loop {
+        tokio::select! {
+            ()=cancel.cancelled()=>return,
+            result=tables.changed()=>{
+                if result.is_err(){return;}
+                if previous.as_ref()==Some(&current_waits(&app,tenant)){continue;}
+            },
+            ()=app.notify_waits.notified()=>{},
+            ()=&mut deadline=>{},
+        }
+        let waits = current_waits(&app, tenant);
+        if app.state_table(tenant).number == 0
+            || (waits.is_empty() && previous.as_ref() == Some(&waits))
+        {
+            deadline.set(tokio::time::sleep(TICK));
+            continue;
+        }
+        match process_waits(&app, &attempts, tenant).await {
+            Ok(delay) => {
+                deadline.set(tokio::time::sleep(delay));
+                previous = Some(waits);
+            }
+            Err(err) => {
+                debug!(%tenant,error=&err as &dyn Error,"cannot send waiting agents");
+                deadline.set(tokio::time::sleep(Duration::from_secs(1)));
+            }
+        }
+    }
+}
+
+async fn process_waits(
+    app: &Arc<App>,
+    attempts: &TaskTracker,
+    tenant: TenantId,
+) -> Result<Duration, PostgresQueryError> {
+    #[derive(Deserialize)]
+    struct Deadline {
+        at: Option<DateTime<Utc>>,
+    }
+    let started = now();
+    queue_waits(app, tenant, started).await?;
+    // A slow receiver mustn't block the feed, or another destination's deadline.
+    let (sending, tracker) = (Arc::clone(app), attempts.clone());
+    attempts.spawn(async move {
+        if let Err(err) = drain(&sending, &tracker, tenant).await {
+            debug!(%tenant,error=&err as &dyn Error,"cannot send waiting agents");
+        }
+    });
+    let query=CompiledQuery::<Deadline>::new(
+        "SELECT min(at) AS at FROM (
+          SELECT greatest(n.next_attempt_at,n.snoozed_until,n.created_at+s.wait_seconds*interval '1 second',
+              (SELECT max(expires_at) FROM notification_pages WHERE session_id=n.session_id)) AS at
+          FROM notifications n JOIN notification_settings s USING(tenant_id,destination_id)
+          WHERE n.kind='wait' AND n.delivered_at IS NULL AND n.stopped_at IS NULL AND s.sends_waits
+          AND n.created_at>=s.waits_since) pending WHERE at>$1",
+        vec![Param::new("now",ParamValue::Instant(started))]);
+    let at = app
+        .stores
+        .postgres
+        .fetch(tenant, &query)
+        .await?
+        .pop()
+        .and_then(|d| d.at);
+    Ok(at.map_or(TICK, |at| {
+        (at - now()).to_std().unwrap_or_default().min(TICK)
+    }))
+}
+
 async fn run_tenant(
     app: &Arc<App>,
     attempts: &TaskTracker,
@@ -155,7 +237,19 @@ async fn run_tenant(
 ) -> Result<(), PostgresQueryError> {
     app.stores
         .postgres
-        .execute_all(tenant, &[old_statement(now())])
+        .execute_all(
+            tenant,
+            &[
+                old_statement(now()),
+                Statement::new(
+                    "DELETE FROM notification_pages WHERE expires_at<$1",
+                    vec![Param::new(
+                        "expired",
+                        ParamValue::Instant(now() - TimeDelta::minutes(1)),
+                    )],
+                ),
+            ],
+        )
         .await?;
     drain(app, attempts, tenant).await
 }
@@ -180,6 +274,72 @@ async fn drain(
     Ok(())
 }
 
+// Opening a page acknowledges the inbox item, but does not answer the agent.
+pub(super) fn current_waits(app: &App, tenant: TenantId) -> Vec<LiveWait> {
+    app.state_table(tenant)
+        .sessions
+        .iter()
+        .filter_map(|(&id, session)| {
+            LiveWait::from_session(id, session, Caller(scry_platform::Principal::Local))
+        })
+        .collect()
+}
+
+/// Queue each occurrence once, even if a newer question replaces one in the same session.
+pub(super) async fn queue_waits(
+    app: &App,
+    tenant: TenantId,
+    now: DateTime<Utc>,
+) -> Result<(), PostgresQueryError> {
+    let postgres = &app.stores.postgres;
+    if app.state_table(tenant).number == 0 {
+        return Ok(());
+    }
+    // Send one batch even when a snapshot contains many waits. Only the masked tool name and
+    // the wait's identity enter Postgres. A question is read afresh after claiming its delivery.
+    // Use the same microsecond precision as bound timestamps so a deadline cannot round up.
+    let rows: Vec<_> = current_waits(app, tenant)
+        .into_iter()
+        .map(|wait| {
+            let message = Message::of_wait(&wait);
+            let (item, _) = wait.into_item();
+            serde_json::json!({
+                "id": item.id.to_string(),
+                "session": item.session_id.map(|id| id.to_string()),
+                "since": item.opened_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                "subjects": subjects(&item),
+                "message": message,
+            })
+        })
+        .collect();
+    let params = vec![
+        super::text(
+            "waits",
+            &serde_json::to_string(&rows).expect("a message serializes"),
+        ),
+        Param::new("now", ParamValue::Instant(now)),
+    ];
+    let queue = Statement::new(
+        "INSERT INTO notifications (tenant_id,destination_id,kind,event_id,session_id,message,created_at,next_attempt_at)
+         SELECT s.tenant_id,s.destination_id,'wait',w.id,decode(w.session,'hex'),w.message,w.since,w.since
+         FROM notification_settings s CROSS JOIN jsonb_to_recordset($1::jsonb)
+             AS w(id uuid,session text,since timestamptz,subjects text[],message jsonb)
+         WHERE s.sends_waits AND s.waits_since<=w.since
+           AND NOT EXISTS (SELECT FROM notification_purges WHERE session_id=decode(w.session,'hex')
+               AND (ended_at IS NULL OR ended_at>=w.since))
+           AND NOT EXISTS (SELECT FROM inbox_mutes WHERE subject=ANY(w.subjects)
+               AND (muted_until IS NULL OR muted_until>$2))
+         FOR SHARE OF s ON CONFLICT DO NOTHING",params.clone());
+    let clear=Statement::new("INSERT INTO notifications (tenant_id,destination_id,kind,event_id,session_id,message,created_at,next_attempt_at)
+        SELECT n.tenant_id,n.destination_id,'clear',n.event_id,n.session_id,n.message,$2,$2 FROM notifications n
+        JOIN notification_settings s USING(tenant_id,destination_id)
+        WHERE n.kind='wait' AND n.delivered_at IS NOT NULL AND s.format='ntfy'
+        AND NOT EXISTS (SELECT FROM jsonb_to_recordset($1::jsonb) AS w(id uuid) WHERE w.id=n.event_id)
+        FOR SHARE OF s ON CONFLICT DO NOTHING",params);
+    postgres.execute_all(tenant, &[queue, clear]).await?;
+    Ok(())
+}
+
 /// A message due to be sent, and where to.
 #[derive(Deserialize)]
 pub(super) struct DueMessage {
@@ -188,7 +348,9 @@ pub(super) struct DueMessage {
     messages: Vec<Message>,
     next_attempt_at: DateTime<Utc>,
     attempt_count: i32,
+    is_clear: bool,
     settings_version: String,
+    include_question: bool,
     address: Address,
     format: Format,
     app_url: Option<String>,
@@ -208,18 +370,35 @@ pub(super) async fn deliver_next(
         return Ok(false);
     }
     let mut due_messages = postgres
-        .fetch(tenant, &due_query(destination_id, now))
+        .fetch(
+            tenant,
+            &due_query(destination_id, now, &current_waits(app, tenant)),
+        )
         .await?;
     let Some(mut due) = due_messages.pop() else {
         return Ok(false);
     };
-    due.app_url = app.serve.origin().await.or(due.app_url);
-    let message = Message::merged(std::mem::take(&mut due.messages));
+    // Resolve Serve before the claim so a lookup can't age a claim or a wait check.
+    if !due.is_clear {
+        due.app_url = app.serve.origin().await.or(due.app_url);
+    }
+    let mut message = Message::merged(std::mem::take(&mut due.messages));
     let claimed = postgres
         .execute(tenant, &claim_statement(&due, now))
         .await?;
     if claimed != due.keys.len() as u64 {
         return Ok(true);
+    }
+    if due.is_clear {
+        message.clear();
+    } else if let Some(id) = message.wait_id() {
+        let Some(wait) = current_waits(app, tenant).into_iter().find(|w| w.id == id) else {
+            // A later snapshot can restore this occurrence. Only a permanent refusal ends it.
+            return Ok(true);
+        };
+        if due.include_question {
+            message.include_question(&wait);
+        }
     }
     let app = Arc::clone(app);
     let attempt = async move {
@@ -244,6 +423,15 @@ pub(super) async fn deliver_next(
         } else {
             postgres.execute(tenant, &outcome).await?;
         }
+        if success
+            && !due.is_clear
+            && due.format == Format::Ntfy
+            && let Some(id) = message.wait_id()
+            && !current_waits(&app, tenant).iter().any(|w| w.id == id)
+        {
+            // The answer arrived during the POST, after the feed looked for deliveries to clear.
+            queue_waits(&app, tenant, super::now()).await?;
+        }
         Ok(true)
     };
     attempts
@@ -261,22 +449,31 @@ fn retry_delay(attempt_count: i32) -> TimeDelta {
 
 /// The oldest message due at `now`. That an alert resolved waits until the message that it fired
 /// arrived, and is never sent when that one was given up or there was none.
-pub(super) fn due_query(destination_id: Uuid, now: DateTime<Utc>) -> CompiledQuery<DueMessage> {
+pub(super) fn due_query(
+    destination_id: Uuid,
+    now: DateTime<Utc>,
+    waits: &[LiveWait],
+) -> CompiledQuery<DueMessage> {
     CompiledQuery::new(
         "SELECT n.destination_id,array_agg(n.event_id::text||n.kind ORDER BY n.event_id) AS keys,
             jsonb_agg(n.message ORDER BY n.event_id) AS messages,n.next_attempt_at,n.attempt_count,
-            s.address,s.format,s.app_url,s.saved_at,s.xmin::text AS settings_version
+            s.address,s.format,s.app_url,s.saved_at,s.include_question,s.xmin::text AS settings_version,(n.kind='clear') AS is_clear
          FROM notifications n JOIN notification_settings s USING (tenant_id,destination_id)
-         WHERE n.destination_id=$3::uuid AND n.delivered_at IS NULL AND n.stopped_at IS NULL AND n.next_attempt_at<=$1 AND n.created_at>$2
-           AND CASE WHEN n.kind='alert_resolved' THEN s.alerts<>'none' AND EXISTS (
+         WHERE n.destination_id=$4::uuid AND n.delivered_at IS NULL AND n.stopped_at IS NULL AND n.next_attempt_at<=$1 AND greatest(n.created_at + CASE WHEN n.kind='wait' THEN s.wait_seconds ELSE 0 END * interval '1 second',n.snoozed_until)>$2
+           AND CASE WHEN n.kind='wait' THEN n.event_id=ANY($3::text[]::uuid[]) AND s.sends_waits AND n.created_at>=s.waits_since
+                     AND n.created_at+s.wait_seconds*interval '1 second'<=$1
+                     AND (n.snoozed_until IS NULL OR n.snoozed_until<=$1)
+                     AND NOT EXISTS(SELECT FROM notification_pages p WHERE p.session_id=n.session_id AND p.expires_at>$1)
+                    WHEN n.kind='clear' THEN s.format='ntfy'
+                    WHEN n.kind='alert_resolved' THEN s.alerts<>'none' AND EXISTS (
                         SELECT FROM notifications f WHERE f.event_id=n.event_id AND f.destination_id=n.destination_id
                         AND f.definition_at=n.definition_at AND f.kind IN ('alert_fired','escalated') AND f.delivered_at IS NOT NULL AND f.created_at>=s.alerts_since)
                     WHEN n.message#>>'{alerts,0,severity}'='critical' THEN s.alerts<>'none' AND n.created_at>=s.alerts_since
                     ELSE s.alerts='all' AND n.created_at>=s.warnings_since END
          GROUP BY n.destination_id,s.tenant_id,s.destination_id,n.next_attempt_at,n.attempt_count,n.created_at,
-              COALESCE(n.monitor_id,n.event_id), (n.kind='alert_resolved')
+              COALESCE(n.monitor_id,n.event_id), (n.kind='alert_resolved'),(n.kind='clear')
          ORDER BY n.created_at,n.destination_id,min(n.event_id::text),min(n.kind) LIMIT 1",
-         vec![Param::new("now",ParamValue::Instant(now)),Param::new("since",ParamValue::Instant(now-GIVE_UP_AFTER)),super::text("destination",&destination_id.to_string())])
+         vec![Param::new("now",ParamValue::Instant(now)),Param::new("since",ParamValue::Instant(now-GIVE_UP_AFTER)),Param::new("waits",ParamValue::TextList(waits.iter().map(|w|w.id.to_string()).collect())),super::text("destination",&destination_id.to_string())])
 }
 
 fn keys(due: &DueMessage) -> Vec<Param> {
@@ -296,10 +493,14 @@ pub(super) fn claim_statement(due: &DueMessage, now: DateTime<Utc>) -> Statement
         ),
         Param::new("deadline", ParamValue::Instant(due.next_attempt_at)),
         super::text("version", &due.settings_version),
+        Param::new("now", ParamValue::Instant(now)),
     ]);
+    // A settings edit, snooze or page focus can race the lookup. Check them again at the claim.
     Statement::new("UPDATE notifications n SET next_attempt_at=$3,attempt_count=attempt_count+1
         WHERE destination_id=$1::uuid AND (event_id::text||kind)=ANY($2) AND next_attempt_at=$4
             AND delivered_at IS NULL AND stopped_at IS NULL
+            AND (snoozed_until IS NULL OR snoozed_until<=$6)
+            AND (kind<>'wait' OR NOT EXISTS (SELECT FROM notification_pages p WHERE p.session_id=n.session_id AND p.expires_at>$6))
             AND EXISTS(SELECT FROM notification_settings WHERE destination_id=$1::uuid AND xmin::text=$5)",params)
 }
 

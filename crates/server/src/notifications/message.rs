@@ -1,5 +1,9 @@
+//! Stored messages contain only names and numbers. Only destinations that opt in receive the
+//! masked question, added at delivery.
+
 use std::collections::BTreeMap;
 
+use crate::api::attention::{InboxWaitKind as WaitKind, LiveWait};
 use crate::curl::Request;
 use chrono::{DateTime, Utc};
 use scry_schema::HarnessKind;
@@ -7,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Address, Format};
-use crate::features::MONITORS_PATH;
+use crate::features::{MONITORS_PATH, SESSIONS_PATH};
 use crate::metrics::MetricUnit;
 use crate::monitors::{Alert, AlertState, AlertTarget, Monitor, OpenedAlert, Severity};
 
@@ -60,6 +64,17 @@ enum Event {
         monitor: String,
         alerts: Vec<Reading>,
     },
+    Wait {
+        id: scry_schema::EventId,
+        harness: HarnessKind,
+        wait_kind: WaitKind,
+        tool: Option<String>,
+        #[serde(skip)]
+        question: Option<String>,
+        #[serde(skip)]
+        clear: bool,
+        since: DateTime<Utc>,
+    },
     Test,
 }
 
@@ -103,6 +118,25 @@ impl Message {
         })
     }
 
+    pub(super) fn of_wait(wait: &LiveWait) -> Self {
+        Self {
+            page: format!("{SESSIONS_PATH}/{}", wait.session_id),
+            event: Event::Wait {
+                id: wait.id,
+                question: None,
+                clear: false,
+                harness: wait.harness.clone(),
+                wait_kind: wait.wait_kind,
+                tool: wait
+                    .detail
+                    .as_deref()
+                    .filter(|_| wait.wait_kind == WaitKind::Permission)
+                    .map(name_text),
+                since: wait.since,
+            },
+        }
+    }
+
     pub(super) fn test() -> Self {
         Self {
             page: "/settings".into(),
@@ -110,7 +144,7 @@ impl Message {
         }
     }
 
-    /// The query groups only firings together or recoveries together, never both together.
+    /// The query groups only firings together or recoveries together, never two waits.
     pub(super) fn merged(mut messages: Vec<Self>) -> Self {
         let mut message = messages.pop().expect("each batch has at least one event");
         if let Event::Alert { alerts, .. } = &mut message.event {
@@ -133,6 +167,31 @@ impl Message {
         message
     }
 
+    pub(super) const fn wait_id(&self) -> Option<scry_schema::EventId> {
+        match &self.event {
+            Event::Wait { id, .. } => Some(*id),
+            Event::Test | Event::Alert { .. } => None,
+        }
+    }
+
+    /// Add a question only for the duration of a send. Never persist it with the message.
+    pub(super) fn include_question(&mut self, wait: &LiveWait) {
+        if let Event::Wait {
+            wait_kind: WaitKind::UserInput | WaitKind::WentOn,
+            question,
+            ..
+        } = &mut self.event
+        {
+            *question = wait.detail.as_deref().map(masked).map(str::to_owned);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        if let Event::Wait { clear, .. } = &mut self.event {
+            *clear = true;
+        }
+    }
+
     fn words(&self, now: DateTime<Utc>, has_link: bool) -> Words {
         match &self.event {
             Event::Test => Words {
@@ -146,6 +205,37 @@ impl Message {
                 }
                 .into(),
             },
+            Event::Wait {
+                harness,
+                wait_kind,
+                tool,
+                question,
+                since,
+                ..
+            } => {
+                let reason = match (wait_kind, tool) {
+                    (WaitKind::UserInput | WaitKind::WentOn, _) => "an answer".to_owned(),
+                    (WaitKind::Permission, Some(tool)) => format!("permission to use {tool}"),
+                    (WaitKind::Permission, None) => "permission".into(),
+                    (WaitKind::HitLimit, _) => "a limit to reset".into(),
+                };
+                Words {
+                    mark: "",
+                    priority: "high",
+                    title: format!("{} is waiting for you", harness_name(harness)),
+                    text: {
+                        let mut body = format!(
+                            "Waited {} for {reason}",
+                            duration((now - *since).num_seconds())
+                        );
+                        if let Some(question) = question {
+                            body.push('\n');
+                            body.push_str(question);
+                        }
+                        body
+                    },
+                }
+            }
             Event::Alert { monitor, alerts } => {
                 let first = &alerts[0];
                 let (mark, priority, level) = match (first.resolved_at, first.severity) {
@@ -200,7 +290,18 @@ impl Message {
         } = self.words(now, app_url.is_some());
         let link = app_url.map(|origin| format!("{origin}{}", self.page));
         let mut url = address.url().clone();
-        match format {
+        if let Event::Wait {
+            id, clear: true, ..
+        } = &self.event
+        {
+            url.path_segments_mut()
+                .expect("HTTP path")
+                .pop_if_empty()
+                .push(&id.to_string())
+                .push("clear");
+            return Request::put(&url).header("Idempotency-Key", &id.to_string());
+        }
+        let request = match format {
             Format::Ntfy => {
                 let request = Request::post(&url, &text)
                     .header("Content-Type", "")
@@ -248,14 +349,20 @@ impl Message {
             }
             Format::Json => {
                 let mut body = json!(self.event);
-                if let Event::Alert { alerts, .. } = &self.event {
-                    let first = &alerts[0];
-                    body["event"] = json!(if first.resolved_at.is_some() {
-                        "alert_resolved"
-                    } else {
-                        "alert_fired"
-                    });
-                    body["severity"] = json!(first.severity);
+                match &self.event {
+                    Event::Alert { alerts, .. } => {
+                        let first = &alerts[0];
+                        body["event"] = json!(if first.resolved_at.is_some() {
+                            "alert_resolved"
+                        } else {
+                            "alert_fired"
+                        });
+                        body["severity"] = json!(first.severity);
+                    }
+                    Event::Wait { since, .. } => {
+                        body["waited_seconds"] = json!((now - *since).num_seconds());
+                    }
+                    Event::Test => {}
                 }
                 body["title"] = json!(title);
                 body["text"] = json!(text);
@@ -264,6 +371,15 @@ impl Message {
                 }
                 Request::json(&url, &body)
             }
+        };
+        let Some(id) = self.wait_id() else {
+            return request;
+        };
+        let request = request.header("Idempotency-Key", &id.to_string());
+        if format == Format::Ntfy {
+            request.header("X-Sequence-ID", &id.to_string())
+        } else {
+            request
         }
     }
 }
@@ -518,6 +634,22 @@ mod tests {
         })
     }
 
+    fn wait(kind: &str, tool: Option<&str>) -> Message {
+        let wait: LiveWait = serde_json::from_value(json!({
+            "id": "000000000000000000000000000000b1",
+            "session_id": SESSION_ID,
+            "turn_id": null,
+            "harness": "claude-code",
+            "wait_kind": kind, "label": "Waiting",
+            "since": "2026-01-05T12:34:56Z",
+            "detail": tool,
+            "tool_kind": null,
+            "mcp_server": null,
+        }))
+        .expect("a wait");
+        Message::of_wait(&wait)
+    }
+
     /// The one request that sending `message` as `format` makes.
     async fn sent(message: &Message, format: Format) -> Received {
         let receiver = Receiver::start().await;
@@ -601,6 +733,76 @@ mod tests {
                 "fired_at": "2026-01-05T12:34:56Z","resolved_at":null}],
             })
         );
+    }
+
+    #[test]
+    fn a_message_says_what_happened_and_when() {
+        let everything = json!({ "kind": "group", "group": [] });
+        let said = [
+            about_alert(
+                "Quota",
+                &everything,
+                &json!({ "kind": "firing", "severity": "warning", "value": 80.0 }),
+            ),
+            about_alert(
+                "Quota",
+                &json!({ "kind": "no_data" }),
+                &json!({ "kind": "firing", "value": null }),
+            ),
+            about_alert(
+                "Quota",
+                &group(),
+                &json!({ "kind": "resolved", "resolved_at": "2026-01-05T13:00:00Z" }),
+            ),
+            wait("permission", Some("Bash")),
+            wait("permission", None),
+            wait("user_input", Some("AskUserQuestion")),
+            Message::test(),
+        ]
+        .map(|message| {
+            let words = message.words("2026-01-05T12:37:21Z".parse().unwrap(), false);
+            (words.title, words.text, words.priority == "high")
+        });
+        let expected = [
+            (
+                "Warning: Quota",
+                "80%, threshold 75%\nFired 2 min ago",
+                false,
+            ),
+            (
+                "Critical: Quota",
+                "Its query returned no data\nFired 2 min ago",
+                true,
+            ),
+            (
+                "Resolved: Quota",
+                "account: open scry to see it, command: open scry to see it, Codex, session_id: open scry to see it, 5h: fired for 25 min",
+                false,
+            ),
+            (
+                "Claude Code is waiting for you",
+                "Waited 2 min for permission to use Bash",
+                true,
+            ),
+            (
+                "Claude Code is waiting for you",
+                "Waited 2 min for permission",
+                true,
+            ),
+            (
+                "Claude Code is waiting for you",
+                "Waited 2 min for an answer",
+                true,
+            ),
+            (
+                "Test from scry",
+                "It works. No link is included because scry has no address for other devices.",
+                false,
+            ),
+        ]
+        .map(|(title, text, is_urgent)| (title.to_owned(), text.to_owned(), is_urgent));
+        assert_eq!(said, expected);
+        assert_eq!(minutes_text(325), "5 h 25 min");
     }
 
     #[tokio::test]
