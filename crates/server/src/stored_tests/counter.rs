@@ -45,6 +45,7 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
             assert!(current.number > previous.number);
             let pinned = format!("{RANGE}&table={}", previous.number);
             assert_eq!(send(&app, "GET", &pinned, None).await.0, StatusCode::OK);
+            check_rankings(&app, current.number).await;
             // Drop the in-memory lists in the middle of the import.
             app = app_on(Arc::clone(&r.stores), tenant);
             inputs = Inputs::default();
@@ -52,6 +53,8 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
             assert!(previous.number > current.number);
             assert_eq!(previous.table, current.table);
             assert_gone(&app, &pinned).await;
+            assert_gone(&app, &pinned.replace("total?", "sessions?")).await;
+            assert_gone(&app, &pinned.replace("total?", "work?group_by=repository&")).await;
         }
         if let Some(first) = &reference {
             assert_eq!(previous.table, first.table);
@@ -340,6 +343,29 @@ async fn a_count_revoked_while_encoding_is_never_sent() {
         .await
         .expect_err("revoked during encoding");
     assert_eq!(error.into_response().status(), StatusCode::GONE);
+}
+
+// Both before and after the original arrives the request has exactly one owner.
+async fn check_rankings(app: &Arc<App>, number: u64) {
+    for path in [
+        "sessions?",
+        "sessions?tree=true&",
+        "work?group_by=repository&",
+    ] {
+        let url = format!("{}&table={number}", RANGE.replace("total?", path));
+        let (status, _, page) = send(app, "GET", &url, None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["items"].as_array().expect("rows").len(), 1);
+        let costs = &page["items"][0]["cost_usd"];
+        assert_eq!(costs, &page["total_usd"]);
+        assert!(
+            costs
+                .as_object()
+                .expect("billing kinds")
+                .values()
+                .any(|v| v == "0.000132000000000")
+        );
+    }
 }
 
 async fn assert_gone(app: &Arc<App>, pinned: &str) {

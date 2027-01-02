@@ -10,16 +10,14 @@ use scry_query::{
 };
 use scry_schema::{DataClass, Migration, MigrationSet};
 
-mod costliest_sessions;
 mod counted;
-pub use counted::{Attribution, BucketStart, Usage, calendar};
+pub use counted::{Attribution, BucketStart, Usage, calendar, visit_requests};
 mod figures;
 mod people;
 mod prices;
+mod rankings;
 mod seed;
-mod work_costs;
 
-pub use costliest_sessions::{SessionCostRow, TreeCostRow, costliest_sessions, costliest_trees};
 pub use figures::{
     CompileFiguresError, Figure, FigureAnswer, FiguresAnswer, FiguresQuery, GroupedAnswer,
     Groupings, Period, PeriodAnswer, QueryAnswer,
@@ -32,8 +30,8 @@ pub use prices::{
     ModelAliasId, ModelAliasRow, NewPrice, Origin, PriceId, PriceRow, add_model_alias, add_price,
     list_model_aliases, list_prices,
 };
+pub use rankings::{RankedFacts, ranked_facts};
 pub use seed::{model_rule_statement, seed_statements};
-pub use work_costs::{WorkCostRow, WorkGrouping, work_costs};
 
 /// The feature's ClickHouse migrations: its records views, which read core's tables, so the set
 /// applies after core's.
@@ -576,31 +574,6 @@ fn cache_misses_after_idle() -> MetricDef {
     }
     .into_def()
 }
-
-/// Whether a priced line has an estimate.
-const IS_PRICED_SQL: &str = "cost_estimated_nano_usd IS NOT NULL";
-
-/// A line's cache-write cost, in nano-dollars, rounded once per line: its five-minute and
-/// one-hour cache-write tokens at their prices in force. Read it only on a line with an estimate
-/// ([`IS_PRICED_SQL`]), where every bucket with tokens has a price.
-fn cache_write_cost_sql() -> String {
-    let costs = [TokenBucket::CacheWrite5m, TokenBucket::CacheWrite1h]
-        .map(|bucket| {
-            format!(
-                "toUInt128(ifNull({}, 0)) * toUInt128(ifNull({}, 0))",
-                bucket.as_str(),
-                bucket.price_column()
-            )
-        })
-        .join(" + ");
-    format!("toUInt64(intDiv({costs} + 500000, 1000000))")
-}
-
-/// Whether a line's call is a Claude Code call that `llm_call_idle_gaps` marks idle past its
-/// prompt cache's lifetime, so its cache writes rebuilt the prompt. Codex has no cache-write
-/// bucket, so its rebuilds can't be told from new input.
-const IS_CACHE_REBUILD_SQL: &str = "harness = 'claude-code' AND llm_call_id IN \
-    (SELECT llm_call_id FROM llm_call_idle_gaps WHERE is_idle_past_cache_ttl)";
 
 const CACHE_REBUILD_DIMENSIONS: [UsageDimension; 4] = [
     UsageDimension::Model,

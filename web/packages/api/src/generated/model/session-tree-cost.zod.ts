@@ -39,6 +39,12 @@ export const SessionTreeCost = zod.object({
   "overflow": zod.int().min(sessionTreeCostCacheRebuildNanoUsdOverflowMin).describe('Past a plan\'s limit: Claude extra usage, Codex credits.'),
   "unknown": zod.int().min(sessionTreeCostCacheRebuildNanoUsdUnknownMin).describe('No evidence of how it bills.')
 }).describe('An upper bound on what rebuilding the prompt cache cost the tree in the range: the whole\ncache-write cost of its Claude Code calls after an idle gap past the cache\'s lifetime\n(`usage.cache_rebuild_cost`), per billing kind.'),
+  "cache_rebuild_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('The exact estimate for cache writes after idle gaps, in dollars.'),
   "child_session_count": zod.int().min(sessionTreeCostChildSessionCountMin).describe('The sessions below the root that made a model call in the range.'),
   "compaction_count": zod.int().min(sessionTreeCostCompactionCountMin).describe('The root\'s own compactions, over its whole life.'),
   "context_peak_tokens": zod.int().min(sessionTreeCostContextPeakTokensMin).nullable().describe('The largest input one of the root\'s own calls sent, in tokens; null without a call or\nbefore its facts are stored.'),
@@ -48,7 +54,13 @@ export const SessionTreeCost = zod.object({
   "metered": zod.int().min(sessionTreeCostOwnCostEstimatedNanoUsdMeteredMin).describe('Billed per token.'),
   "overflow": zod.int().min(sessionTreeCostOwnCostEstimatedNanoUsdOverflowMin).describe('Past a plan\'s limit: Claude extra usage, Codex credits.'),
   "unknown": zod.int().min(sessionTreeCostOwnCostEstimatedNanoUsdUnknownMin).describe('No evidence of how it bills.')
-}).describe('The root\'s own estimated cost in the range, per billing kind.')
+}).describe('The root\'s own estimated cost in the range, per billing kind.'),
+  "own_cost_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('The root\'s exact share in dollars.')
 }).describe('A root session\'s part in its tree\'s usage, and what drove the tree\'s cost.')
 
 export type SessionTreeCost = zod.input<typeof SessionTreeCost>;

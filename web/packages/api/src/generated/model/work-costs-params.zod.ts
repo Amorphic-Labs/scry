@@ -16,7 +16,11 @@ export const WorkCostsParams = zod.object({
   "group_by": zod.enum(['repository', 'branch', 'pull_request']).describe('What the work costs group calls by: their `repository`, their `branch` in its repository, or\nthe `pull_request` their branch led to.'),
   "repository": zod.string().optional(),
   "limit": zod.int().min(1).max(workCostsParamsLimitMax).optional(),
-  "rank_by": zod.enum(['total', 'spent', 'plan_value']).optional().describe('Which money a cost counts: `total` (the default), every call at API prices, every billing kind\nadded; `spent`, money spent, the `metered` and `overflow` estimates; or `plan_value`, the\n`included` estimate at API prices.')
+  "rank_by": zod.enum(['total', 'spent', 'plan_value']).optional().describe('Which money a cost counts: `total` (the default), every call at API prices, every billing kind\nadded; `spent`, money spent, the `metered` and `overflow` estimates; or `plan_value`, the\n`included` estimate at API prices.'),
+  "table": zod.string().optional(),
+  "page_token": zod.string().optional(),
+  "filter": zod.array(zod.string()).optional(),
+  "time_zone": zod.string().optional()
 })
 
 export type WorkCostsParams = zod.input<typeof WorkCostsParams>;

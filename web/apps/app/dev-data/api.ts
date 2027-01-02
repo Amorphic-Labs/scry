@@ -45,6 +45,7 @@ import {
   transcript,
   turnCosts,
 } from "./session-content.ts";
+import { exactDollars, ranked } from "./rankings.ts";
 import { iso, rngFor, sumCosts, sumOf } from "./world.ts";
 import type { Fact, SessionRecord, World } from "./world.ts";
 
@@ -1141,7 +1142,16 @@ function sessionPage({ world, url }: RouteInput): { body: unknown } {
   return {
     body: {
       as_of: iso(world.nowMs),
-      items,
+      ...(["cost", "tools", "tokens"].includes(sort)
+        ? {
+            table: "1",
+            items: items.map((item) => ({
+              ...item,
+              tree_cost_usd: exactDollars(item.tree.cost_estimated_nano_usd),
+              own_cost_usd: exactDollars(item.session.cost_estimated_nano_usd),
+            })),
+          }
+        : { items }),
       next_page_token,
       session_count: sorted.length,
       facets: {
@@ -1516,6 +1526,8 @@ function costliestSessions({ world, url }: RouteInput): { body: unknown } {
       const total = (pick: (entry: SessionSpend) => number) =>
         (own === undefined ? 0 : pick(own)) + (descendants === undefined ? 0 : pick(descendants));
       const ownCost = own?.cost ?? ZERO_COST;
+      const cost = isTree ? sumCosts([ownCost, descendants?.cost ?? ZERO_COST]) : ownCost;
+      const rebuild = sumCosts([own?.rebuild ?? ZERO_COST, descendants?.rebuild ?? ZERO_COST]);
       return {
         session_id: record.summary.id,
         title: record.summary.title,
@@ -1528,16 +1540,14 @@ function costliestSessions({ world, url }: RouteInput): { body: unknown } {
         token_count: total((entry) => entry.tokens),
         new_token_count: total((entry) => entry.newTokens),
         unpriced_line_count: total((entry) => entry.unpriced),
-        cost_estimated_nano_usd: isTree
-          ? sumCosts([ownCost, descendants?.cost ?? ZERO_COST])
-          : ownCost,
+        cost_estimated_nano_usd: cost,
+        cost_usd: exactDollars(cost),
         tree: isTree
           ? {
               own_cost_estimated_nano_usd: ownCost,
-              cache_rebuild_nano_usd: sumCosts([
-                own?.rebuild ?? ZERO_COST,
-                descendants?.rebuild ?? ZERO_COST,
-              ]),
+              own_cost_usd: exactDollars(ownCost),
+              cache_rebuild_nano_usd: rebuild,
+              cache_rebuild_usd: exactDollars(rebuild),
               child_session_count: record.childIds.filter((childId) => spend.has(childId)).length,
               compaction_count: record.summary.compaction_count,
               context_peak_tokens: record.summary.context_peak_tokens,
@@ -1551,7 +1561,9 @@ function costliestSessions({ world, url }: RouteInput): { body: unknown } {
       costOrder(search, a.cost_estimated_nano_usd, b.cost_estimated_nano_usd) ||
       a.session_id.localeCompare(b.session_id),
   );
-  return { body: { items: items.slice(0, limit) } };
+  return (
+    tableProblem(search, true) ?? { body: ranked(items, limit, Number(search.get("page_token"))) }
+  );
 }
 
 /**
@@ -1593,6 +1605,7 @@ function workCosts({ world, url }: RouteInput): { body: unknown } {
       ...group,
       session_count: roots.size,
       cost_estimated_nano_usd: entry?.cost ?? ZERO_COST,
+      cost_usd: exactDollars(entry?.cost),
       unpriced_line_count: entry?.unpriced ?? 0,
     };
   });
@@ -1601,7 +1614,12 @@ function workCosts({ world, url }: RouteInput): { body: unknown } {
       costOrder(search, a.cost_estimated_nano_usd, b.cost_estimated_nano_usd) ||
       JSON.stringify(a).localeCompare(JSON.stringify(b)),
   );
-  return { body: { items: items.slice(0, limit), is_truncated: items.length > limit } };
+  const ranking = ranked(items, limit, Number(search.get("page_token")));
+  return (
+    tableProblem(search, true) ?? {
+      body: { ...ranking, is_truncated: ranking.next_page_token !== null },
+    }
+  );
 }
 
 /** A pull request as the work costs count it: on the repository and branch it came from. */

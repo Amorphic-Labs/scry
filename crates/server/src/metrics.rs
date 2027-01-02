@@ -650,10 +650,10 @@ impl MetricResponse {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PageToken {
     /// How many series come before the page.
-    offset: u64,
+    pub(crate) offset: u64,
     /// The hash of the query it pages, [`query_hash`].
-    query_hash: u64,
-    table: Option<u64>,
+    pub(crate) query_hash: u64,
+    pub(crate) table: Option<u64>,
 }
 
 impl PageToken {

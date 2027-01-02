@@ -441,6 +441,12 @@ pub(super) fn empty_output_schema() -> JsonObject {
 /// `body`, an object schema, with [`AnswerFields`]' properties merged into its own, so a body
 /// that admits no other property still admits them.
 fn answer_schema(mut body: Value) -> JsonObject {
+    // Flattened page fields produce an allOf schema. The envelope applies
+    // alongside every part of that schema, leaving their required fields intact.
+    if body.get("allOf").is_some() {
+        body["type"] = json!("object");
+        body["properties"] = json!({});
+    }
     let fields = json!(AnswerFields::schema());
     let properties = body["properties"]
         .as_object_mut()

@@ -14,6 +14,7 @@ mod counter;
 mod deletions;
 mod expiry;
 mod purge;
+mod rankings;
 mod request;
 mod slow_thresholds;
 mod uncounted;
@@ -5696,6 +5697,7 @@ async fn the_usage_sessions_route_ranks_sessions_or_trees_by_spend_and_refuses_a
     let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
     let app = app_reading((*database).clone(), tenant).await;
     write_ranked_sessions(&app, &client_on(&database), tenant).await;
+    count_calls(&app, &client_on(&database), tenant).await;
     let sessions = "/api/v0/usage/sessions?from=2026-11-01T00:00:00Z";
     for (query, field) in [
         ("&to=2026-11-02T00:00:00Z&limit=0", "limit"),
@@ -5722,11 +5724,12 @@ async fn the_usage_sessions_route_ranks_sessions_or_trees_by_spend_and_refuses_a
             None,
         )
         .await;
-        assert_eq!(
-            (status, page),
-            (StatusCode::OK, serde_json::json!({ "items": [] })),
-            "{query}"
-        );
+        assert_eq!(status, StatusCode::OK, "{query}: {page}");
+        assert_eq!(page["items"], serde_json::json!([]));
+        assert_eq!(page["total_usd"], page["omitted_usd"]);
+        assert_eq!(page["total_usd"]["unknown"], "0.000000000000000");
+        assert!(page["table"].is_string());
+        assert_eq!(page["next_page_token"], serde_json::Value::Null);
     }
 
     // Each answer's sessions, costliest first.
@@ -5797,6 +5800,7 @@ async fn the_usage_work_route_ranks_each_kind_of_group_and_refuses_a_bad_query()
     let client = client_on(&database);
     write_ranked_sessions(&app, &client, tenant).await;
     write_linked_pull_request(&client, tenant).await;
+    count_calls(&app, &client, tenant).await;
     let work = "/api/v0/usage/work?from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z";
     for (query, named) in [
         ("&group_by=repository&limit=0", "`limit`"),
@@ -5815,8 +5819,9 @@ async fn the_usage_work_route_ranks_each_kind_of_group_and_refuses_a_bad_query()
     }
 
     let read = async |query: &str| {
-        let (status, _, answer) = send(&app, "GET", &format!("{work}{query}"), None).await;
+        let (status, _, mut answer) = send(&app, "GET", &format!("{work}{query}"), None).await;
         assert_eq!(status, StatusCode::OK, "{query}: {answer}");
+        check_work_page(query, &mut answer);
         answer
     };
     let cost = |included: u64, metered: u64, unknown: u64| serde_json::json!({ "included": included, "overflow": 0, "metered": metered, "unknown": unknown });
@@ -5881,6 +5886,50 @@ async fn the_usage_work_route_ranks_each_kind_of_group_and_refuses_a_bad_query()
             "is_truncated": true,
         })
     );
+}
+
+fn check_work_page(query: &str, answer: &mut serde_json::Value) {
+    let exact = |included: u64, metered: u64, unknown: u64| {
+        serde_json::json!({
+            "included": format!("{included}.000000000000000"),
+            "metered": format!("{metered}.000000000000000"),
+            "overflow": "0.000000000000000",
+            "unknown": format!("{unknown}.000000000000000"),
+        })
+    };
+    let fields = answer.as_object_mut().expect("a page");
+    assert!(fields.remove("table").expect("count").is_string());
+    assert_eq!(
+        fields.remove("total_usd").expect("total"),
+        if query.contains("repository=") {
+            exact(0, 4, 0)
+        } else {
+            exact(20, 4, 30)
+        }
+    );
+    let token = fields.remove("next_page_token").expect("continuation");
+    assert_eq!(token.is_string(), query.contains("limit=1"));
+    assert_eq!(
+        fields.remove("omitted_usd").expect("outside this page"),
+        if token.is_string() {
+            exact(0, 4, 0)
+        } else {
+            exact(0, 0, 0)
+        }
+    );
+    for row in answer["items"].as_array_mut().expect("groups") {
+        let dollars = |name: &str| {
+            row["cost_estimated_nano_usd"][name]
+                .as_u64()
+                .expect("money")
+                / 1_000_000_000
+        };
+        let expected = exact(dollars("included"), dollars("metered"), dollars("unknown"));
+        assert_eq!(
+            row.as_object_mut().expect("row").remove("cost_usd"),
+            Some(expected)
+        );
+    }
 }
 
 /// Seed the test tenant's copies from the same rows as an upgrade, without
@@ -5961,6 +6010,7 @@ pub(crate) async fn write_ranked_sessions(
     client: &clickhouse::Client,
     tenant: TenantId,
 ) {
+    // The count takes seed rates from the compiled catalog. A new model needs a user rate.
     let model = format!("m-ranked-{}", hex());
     app.stores
         .postgres
@@ -5969,8 +6019,8 @@ pub(crate) async fn write_ranked_sessions(
             &scry_query::Statement::new(
                 format!(
                     "INSERT INTO prices (model, bucket, nano_usd_per_mtok, origin) VALUES \
-                     ('{model}', 'output', 20000000000, 'seed'), \
-                     ('{model}', 'cache_write_5m', 5000000000, 'seed')"
+                     ('{model}', 'output', 20000000000, 'user'), \
+                     ('{model}', 'cache_write_5m', 5000000000, 'user')"
                 ),
                 vec![],
             ),

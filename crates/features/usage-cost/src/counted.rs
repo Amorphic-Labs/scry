@@ -208,6 +208,43 @@ fn dated_bucket(
     Some(bucket(grid, line.at))
 }
 
+/// Visit each request and its iterations together with whether its cache expired.
+/// Earlier requests can refresh the cache even before the selected range.
+pub fn visit_requests<'a>(
+    table: &'a CallTable,
+    sessions: impl Iterator<Item = SessionId>,
+    range: TimeRange,
+    mut visit: impl FnMut(&[CountedCall<'a>], bool),
+) {
+    for session in sessions {
+        let calls = table.calls(session);
+        let mut previous = None;
+        // Calls with the same start have the same predecessor. None
+        // of them can refresh the cache for another at that instant.
+        for concurrent in calls.chunk_by(|a, b| a.at == b.at) {
+            let missed = previous.is_some_and(|deadline| concurrent[0].at.timestamp() > deadline);
+            for lines in concurrent
+                .chunk_by(|a, b| a.iteration_of.is_some() && a.iteration_of == b.iteration_of)
+            {
+                let line = lines[0];
+                if line.sum.calls == 0 || line.at >= range.end() {
+                    continue;
+                }
+                let lifetime = if lines.iter().any(|l| l.sum.tokens[3] > 0) {
+                    3600
+                } else {
+                    300
+                };
+                previous = Some(line.last_at.timestamp() + lifetime);
+                if line.at < range.start() {
+                    continue;
+                }
+                visit(lines, missed);
+            }
+        }
+    }
+}
+
 impl<'a> Usage<'a> {
     /// Read every line once. A filter on kind must apply before counting the
     /// samples of a group that drops kind. Figures have no filters.
@@ -268,48 +305,23 @@ impl<'a> Usage<'a> {
         aborted: impl Iterator<Item = (DateTime<Utc>, &'a str)>,
     ) -> Self {
         let mut records: Vec<Record<'_>> = Vec::new();
-        for session in table.sessions() {
-            let calls = table.calls(session);
-            let mut previous = None;
-            // Calls with the same start have the same predecessor. None
-            // of them can refresh the cache for another at that instant.
-            for concurrent in calls.chunk_by(|a, b| a.at == b.at) {
-                let missed =
-                    previous.is_some_and(|deadline| concurrent[0].at.timestamp() > deadline);
-                for lines in concurrent
-                    .chunk_by(|a, b| a.iteration_of.is_some() && a.iteration_of == b.iteration_of)
-                {
-                    let line = lines[0];
-                    if line.sum.calls == 0 || line.at >= range.end() {
-                        continue;
+        visit_requests(table, table.sessions(), range, |lines, missed| {
+            let line = lines[0];
+            let index = dated_bucket(&grid, days, line);
+            let class = attribution(line.cell);
+            if measure == Measure::CacheRebuildCost {
+                if missed && class.harness == "claude-code" {
+                    for &part in lines.iter().filter(|l| l.sum.unpriced == 0) {
+                        let mut record = Record::new(part, index, class);
+                        record.counts.rebuild = part.cache_write_cost.expect("a priced line");
+                        record.counts.lines = 1;
+                        records.push(record);
                     }
-                    let lifetime = if lines.iter().any(|l| l.sum.tokens[3] > 0) {
-                        3600
-                    } else {
-                        300
-                    };
-                    previous = Some(line.last_at.timestamp() + lifetime);
-                    if line.at < range.start() {
-                        continue;
-                    }
-                    let index = dated_bucket(&grid, days, line);
-                    let class = attribution(line.cell);
-                    if measure == Measure::CacheRebuildCost {
-                        if missed && class.harness == "claude-code" {
-                            for &part in lines.iter().filter(|l| l.sum.unpriced == 0) {
-                                let mut record = Record::new(part, index, class);
-                                record.counts.rebuild =
-                                    part.cache_write_cost.expect("a priced line");
-                                record.counts.lines = 1;
-                                records.push(record);
-                            }
-                        }
-                        continue;
-                    }
-                    Self::add_request(&mut records, lines, index, class, measure, missed);
                 }
+                return;
             }
-        }
+            Self::add_request(&mut records, lines, index, class, measure, missed);
+        });
         if measure == Measure::Coverage {
             for (at, harness) in aborted.filter(|(at, _)| (range.start()..range.end()).contains(at))
             {

@@ -3,6 +3,7 @@
 //! tenant and the id find the session.
 
 pub(crate) mod activity;
+mod ranked;
 pub(crate) mod request;
 pub(crate) mod tool_content;
 pub(crate) mod turn_cost;
@@ -30,7 +31,7 @@ use serde::de::IntoDeserializer as _;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::usage_cost::{CostByBillingKind, PriceSpeed, SpendBasis};
+use super::usage_cost::{CostByBillingKind, ExactCost, PriceSpeed, SpendBasis};
 use super::{ListRange, PageLimit, PageParams, Params, PathParams, RangeParams};
 use crate::caller::Caller;
 use crate::metrics::{invalid, parse_instant, set_once};
@@ -874,6 +875,12 @@ impl From<sessions::ReportedCost> for ReportedCost {
 /// A root session in a list, with its tree's rollup.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct SessionListItem {
+    /// Exact lifetime costs on usage-sorted pages, before rounding for display.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tree_cost_usd: Option<ExactCost>,
+    /// The root's own part of the exact lifetime costs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) own_cost_usd: Option<ExactCost>,
     /// The root session.
     pub(crate) session: SessionSummary,
     /// It and every session below it.
@@ -920,6 +927,9 @@ pub(crate) struct SessionFacets {
 /// A page of root sessions in the requested order.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct SessionPage {
+    /// Count used for a cost, token or tool sort. The next page uses it while it is kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) table: Option<String>,
     /// The first page's effective clock, retained by continuation tokens for running state.
     pub(crate) as_of: DateTime<Utc>,
     /// The root sessions.
@@ -1771,7 +1781,8 @@ struct PageRows<T> {
 /// every page of one list reads that range at that clock: with a token, `from` and `to` must
 /// still form a valid range but are ignored, and a token sent with another tenant's request or
 /// other filters, origin or order is refused. Each page reads the current stored facts, so a
-/// root whose facts change between two reads can move across the token.
+/// root whose facts change between two reads can move across the token. Cost, token
+/// and tool sorts use one numbered count across all pages while it is kept, else the latest.
 #[utoipa::path(
     get,
     path = "/api/v0/sessions",
@@ -1785,6 +1796,7 @@ struct PageRows<T> {
     ),
     responses(
         (status = 200, description = "A page of sessions", body = SessionPage),
+        (status = 410, description = "The count was deleted during the read. Repeat the request.", body = Problem, content_type = "application/problem+json"),
         (status = 400, description = "A parameter doesn't parse, or the `page_token` was returned for another request", body = Problem, content_type = "application/problem+json"),
         (status = 500, description = "The query failed", body = Problem, content_type = "application/problem+json"),
         (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
@@ -1794,7 +1806,16 @@ pub(crate) async fn list_sessions(
     State(app): State<Arc<App>>,
     caller: Caller,
     query: SessionListQuery,
-) -> Result<Json<SessionPage>, Problem> {
+) -> Result<axum::response::Response, Problem> {
+    let (page, read) = session_page(&app, caller, query).await?;
+    crate::metrics::counted::json(&app, read, page).await
+}
+
+pub(crate) async fn session_page(
+    app: &Arc<App>,
+    caller: Caller,
+    query: SessionListQuery,
+) -> Result<(SessionPage, Option<crate::counter::UsageRead>), Problem> {
     let SessionListQuery {
         range,
         filters,
@@ -1816,42 +1837,30 @@ pub(crate) async fn list_sessions(
     );
     // A continuation reads its first page's range and clock, so a caller whose relative range
     // slides between pages still pages through one list.
-    let page = match after {
+    let page = match after.clone() {
         Some(cursor) => first_page
             .continued(cursor, tenant)
             .map_err(|_| refused_page_token())?,
         None => first_page,
     };
     let clickhouse = &app.stores.clickhouse;
-    // The page stays to bind each next-page token to this request.
-    let page_query = sessions::root_page(page.clone());
     let facet_query = sessions::root_facets(page.range, page.origin, &root_filter);
-    let (roots, facet_rows) = tokio::try_join!(
-        clickhouse.fetch(&page_query),
-        clickhouse.fetch(&facet_query)
-    )
-    .map_err(Problem::internal)?;
-    let sessions::RootFacets {
-        session_count,
-        harness,
-        status,
-        model,
-        cwd,
-        project,
-    } = sessions::count_facets(&facet_rows, &root_filter);
-    let facet_counts =
-        |counts: Vec<sessions::FacetCount>| counts.into_iter().map(FacetCount::from).collect();
-    let facets = SessionFacets {
-        harness: facet_counts(harness),
-        status: facet_counts(status),
-        model: facet_counts(model),
-        cwd: facet_counts(cwd),
-        project: facet_counts(project),
-    };
-    let PageRows {
-        rows: roots,
-        next_page_token,
-    } = size.rows(roots, |root| root_page_token(&root.cursor(&page, tenant)));
+    let (
+        (
+            PageRows {
+                rows: roots,
+                next_page_token,
+            },
+            usage,
+        ),
+        facet_rows,
+    ) = tokio::try_join!(ranked::roots(app, tenant, &page, after, size), async {
+        clickhouse
+            .fetch(&facet_query)
+            .await
+            .map_err(Problem::internal)
+    })?;
+    let (session_count, facets) = list_facets(sessions::count_facets(&facet_rows, &root_filter));
     let root_ids: Vec<SessionId> = roots.iter().map(|root| root.id).collect();
     // The prompts are read beside the trees, so a page takes as long as the slower of the two.
     let (trees, prompts) = tokio::try_join!(
@@ -1859,7 +1868,7 @@ pub(crate) async fn list_sessions(
             if root_ids.is_empty() {
                 return Ok(Trees::default());
             }
-            Trees::read(&app, ReaderPool::Shared, tenant, |tenant| {
+            Trees::read(app, ReaderPool::Shared, tenant, |tenant| {
                 sessions::stored_sessions(tenant, &root_ids)
             })
             .await
@@ -1871,7 +1880,7 @@ pub(crate) async fn list_sessions(
             let ids: Vec<String> = root_ids.iter().map(ToString::to_string).collect();
             let titles = roots.iter().map(|root| root.title.as_deref());
             let names = ids.iter().map(String::as_str).zip(titles);
-            first_prompt_lines(&app, caller, ReaderPool::Shared, names).await
+            first_prompt_lines(app, caller, ReaderPool::Shared, names).await
         }
     )?;
     let items = root_ids
@@ -1879,19 +1888,50 @@ pub(crate) async fn list_sessions(
         .filter_map(|&root| {
             let mut session = trees.summary(root, page.as_of)?;
             session.first_prompt = prompts.get(&session.id).cloned();
-            Some(SessionListItem {
+            let mut item = SessionListItem {
                 session,
                 tree: trees.rollup(root),
-            })
+                tree_cost_usd: None,
+                own_cost_usd: None,
+            };
+            if let Some((totals, _)) = &usage {
+                return Some(totals.fill(root, &mut item).map(|()| item));
+            }
+            Some(Ok(item))
         })
-        .collect();
-    Ok(Json(SessionPage {
-        as_of: page.as_of,
-        items,
-        next_page_token,
+        .collect::<Result<_, Problem>>()?;
+    Ok((
+        SessionPage {
+            table: usage.as_ref().map(|(_, read)| read.number.to_string()),
+            as_of: page.as_of,
+            items,
+            next_page_token,
+            session_count,
+            facets,
+        },
+        usage.map(|(_, read)| read),
+    ))
+}
+
+fn list_facets(counts: sessions::RootFacets) -> (u64, SessionFacets) {
+    let sessions::RootFacets {
         session_count,
-        facets,
-    }))
+        harness,
+        status,
+        model,
+        cwd,
+        project,
+    } = counts;
+    let facet_counts =
+        |counts: Vec<sessions::FacetCount>| counts.into_iter().map(FacetCount::from).collect();
+    let facets = SessionFacets {
+        harness: facet_counts(harness),
+        status: facet_counts(status),
+        model: facet_counts(model),
+        cwd: facet_counts(cwd),
+        project: facet_counts(project),
+    };
+    (session_count, facets)
 }
 
 /// The most untitled sessions one read finds the first prompts of, a list's largest page.
@@ -3191,6 +3231,11 @@ pub(crate) mod tests {
             RootSortKey::Tokens(4),
             RootSortKey::Cost(None),
             RootSortKey::Cost(Some(0)),
+            RootSortKey::Counted {
+                sort: RootSort::Cost,
+                table: 9,
+                amount: Some(1_000_000_000_000_001),
+            },
             RootSortKey::Errors(5),
         ];
         for key in keys {

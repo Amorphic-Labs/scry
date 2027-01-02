@@ -115,6 +115,12 @@ export const sessionListItemTreeUnpricedLineCountMin = 0;
 
 
 export const SessionListItem = zod.object({
+  "own_cost_usd": zod.union([zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('The root\'s own part of the exact lifetime costs.'),zod.null()]).optional(),
   "session": zod.object({
   "account_emails": zod.array(zod.string()).describe('The emails its calls\' telemetry carried.'),
   "accounts": zod.array(zod.string()).describe('The accounts its calls billed, as the harness\'s login names them.'),
@@ -254,7 +260,13 @@ export const SessionListItem = zod.object({
 }).describe('Tokens, by bucket.'),
   "tool_call_count": zod.int().min(sessionListItemTreeToolCallCountMin).describe('Tool calls.'),
   "unpriced_line_count": zod.int().min(sessionListItemTreeUnpricedLineCountMin).describe('Call lines excluded from the stored estimates because all counts or a required rate\nwere missing.')
-}).describe('It and every session below it.')
+}).describe('It and every session below it.'),
+  "tree_cost_usd": zod.union([zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('Exact lifetime costs on usage-sorted pages, before rounding for display.'),zod.null()]).optional()
 }).describe('A root session in a list, with its tree\'s rollup.')
 
 export type SessionListItem = zod.input<typeof SessionListItem>;

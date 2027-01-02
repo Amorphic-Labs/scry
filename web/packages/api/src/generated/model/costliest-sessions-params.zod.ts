@@ -15,7 +15,12 @@ export const CostliestSessionsParams = zod.object({
   "to": zod.iso.datetime({"offset":true}),
   "limit": zod.int().min(1).max(costliestSessionsParamsLimitMax).optional(),
   "rank_by": zod.enum(['total', 'spent', 'plan_value']).optional().describe('Which money a cost counts: `total` (the default), every call at API prices, every billing kind\nadded; `spent`, money spent, the `metered` and `overflow` estimates; or `plan_value`, the\n`included` estimate at API prices.'),
-  "tree": zod.boolean().optional()
+  "tree": zod.boolean().optional(),
+  "repository": zod.string().optional(),
+  "table": zod.string().optional(),
+  "page_token": zod.string().optional(),
+  "filter": zod.array(zod.string()).optional(),
+  "time_zone": zod.string().optional()
 })
 
 export type CostliestSessionsParams = zod.input<typeof CostliestSessionsParams>;

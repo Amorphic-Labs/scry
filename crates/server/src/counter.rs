@@ -13,7 +13,7 @@ use scry_count::{
 };
 use scry_feature_usage_cost as usage;
 use scry_schema::{CallCopyRow, CoreRow, CoreTable, SessionId, TableRows, TenantId};
-use scry_store::server::counter::{CallClass, Holders, UsageState};
+use scry_store::server::counter::{CallClass, Holders, Projects, UsageState};
 use scry_store::{ClickHouseError, IDS_PER_QUERY, Postgres, PostgresError, PostgresQueryError};
 use thiserror::Error;
 use tokio::sync::watch;
@@ -91,7 +91,7 @@ pub(crate) struct Counted {
     pub(crate) aborted: Arc<Vec<(i64, String)>>,
     pub(crate) classes: BTreeMap<ClassId, CallClass>,
     pub(crate) harnesses: Arc<BTreeMap<SessionId, Box<str>>>,
-    pub(crate) repositories: Arc<BTreeMap<SessionId, String>>,
+    pub(crate) projects: Arc<Projects>,
 }
 
 #[derive(Default)]
@@ -586,7 +586,7 @@ impl Counter {
                 .map(|(class, &id)| (id, class.clone()))
                 .collect(),
             harnesses: Arc::clone(&inputs.harnesses),
-            repositories: Arc::clone(&inputs.repositories),
+            projects: Arc::clone(&inputs.projects),
         });
         let latest = stores.postgres.usage_state(tenant).await?;
         if latest.as_ref().is_some_and(|s| same_lifetime(s, &state)) {
@@ -663,7 +663,7 @@ pub(crate) struct Inputs {
     lists: BTreeMap<SessionId, Arc<CallList>>,
     classes: BTreeMap<CallClass, ClassId>,
     harnesses: Arc<BTreeMap<SessionId, Box<str>>>,
-    repositories: Arc<BTreeMap<SessionId, String>>,
+    projects: Arc<Projects>,
 }
 
 impl Inputs {
@@ -703,7 +703,7 @@ impl Inputs {
         let mut inputs = Self {
             aborted: Arc::new(stores.clickhouse.aborted_requests(tenant).await?),
             prices: Some(load_prices(stores, tenant).await?),
-            repositories: Arc::new(stores.clickhouse.read_call_repositories(tenant).await?),
+            projects: Arc::new(stores.clickhouse.read_call_projects(tenant).await?),
             ..Self::default()
         };
         inputs.replace(stores, tenant, Holders::All).await?;
@@ -760,7 +760,13 @@ impl Inputs {
             self.prices = Some(load_prices(stores, tenant).await?);
         }
         if changes.repositories {
-            self.repositories = Arc::new(stores.clickhouse.read_call_repositories(tenant).await?);
+            // A running session stores new facts on every pass, seldom with other labels. Each
+            // count is kept for five minutes, so they share what hasn't changed.
+            let mut projects = stores.clickhouse.read_call_projects(tenant).await?;
+            if *self.projects != projects {
+                projects.reuse(&self.projects);
+                self.projects = Arc::new(projects);
+            }
         }
         Ok(())
     }
@@ -894,7 +900,7 @@ mod tests {
             aborted: Arc::default(),
             classes: BTreeMap::new(),
             harnesses: Arc::default(),
-            repositories: Arc::default(),
+            projects: Arc::default(),
         })
     }
 

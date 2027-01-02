@@ -3464,7 +3464,7 @@
     "/api/v0/sessions": {
       "get": {
         "tags": ["sessions"],
-        "summary": "Lists the root sessions that started in a range, newest first, each with its tree's\nrollup, and the filters' facets. A `page_token` carries its first page's range and clock, so\nevery page of one list reads that range at that clock: with a token, `from` and `to` must\nstill form a valid range but are ignored, and a token sent with another tenant's request or\nother filters, origin or order is refused. Each page reads the current stored facts, so a\nroot whose facts change between two reads can move across the token.",
+        "summary": "Lists the root sessions that started in a range, newest first, each with its tree's\nrollup, and the filters' facets. A `page_token` carries its first page's range and clock, so\nevery page of one list reads that range at that clock: with a token, `from` and `to` must\nstill form a valid range but are ignored, and a token sent with another tenant's request or\nother filters, origin or order is refused. Each page reads the current stored facts, so a\nroot whose facts change between two reads can move across the token. Cost, token\nand tool sorts use one numbered count across all pages while it is kept, else the latest.",
         "operationId": "list_sessions",
         "parameters": [
           {
@@ -3673,6 +3673,16 @@
           },
           "400": {
             "description": "A parameter doesn't parse, or the `page_token` was returned for another request, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The count was deleted during the read. Repeat the request.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4858,6 +4868,54 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "description": "Filter by root repository, ignoring case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "query",
+            "description": "Decimal count number to pin.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "description": "Continue this ranking on the same numbered count.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "Repeated dimension:value filters, as for /usage/total.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "time_zone",
+            "in": "query",
+            "description": "Configured time zone. Range membership uses observation time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4881,6 +4939,16 @@
               }
             }
           },
+          "410": {
+            "description": "Count retired. Refresh the view.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "The query failed",
             "content": {
@@ -4892,7 +4960,7 @@
             }
           },
           "503": {
-            "description": "ClickHouse is busy: send the request again after its `retry_after` seconds",
+            "description": "Usage is loading or busy. Retry after `retry_after` seconds",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5102,6 +5170,45 @@
               "description": "Which money a cost counts: `total` (the default), every call at API prices, every billing kind\nadded; `spent`, money spent, the `metered` and `overflow` estimates; or `plan_value`, the\n`included` estimate at API prices.",
               "enum": ["total", "spent", "plan_value"]
             }
+          },
+          {
+            "name": "table",
+            "in": "query",
+            "description": "Decimal count number to pin.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "description": "Continue this ranking on the same numbered count.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "Repeated dimension:value filters, as for /usage/total.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "time_zone",
+            "in": "query",
+            "description": "Configured time zone. Range membership uses observation time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5125,6 +5232,16 @@
               }
             }
           },
+          "410": {
+            "description": "Count retired. Refresh the view.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "The query failed",
             "content": {
@@ -5136,7 +5253,7 @@
             }
           },
           "503": {
-            "description": "ClickHouse is busy: send the request again after its `retry_after` seconds",
+            "description": "Usage is loading or busy. Retry after `retry_after` seconds",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6205,18 +6322,25 @@
         }
       },
       "CostliestSessions": {
-        "type": "object",
-        "description": "The costliest sessions of a range.",
-        "required": ["items"],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SessionCost"
-            },
-            "description": "The sessions, costliest first by `rank_by`."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RankingPage"
+          },
+          {
+            "type": "object",
+            "required": ["items"],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SessionCost"
+                },
+                "description": "The sessions, costliest first by `rank_by`."
+              }
+            }
           }
-        }
+        ],
+        "description": "The costliest sessions of a range."
       },
       "CrossingGroup": {
         "type": "object",
@@ -6579,6 +6703,25 @@
               "$ref": "#/components/schemas/ProbeTotal"
             },
             "description": "The probes left out of the groups, one per program and subcommand, the most frequent\nfirst."
+          }
+        }
+      },
+      "ExactCost": {
+        "type": "object",
+        "description": "Exact estimates in dollars. Sum these fields before rounding for display.",
+        "required": ["included", "overflow", "metered", "unknown"],
+        "properties": {
+          "included": {
+            "type": "string"
+          },
+          "metered": {
+            "type": "string"
+          },
+          "overflow": {
+            "type": "string"
+          },
+          "unknown": {
+            "type": "string"
           }
         }
       },
@@ -9550,6 +9693,29 @@
           }
         }
       },
+      "RankingPage": {
+        "type": "object",
+        "description": "Which rows this response includes from the full ranking.",
+        "required": ["table", "total_usd", "omitted_usd", "next_page_token"],
+        "properties": {
+          "next_page_token": {
+            "type": ["string", "null"],
+            "description": "Repeat the same query with this token for the next page."
+          },
+          "omitted_usd": {
+            "$ref": "#/components/schemas/ExactCost",
+            "description": "Exact costs of groups outside this page, including earlier pages."
+          },
+          "table": {
+            "type": "string",
+            "description": "Decimal count identifier shared with the figures and total."
+          },
+          "total_usd": {
+            "$ref": "#/components/schemas/ExactCost",
+            "description": "Exact costs across all matching groups."
+          }
+        }
+      },
       "ReadStats": {
         "type": "object",
         "description": "What ClickHouse reported reading for a query: its own counts, never an estimate.",
@@ -10400,6 +10566,7 @@
           "token_count",
           "new_token_count",
           "cost_estimated_nano_usd",
+          "cost_usd",
           "unpriced_line_count",
           "tree"
         ],
@@ -10407,6 +10574,10 @@
           "cost_estimated_nano_usd": {
             "$ref": "#/components/schemas/CostByBillingKind",
             "description": "Its estimated cost, per billing kind."
+          },
+          "cost_usd": {
+            "$ref": "#/components/schemas/ExactCost",
+            "description": "Exact cost by billing kind in dollars."
           },
           "cwd": {
             "type": ["string", "null"],
@@ -10566,6 +10737,17 @@
         "description": "A root session in a list, with its tree's rollup.",
         "required": ["session", "tree"],
         "properties": {
+          "own_cost_usd": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExactCost",
+                "description": "The root's own part of the exact lifetime costs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "session": {
             "$ref": "#/components/schemas/SessionSummary",
             "description": "The root session."
@@ -10573,6 +10755,17 @@
           "tree": {
             "$ref": "#/components/schemas/TreeRollup",
             "description": "It and every session below it."
+          },
+          "tree_cost_usd": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ExactCost",
+                "description": "Exact lifetime costs on usage-sorted pages, before rounding for display."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -10606,6 +10799,10 @@
             "format": "int64",
             "description": "The roots the filters keep, over every page.",
             "minimum": 0
+          },
+          "table": {
+            "type": ["string", "null"],
+            "description": "Count used for a cost, token or tool sort. The next page uses it while it is kept."
           }
         }
       },
@@ -11296,16 +11493,22 @@
         "description": "A root session's part in its tree's usage, and what drove the tree's cost.",
         "required": [
           "own_cost_estimated_nano_usd",
+          "own_cost_usd",
           "child_session_count",
           "compaction_count",
           "context_peak_tokens",
           "context_window_tokens",
-          "cache_rebuild_nano_usd"
+          "cache_rebuild_nano_usd",
+          "cache_rebuild_usd"
         ],
         "properties": {
           "cache_rebuild_nano_usd": {
             "$ref": "#/components/schemas/CostByBillingKind",
             "description": "An upper bound on what rebuilding the prompt cache cost the tree in the range: the whole\ncache-write cost of its Claude Code calls after an idle gap past the cache's lifetime\n(`usage.cache_rebuild_cost`), per billing kind."
+          },
+          "cache_rebuild_usd": {
+            "$ref": "#/components/schemas/ExactCost",
+            "description": "The exact estimate for cache writes after idle gaps, in dollars."
           },
           "child_session_count": {
             "type": "integer",
@@ -11334,6 +11537,10 @@
           "own_cost_estimated_nano_usd": {
             "$ref": "#/components/schemas/CostByBillingKind",
             "description": "The root's own estimated cost in the range, per billing kind."
+          },
+          "own_cost_usd": {
+            "$ref": "#/components/schemas/ExactCost",
+            "description": "The root's exact share in dollars."
           }
         }
       },
@@ -13065,11 +13272,20 @@
           },
           {
             "type": "object",
-            "required": ["session_count", "cost_estimated_nano_usd", "unpriced_line_count"],
+            "required": [
+              "session_count",
+              "cost_estimated_nano_usd",
+              "cost_usd",
+              "unpriced_line_count"
+            ],
             "properties": {
               "cost_estimated_nano_usd": {
                 "$ref": "#/components/schemas/CostByBillingKind",
                 "description": "The group's estimated cost, per billing kind."
+              },
+              "cost_usd": {
+                "$ref": "#/components/schemas/ExactCost",
+                "description": "Exact cost by billing kind in dollars."
               },
               "session_count": {
                 "type": "integer",
@@ -13089,22 +13305,29 @@
         "description": "The estimated cost of one group's calls over the range. The groups of one `group_by` don't\noverlap: each call counts in one, and a null key, or `no_pull_request`, holds the calls that\nhave none."
       },
       "WorkCosts": {
-        "type": "object",
-        "description": "The costliest groups of a range's work.",
-        "required": ["items", "is_truncated"],
-        "properties": {
-          "is_truncated": {
-            "type": "boolean",
-            "description": "Whether the range holds more groups than the list."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RankingPage"
           },
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/WorkCost"
-            },
-            "description": "The groups, costliest first by `rank_by`."
+          {
+            "type": "object",
+            "required": ["items", "is_truncated"],
+            "properties": {
+              "is_truncated": {
+                "type": "boolean",
+                "description": "Whether the range holds more groups than the list."
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkCost"
+                },
+                "description": "The groups, costliest first by `rank_by`."
+              }
+            }
           }
-        }
+        ],
+        "description": "The costliest groups of a range's work."
       },
       "WorkGroup": {
         "oneOf": [

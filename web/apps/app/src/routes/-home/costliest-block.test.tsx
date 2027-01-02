@@ -1,3 +1,4 @@
+import { exactDollars, ranked } from "../../../dev-data/rankings.ts";
 import { getCostliestSessionsMockHandler } from "@scry/api/endpoints/usage-cost/usage-cost.msw";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, screen } from "@testing-library/react";
@@ -55,8 +56,8 @@ test.each([
         reads.push([search.get("tree"), search.get("rank_by")]);
         return undefined;
       }),
-      getCostliestSessionsMockHandler({
-        items: [
+      getCostliestSessionsMockHandler(
+        ranked([
           {
             session_id: "ses-1",
             harness: "claude-code",
@@ -69,18 +70,21 @@ test.each([
             token_count: 9000,
             new_token_count: 3000,
             cost_estimated_nano_usd: { ...NO_COST, overflow: 4e9, included: 9e9 },
+            cost_usd: exactDollars({ ...NO_COST, overflow: 4e9, included: 9e9 }),
             unpriced_line_count: 0,
             tree: {
               own_cost_estimated_nano_usd: { ...NO_COST, overflow: 1e9, included: 2e9 },
+              own_cost_usd: exactDollars({ ...NO_COST, overflow: 1e9, included: 2e9 }),
               cache_rebuild_nano_usd: { ...NO_COST, overflow: 0.5e9 },
+              cache_rebuild_usd: exactDollars({ ...NO_COST, overflow: 0.5e9 }),
               child_session_count: 3,
               compaction_count: 0,
               context_peak_tokens: 50_000,
               context_window_tokens: 200_000,
             },
           },
-        ],
-      }),
+        ]),
+      ),
     );
     await renderInRouter(
       <QueryClientProvider

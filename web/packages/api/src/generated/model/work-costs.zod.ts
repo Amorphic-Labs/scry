@@ -7,22 +7,37 @@
  */
 import * as zod from 'zod';
 
-export const workCostsItemsItemOneThreePullRequestNumberMin = 0;
+export const workCostsTwoItemsItemOneThreePullRequestNumberMin = 0;
 
-export const workCostsItemsItemTwoCostEstimatedNanoUsdIncludedMin = 0;
+export const workCostsTwoItemsItemTwoCostEstimatedNanoUsdIncludedMin = 0;
 
-export const workCostsItemsItemTwoCostEstimatedNanoUsdMeteredMin = 0;
+export const workCostsTwoItemsItemTwoCostEstimatedNanoUsdMeteredMin = 0;
 
-export const workCostsItemsItemTwoCostEstimatedNanoUsdOverflowMin = 0;
+export const workCostsTwoItemsItemTwoCostEstimatedNanoUsdOverflowMin = 0;
 
-export const workCostsItemsItemTwoCostEstimatedNanoUsdUnknownMin = 0;
+export const workCostsTwoItemsItemTwoCostEstimatedNanoUsdUnknownMin = 0;
 
-export const workCostsItemsItemTwoSessionCountMin = 0;
+export const workCostsTwoItemsItemTwoSessionCountMin = 0;
 
-export const workCostsItemsItemTwoUnpricedLineCountMin = 0;
+export const workCostsTwoItemsItemTwoUnpricedLineCountMin = 0;
 
 
 export const WorkCosts = zod.object({
+  "next_page_token": zod.string().nullable().describe('Repeat the same query with this token for the next page.'),
+  "omitted_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('Exact costs of groups outside this page, including earlier pages.'),
+  "table": zod.string().describe('Decimal count identifier shared with the figures and total.'),
+  "total_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('Exact costs across all matching groups.')
+}).describe('Which rows this response includes from the full ranking.').and(zod.object({
   "is_truncated": zod.boolean().describe('Whether the range holds more groups than the list.'),
   "items": zod.array(zod.union([zod.object({
   "kind": zod.enum(['repository']),
@@ -35,7 +50,7 @@ export const WorkCosts = zod.object({
   "branch": zod.string().describe('The branch it came from.'),
   "kind": zod.enum(['pull_request']),
   "pull_request": zod.object({
-  "number": zod.int().min(workCostsItemsItemOneThreePullRequestNumberMin).describe('Its number in its repository.'),
+  "number": zod.int().min(workCostsTwoItemsItemOneThreePullRequestNumberMin).describe('Its number in its repository.'),
   "title": zod.string().nullable().describe('The newest title among the links it counts by, those from a root in its own repository;\nnull when none named one.'),
   "url": zod.string().describe('Its page, as its first link spelled it.')
 }).describe('The pull request.'),
@@ -44,15 +59,21 @@ export const WorkCosts = zod.object({
   "kind": zod.enum(['no_pull_request'])
 }).describe('The calls that led to no pull request, when grouped by pull request.')]).describe('What the group holds the calls of.').and(zod.object({
   "cost_estimated_nano_usd": zod.object({
-  "included": zod.int().min(workCostsItemsItemTwoCostEstimatedNanoUsdIncludedMin).describe('Plan usage, valued at API prices.'),
-  "metered": zod.int().min(workCostsItemsItemTwoCostEstimatedNanoUsdMeteredMin).describe('Billed per token.'),
-  "overflow": zod.int().min(workCostsItemsItemTwoCostEstimatedNanoUsdOverflowMin).describe('Past a plan\'s limit: Claude extra usage, Codex credits.'),
-  "unknown": zod.int().min(workCostsItemsItemTwoCostEstimatedNanoUsdUnknownMin).describe('No evidence of how it bills.')
+  "included": zod.int().min(workCostsTwoItemsItemTwoCostEstimatedNanoUsdIncludedMin).describe('Plan usage, valued at API prices.'),
+  "metered": zod.int().min(workCostsTwoItemsItemTwoCostEstimatedNanoUsdMeteredMin).describe('Billed per token.'),
+  "overflow": zod.int().min(workCostsTwoItemsItemTwoCostEstimatedNanoUsdOverflowMin).describe('Past a plan\'s limit: Claude extra usage, Codex credits.'),
+  "unknown": zod.int().min(workCostsTwoItemsItemTwoCostEstimatedNanoUsdUnknownMin).describe('No evidence of how it bills.')
 }).describe('The group\'s estimated cost, per billing kind.'),
-  "session_count": zod.int().min(workCostsItemsItemTwoSessionCountMin).describe('The root sessions with a model call in the group in the range; a session that changed\nbranch counts in each branch\'s group.'),
-  "unpriced_line_count": zod.int().min(workCostsItemsItemTwoUnpricedLineCountMin).describe('Lines excluded from the estimate because all counts or a required rate are missing.')
+  "cost_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('Exact cost by billing kind in dollars.'),
+  "session_count": zod.int().min(workCostsTwoItemsItemTwoSessionCountMin).describe('The root sessions with a model call in the group in the range; a session that changed\nbranch counts in each branch\'s group.'),
+  "unpriced_line_count": zod.int().min(workCostsTwoItemsItemTwoUnpricedLineCountMin).describe('Lines excluded from the estimate because all counts or a required rate are missing.')
 })).describe('The estimated cost of one group\'s calls over the range. The groups of one `group_by` don\'t\noverlap: each call counts in one, and a null key, or `no_pull_request`, holds the calls that\nhave none.')).describe('The groups, costliest first by `rank_by`.')
-}).describe('The costliest groups of a range\'s work.')
+})).describe('The costliest groups of a range\'s work.')
 
 export type WorkCosts = zod.input<typeof WorkCosts>;
 export type WorkCostsOutput = zod.output<typeof WorkCosts>;

@@ -47,6 +47,12 @@ export const WorkCost = zod.union([zod.object({
   "overflow": zod.int().min(workCostTwoCostEstimatedNanoUsdOverflowMin).describe('Past a plan\'s limit: Claude extra usage, Codex credits.'),
   "unknown": zod.int().min(workCostTwoCostEstimatedNanoUsdUnknownMin).describe('No evidence of how it bills.')
 }).describe('The group\'s estimated cost, per billing kind.'),
+  "cost_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('Exact cost by billing kind in dollars.'),
   "session_count": zod.int().min(workCostTwoSessionCountMin).describe('The root sessions with a model call in the group in the range; a session that changed\nbranch counts in each branch\'s group.'),
   "unpriced_line_count": zod.int().min(workCostTwoUnpricedLineCountMin).describe('Lines excluded from the estimate because all counts or a required rate are missing.')
 })).describe('The estimated cost of one group\'s calls over the range. The groups of one `group_by` don\'t\noverlap: each call counts in one, and a null key, or `no_pull_request`, holds the calls that\nhave none.')

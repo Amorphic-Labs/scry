@@ -1,3 +1,4 @@
+import { exactDollars, ranked } from "../../../../dev-data/rankings.ts";
 import { getChangeMarkersMockHandler } from "@scry/api/endpoints/changes/changes.msw";
 import { getListMetricsUrl, getMetricUrl } from "@scry/api/endpoints/metrics/metrics";
 import {
@@ -473,7 +474,7 @@ function usageRouter({
     getListMetricsMockHandler({ metrics: [], time_zones: [...timeZones] }),
     getRouteHintMockHandler({ options: [], readings_days: 8 }),
     getExtraUsageMockHandler({ accounts: [], readings_days: 30 }),
-    getWorkCostsMockHandler({ items: [], is_truncated: false }),
+    getWorkCostsMockHandler({ ...ranked([]), is_truncated: false }),
   );
   const router = getRouter();
   router.update({ ...router.options, history: createMemoryHistory({ initialEntries: [path] }) });
@@ -517,7 +518,7 @@ test(
         { dimensions: { kind: "output" }, value: 40 },
       ],
     });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage");
     const flows = within(await screen.findByRole("group", { name: "Flows of tokens" }));
     for (const {
@@ -588,6 +589,7 @@ const SESSION = {
   token_count: 9000,
   new_token_count: 3000,
   cost_estimated_nano_usd: { metered: 12.4e9, overflow: 0, included: 210e9, unknown: 0 },
+  cost_usd: exactDollars({ metered: 12.4e9, overflow: 0, included: 210e9, unknown: 0 }),
   unpriced_line_count: 0,
   tree: null,
 } satisfies SessionCost;
@@ -601,7 +603,7 @@ test("token flow keeps the same model's tokens separate by harness", RENDER_TIME
       { dimensions: { model: OPUS.model, kind: "output" }, value: 9 },
     ],
   });
-  server.use(getCostliestSessionsMockHandler({ items: [] }));
+  server.use(getCostliestSessionsMockHandler(ranked([])));
   // The diagram needs a measured panel to lay out its nodes; happy-dom reports zero width.
   const bounds = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
@@ -629,7 +631,7 @@ test(
     let isCoverageDown = true;
     serveMetrics(USAGE);
     server.use(
-      getCostliestSessionsMockHandler({ items: [] }),
+      getCostliestSessionsMockHandler(ranked([])),
       http.get(metricPath("usage.coverage"), () => (isCoverageDown ? problem() : undefined)),
       // The last hour's spend fails; the range's spend answers through `serveMetrics`.
       http.get(metricPath("usage.cost_estimated"), ({ request }) => {
@@ -676,7 +678,7 @@ test(
         return isDown ? problem() : undefined;
       }),
       http.get(SESSIONS_PATH, () => (isDown ? problem() : undefined)),
-      getCostliestSessionsMockHandler({ items: [SESSION] }),
+      getCostliestSessionsMockHandler(ranked([SESSION])),
     );
     const queryClient = renderUsagePage("/usage");
     await screen.findByRole("link", { name: `Claude Code: ${SESSION.title}` });
@@ -710,8 +712,8 @@ test(
       ],
     });
     server.use(
-      getCostliestSessionsMockHandler({
-        items: [
+      getCostliestSessionsMockHandler(
+        ranked([
           {
             session_id: "ses-2",
             harness: "claude-code",
@@ -724,11 +726,12 @@ test(
             token_count: 1200,
             new_token_count: 400,
             cost_estimated_nano_usd: { metered: 0, overflow: 0, included: 0, unknown: 41.2e9 },
+            cost_usd: exactDollars({ metered: 0, overflow: 0, included: 0, unknown: 41.2e9 }),
             unpriced_line_count: 0,
             tree: null,
           },
-        ],
-      }),
+        ]),
+      ),
     );
     renderUsagePage(SPENT_PATH);
 
@@ -763,7 +766,7 @@ test(
         { dimensions: { ...OPUS, billing_kind: "unknown" }, value: 41.2e9 },
       ],
     });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage");
 
     // The total at API prices by default, shown in the header bar and, on a phone, in the chart's
@@ -792,7 +795,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics({ ...USAGE, "usage.sessions": [{ dimensions: OPUS, value: 7 }] });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     server.use(
       getListSessionsMockHandler({
         items: [
@@ -827,7 +830,7 @@ test(
         { dimensions: { status: "aborted" }, value: 2 },
       ],
     });
-    server.use(getCostliestSessionsMockHandler({ items: [SESSION] }));
+    server.use(getCostliestSessionsMockHandler(ranked([SESSION])));
     renderUsagePage(SPENT_PATH);
 
     // One money figure, named for the top bar's basis, with no caveat; plan value has no tab of
@@ -896,7 +899,7 @@ test(
       // Half the calls a week earlier, though the per-model counts overlap just as much.
       previousHeadlines: { "usage.calls": 24, "usage.sessions": 4, "usage.cache_read_share": 0.75 },
     });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage");
 
     const calls = await screen.findByRole("tab", { name: /^Calls/ });
@@ -914,7 +917,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE);
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     const router = usageRouter();
     renderRouter(router);
 
@@ -940,7 +943,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE);
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage");
     const panel = await screen.findByRole("tabpanel");
     const visit = async (tab: RegExp, title: string) => {
@@ -959,7 +962,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE);
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage");
 
     // The key names the whole first and the compared period last, the parts between.
@@ -996,7 +999,7 @@ test(
         { dimensions: { ...OPUS, billing_kind: "unknown" }, value: 41.2e9 },
       ],
     });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage?split=billing");
 
     await waitFor(async () => {
@@ -1020,7 +1023,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE);
-    server.use(getCostliestSessionsMockHandler({ items: [SESSION] }));
+    server.use(getCostliestSessionsMockHandler(ranked([SESSION])));
     renderUsagePage("/usage");
 
     // The total at API prices by default, so each carries its `≈`.
@@ -1043,7 +1046,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE);
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     const router = usageRouter();
     renderRouter(router);
 
@@ -1146,7 +1149,7 @@ test.each([
       ],
     };
     serveMetrics(usage, { headlines: { [metricId]: headline } });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderRouter(usageRouter({ path: `/usage?figure=${figure}&split=${split}` }));
 
     const panel = await screen.findByRole("tabpanel");
@@ -1172,7 +1175,7 @@ test(
       { ...USAGE, "usage.calls": [calls("metered", [4, 0, 4]), calls("included", [4, 0, 4])] },
       { groupingUsage: { ...USAGE, "usage.calls": [calls("included", [4, 12, 4])] } },
     );
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderRouter(usageRouter({ path: "/usage?figure=calls" }));
 
     // The tile's spark, whose y runs down from its top.
@@ -1207,7 +1210,7 @@ test(
       },
       { groupingUsage: { ...USAGE, "usage.calls": [calls("included", 120)] } },
     );
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderRouter(usageRouter());
     await waitFor(() => {
       expect(document.body.textContent).toContain("25% cold");
@@ -1238,7 +1241,7 @@ test(
       },
       { groupingUsage: { ...USAGE, "usage.calls": [...grouped, series("m-d", "included", 10)] } },
     );
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderRouter(usageRouter({ path: "/usage?metric=calls" }));
 
     const panels = await screen.findByRole("list", {
@@ -1263,7 +1266,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics({ ...USAGE, "usage.calls": [] });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderRouter(usageRouter({ path: "/usage?metric=calls" }));
 
     const heading = await screen.findByRole("heading", { name: "Models" });
@@ -1296,7 +1299,7 @@ test(
         groupingUsage: { ...USAGE, "usage.sessions": [...fourEach, series("m-f", "included", 3)] },
       },
     );
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderRouter(usageRouter({ path: "/usage?figure=sessions&split=model" }));
 
     const panel = await screen.findByRole("tabpanel");
@@ -1317,7 +1320,7 @@ test(
     server.use(
       http.get(SESSIONS_PATH, ({ request }) => {
         if (new URL(request.url).searchParams.get("rank_by") !== "plan_value") {
-          return HttpResponse.json({ items: [SESSION] });
+          return HttpResponse.json(ranked([SESSION]));
         }
         hasReadPlanValue = true;
         return new Promise<never>(() => undefined);
@@ -1354,7 +1357,7 @@ test(
     server.use(
       http.get(SESSIONS_PATH, ({ request }) =>
         (new URL(request.url).searchParams.get("from") ?? "").startsWith("2026-11-01")
-          ? HttpResponse.json({ items: [SESSION] })
+          ? HttpResponse.json(ranked([SESSION]))
           : new Promise<never>(() => undefined),
       ),
     );
@@ -1397,7 +1400,7 @@ test(
       { ...USAGE, "usage.cost_estimated": spendOf("metered") },
       { previousUsage: { ...USAGE, "usage.cost_estimated": spendOf("included") } },
     );
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage");
 
     const modelRow = await opusRow();
@@ -1416,7 +1419,7 @@ test(
       previousUsage: {},
       firstLineAt: () => new Date(firstLineMs).toISOString(),
     });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage(SPENT_PATH);
 
     const day = new Intl.DateTimeFormat("en-US", {
@@ -1447,7 +1450,7 @@ test.each([
       firstLineAt: (comparedTo) =>
         comparedTo === null ? null : new Date(Date.parse(comparedTo) + offsetMs).toISOString(),
     });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage(SPENT_PATH);
 
     const spend = await screen.findByRole("tab", { name: /^Spent/ });
@@ -1463,7 +1466,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE, { previousUsage: {}, firstLineAt: () => "2020-01-01T00:00:00Z" });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage(SPENT_PATH);
 
     const spend = await screen.findByRole("tab", { name: /^Spent/ });
@@ -1496,7 +1499,7 @@ test(
         firstLineAt: () => "2020-01-01T00:00:00Z",
       },
     );
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage(SPENT_PATH);
 
     const spend = await screen.findByRole("tab", { name: /^Spent/ });
@@ -1515,7 +1518,7 @@ test(
     const bucketedZones: Array<string | null> = [];
     serveMetrics(USAGE);
     server.use(
-      getCostliestSessionsMockHandler({ items: [] }),
+      getCostliestSessionsMockHandler(ranked([])),
       http.get(FIGURES_PATH, ({ request }) => {
         bucketedZones.push(new URL(request.url).searchParams.get("time_zone"));
         return undefined;
@@ -1550,7 +1553,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE);
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     const router = usageRouter();
     const queryClient = router.options.context.queryClient;
     // Read when the zone list is asked for: a loader that waits for the zones before starting its
@@ -1580,7 +1583,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics({});
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     // The browser's zone, listed but not the reader's pick.
     vi.stubEnv("TZ", "America/Los_Angeles");
     renderRouter(
@@ -1596,7 +1599,7 @@ test(
 
 test("shows zeros and names a range with no calls", RENDER_TIMEOUT, async () => {
   serveMetrics({});
-  server.use(getCostliestSessionsMockHandler({ items: [] }));
+  server.use(getCostliestSessionsMockHandler(ranked([])));
   renderUsagePage(SPENT_PATH);
 
   const spend = await screen.findByRole("tab", { name: /^Spent/ });
@@ -1616,7 +1619,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE, { headlines: { "usage.cache_read_share": null } });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage");
 
     const hit = await screen.findByRole("tab", { name: /^Cache hit/ });
@@ -1630,7 +1633,7 @@ test(
   RENDER_TIMEOUT,
   async () => {
     serveMetrics(USAGE, { previousHeadlines: { "usage.cache_read_share": null } });
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     renderUsagePage("/usage");
 
     const hit = await screen.findByRole("tab", { name: /^Cache hit/ });
@@ -1677,7 +1680,7 @@ test(
     // 47 hours since the range's start: 1-hour buckets, which hold up to 48 hours.
     vi.setSystemTime(Date.UTC(2026, 10, 1) + 47 * hourMs);
     serveMetrics(USAGE);
-    server.use(getCostliestSessionsMockHandler({ items: [] }));
+    server.use(getCostliestSessionsMockHandler(ranked([])));
     const queryClient = renderRouter(
       usageRouter({ path: "/usage?range=2026-11-01T00:00:00Z/now&compare=off" }),
     );
@@ -1722,7 +1725,7 @@ test(
 test("the hero marks the range's harness version and model changes", RENDER_TIMEOUT, async () => {
   serveMetrics(USAGE);
   server.use(
-    getCostliestSessionsMockHandler({ items: [] }),
+    getCostliestSessionsMockHandler(ranked([])),
     getChangeMarkersMockHandler({
       markers: [
         {

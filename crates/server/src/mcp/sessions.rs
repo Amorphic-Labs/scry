@@ -99,12 +99,14 @@ pub(super) async fn list_sessions(
     let mut query = SessionListQuery::parse(pairs)?;
     query.first_prompts = false;
     let app_path = list_path(&query);
-    let Json(page) = sessions::list_sessions(State(Arc::clone(app)), caller, query).await?;
+    let (page, read) = sessions::session_page(app, caller, query).await?;
     let list = Listed::FacetedPage {
         key: "items",
         rest: "a narrower range, or a filter on another facet, counts fewer values",
     };
-    Ok(Answer::new(&page, list).with_app_path(app_path))
+    let mut answer = Answer::new(&page, list).with_app_path(app_path);
+    answer.usage = read;
+    Ok(answer)
 }
 
 /// The web app's view of the session list `query` asks for: its range and filters.
@@ -164,7 +166,7 @@ fn filter_param(key: &str, values: &[impl Serialize]) -> String {
 /// a query string: a list gives a pair per item, a number or a boolean its JSON text, and a null
 /// none, as an absent argument, as does an empty list. A key `schema` doesn't name and a list for
 /// a property that takes one value are refused.
-fn query_pairs(
+pub(super) fn query_pairs(
     arguments: JsonObject,
     schema: &JsonObject,
 ) -> Result<Vec<(String, String)>, Problem> {
@@ -1100,6 +1102,7 @@ mod tests {
         let writer = client_on(&database);
         write_ranked_sessions(&app, &writer, tenant).await;
         write_prompts(&app, &writer, tenant).await;
+        crate::stored_tests::count_calls(&app, &writer, tenant).await;
         let range = "from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z";
         let [root, child, titled, codex] = [21, 22, 23, 24].map(|n| hex_id_for(tenant, n));
         let line = |n| json!(format!("Rotate [secret:test-rule:0] {PROMPT_WORDS} of {n}"));
@@ -1174,6 +1177,7 @@ mod tests {
         let writer = client_on(&database);
         write_ranked_sessions(&app, &writer, tenant).await;
         write_prompts(&app, &writer, tenant).await;
+        crate::stored_tests::count_calls(&app, &writer, tenant).await;
         let client = connect(Arc::clone(&app)).await;
         let (from, to) = ("2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z");
         let root = hex_id_for(tenant, 21);

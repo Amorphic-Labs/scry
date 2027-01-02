@@ -106,12 +106,12 @@ struct Unread {
     replaying: bool,
 }
 
-#[derive(Default, IntoParams)]
+#[derive(Default, Hash, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct UsageTotalParams {
     /// The decimal table identifier returned by a previous read. Absent for the latest.
     #[param(value_type = Option<String>, pattern = "^[0-9]+$")]
-    table: Option<u64>,
+    pub(super) table: Option<u64>,
     /// Request daily totals with `1d`. Defaults to the first configured time zone.
     bucket: Option<String>,
     /// Request daily totals in this configured IANA time zone.
@@ -127,7 +127,7 @@ pub(crate) struct UsageTotalParams {
 }
 
 impl UsageTotalParams {
-    fn parse(pairs: Vec<(String, String)>, zones: &TimeZones) -> Result<Self, Problem> {
+    pub(super) fn parse(pairs: Vec<(String, String)>, zones: &TimeZones) -> Result<Self, Problem> {
         let mut params = Self::default();
         for (name, value) in pairs {
             match name.as_str() {
@@ -179,9 +179,13 @@ impl UsageTotalParams {
         Ok(params)
     }
 
-    fn matches(&self, counted: &Counted, cell: &CellView) -> bool {
+    pub(super) fn matches(&self, counted: &Counted, cell: &CellView) -> bool {
         if let Some(repository) = &self.repository
-            && counted.repositories.get(&cell.session) != Some(repository)
+            && counted
+                .projects
+                .checkout(cell.session)
+                .and_then(|p| p.repository.as_ref())
+                != Some(repository)
         {
             return false;
         }
@@ -481,10 +485,23 @@ mod tests {
                 (first, "claude-code".into()),
                 (second, "codex".into()),
             ])),
-            repositories: Arc::new(BTreeMap::from([
-                (first, "one".into()),
-                (second, "two".into()),
-            ])),
+            projects: Arc::new({
+                let mut projects = scry_store::server::counter::Projects::default();
+                for (session, repo) in [(first, "one"), (second, "two")] {
+                    projects.members.insert(
+                        session,
+                        scry_store::server::counter::Project {
+                            session_id: session,
+                            root: session,
+                            repository: Some(repo.into()),
+                            branch: None,
+                            moves: Vec::new(),
+                        }
+                        .into(),
+                    );
+                }
+                projects
+            }),
         }
     }
 

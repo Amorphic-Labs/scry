@@ -42,7 +42,7 @@ pub(crate) async fn json(
 }
 
 impl Counted {
-    fn attribution(&self, cell: &CellView) -> Attribution<'_> {
+    pub(crate) fn attribution(&self, cell: &CellView) -> Attribution<'_> {
         let class = self.classes.get(&cell.class);
         Attribution {
             harness: self.harnesses.get(&cell.session).map_or("", AsRef::as_ref),
@@ -96,7 +96,7 @@ async fn grid(app: &App, query: &MetricQuery) -> Result<(Grid, Option<ReadStats>
     Ok((Grid { starts, days }, read))
 }
 
-async fn read<T: Send + 'static>(
+pub(crate) async fn read<T: Send + 'static>(
     app: &App,
     tenant: TenantId,
     table: Option<u64>,

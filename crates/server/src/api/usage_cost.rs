@@ -5,6 +5,8 @@
 //! repositories, branches and pull requests (`GET /usage/work`) and the Usage page's figures
 //! (`GET /usage/figures`); and the price history's seed, which the server runs at start.
 
+mod rankings;
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -12,11 +14,10 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+pub(super) use rankings::ExactCost;
+use rankings::RankingPage;
 use scry_count::{TokenBucket, epoch_day, price_catalog};
-use scry_feature_usage_cost::{
-    self as usage_cost, ModelAliasRow, PriceRow, SessionCostRow, TreeCostRow, WorkCostRow,
-    WorkGrouping,
-};
+use scry_feature_usage_cost::{self as usage_cost, ModelAliasRow, PriceRow};
 use scry_query::{MetricDef, MetricPage, TimeRange};
 use scry_schema::{HostId, ModelId, Person as PersonName, PersonId, TenantId};
 use scry_store::{PostgresQueryError, ReaderPool};
@@ -26,9 +27,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::sessions::first_prompt_lines;
-use super::{
-    DEFAULT_PAGE_LIMIT, JsonBody, ListRange, PageParams, Params, PathParams, RangeParams, next_page,
-};
+use super::{DEFAULT_PAGE_LIMIT, JsonBody, ListRange, PageParams, Params, PathParams, RangeParams};
 use crate::caller::Caller;
 use crate::counter::UsageRead;
 use crate::metrics::{self, Interface, MetricResponse};
@@ -1199,17 +1198,6 @@ pub(crate) struct CostByBillingKind {
     pub(crate) unknown: u64,
 }
 
-impl CostByBillingKind {
-    fn new(included: u64, overflow: u64, metered: u64, unknown: u64) -> Self {
-        Self {
-            included,
-            overflow,
-            metered,
-            unknown,
-        }
-    }
-}
-
 /// One session's usage over the range.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub(crate) struct SessionCost {
@@ -1240,6 +1228,8 @@ pub(crate) struct SessionCost {
     pub(crate) new_token_count: u64,
     /// Its estimated cost, per billing kind.
     pub(crate) cost_estimated_nano_usd: CostByBillingKind,
+    /// Exact cost by billing kind in dollars.
+    pub(crate) cost_usd: ExactCost,
     /// Lines excluded from the estimate because all counts or a required rate are missing.
     pub(crate) unpriced_line_count: u64,
     /// With `tree=true`, the root's own share and its tree's facts, and every figure above but
@@ -1253,6 +1243,8 @@ pub(crate) struct SessionCost {
 pub(crate) struct SessionTreeCost {
     /// The root's own estimated cost in the range, per billing kind.
     pub(crate) own_cost_estimated_nano_usd: CostByBillingKind,
+    /// The root's exact share in dollars.
+    pub(crate) own_cost_usd: ExactCost,
     /// The sessions below the root that made a model call in the range.
     pub(crate) child_session_count: u64,
     /// The root's own compactions, over its whole life.
@@ -1268,11 +1260,15 @@ pub(crate) struct SessionTreeCost {
     /// cache-write cost of its Claude Code calls after an idle gap past the cache's lifetime
     /// (`usage.cache_rebuild_cost`), per billing kind.
     pub(crate) cache_rebuild_nano_usd: CostByBillingKind,
+    /// The exact estimate for cache writes after idle gaps, in dollars.
+    pub(crate) cache_rebuild_usd: ExactCost,
 }
 
 /// The costliest sessions of a range.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub(crate) struct CostliestSessions {
+    #[serde(flatten)]
+    pub(crate) page: RankingPage,
     /// The sessions, costliest first by `rank_by`.
     pub(crate) items: Vec<SessionCost>,
 }
@@ -1284,12 +1280,18 @@ pub(crate) struct CostliestSessions {
     get,
     path = "/api/v0/usage/sessions",
     tag = "usage-cost",
-    params(RangeParams, CostliestSessionsParams),
+    params(RangeParams, CostliestSessionsParams,
+        ("repository" = Option<String>, Query, description = "Filter by root repository, ignoring case."),
+        ("table" = Option<String>, Query, description = "Decimal count number to pin."),
+        ("page_token" = Option<String>, Query, description = "Continue this ranking on the same numbered count."),
+        ("filter" = Option<Vec<String>>, Query, description = "Repeated dimension:value filters, as for /usage/total."),
+        ("time_zone" = Option<String>, Query, description = "Configured time zone. Range membership uses observation time.")),
     responses(
         (status = 200, description = "The costliest sessions", body = CostliestSessions),
         (status = 400, description = "A parameter doesn't parse", body = Problem, content_type = "application/problem+json"),
+        (status = 410, description = "Count retired. Refresh the view.", body = Problem, content_type = "application/problem+json"),
         (status = 500, description = "The query failed", body = Problem, content_type = "application/problem+json"),
-        (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
+        (status = 503, description = "Usage is loading or busy. Retry after `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
     )
 )]
 pub(crate) async fn costliest_sessions(
@@ -1297,8 +1299,9 @@ pub(crate) async fn costliest_sessions(
     caller: Caller,
     Params(params): Params<CostliestSessionsParams>,
     range: ListRange,
-) -> Result<Json<CostliestSessions>, Problem> {
-    let mut sessions = ranked_sessions(&app, caller, params, range).await?;
+    Params(pairs): Params<Vec<(String, String)>>,
+) -> Result<axum::response::Response, Problem> {
+    let (mut sessions, read) = ranked_sessions(&app, caller, params, range, pairs).await?;
     let names = sessions
         .items
         .iter()
@@ -1307,157 +1310,18 @@ pub(crate) async fn costliest_sessions(
     for session in &mut sessions.items {
         session.first_prompt = prompts.get(&session.session_id).cloned();
     }
-    Ok(Json(sessions))
+    metrics::counted::json(&app, Some(read), sessions).await
 }
 
 /// Ranks the sessions `params` asks for over `range`, with no message text, so no first prompts.
 pub(crate) async fn ranked_sessions(
     app: &App,
     caller: Caller,
-    CostliestSessionsParams {
-        limit,
-        rank_by,
-        tree,
-    }: CostliestSessionsParams,
+    params: CostliestSessionsParams,
     ListRange(range): ListRange,
-) -> Result<CostliestSessions, Problem> {
-    let limit = limit.map_or(8, CostliestLimit::get);
-    app.reader_tenant(caller).await?;
-    let clickhouse = &app.stores.clickhouse;
-    let items = if tree {
-        clickhouse
-            .fetch(&usage_cost::costliest_trees(range, limit, rank_by.into()))
-            .await
-            .map_err(Problem::internal)?
-            .into_iter()
-            .map(tree_cost)
-            .collect()
-    } else {
-        clickhouse
-            .fetch(&usage_cost::costliest_sessions(
-                range,
-                limit,
-                rank_by.into(),
-            ))
-            .await
-            .map_err(Problem::internal)?
-            .into_iter()
-            .map(SessionCost::from)
-            .collect()
-    };
-    Ok(CostliestSessions { items })
-}
-
-/// A session's row, ranked on its own, with no tree.
-impl From<SessionCostRow> for SessionCost {
-    fn from(row: SessionCostRow) -> Self {
-        let SessionCostRow {
-            session_id,
-            harness,
-            title,
-            cwd,
-            model,
-            turn_count,
-            llm_call_count,
-            token_count,
-            new_token_count,
-            included_nano_usd,
-            overflow_nano_usd,
-            metered_nano_usd,
-            unknown_nano_usd,
-            unpriced_line_count,
-        } = row;
-        Self {
-            session_id,
-            harness,
-            title,
-            first_prompt: None,
-            cwd,
-            model,
-            turn_count,
-            llm_call_count,
-            token_count,
-            new_token_count,
-            cost_estimated_nano_usd: CostByBillingKind::new(
-                included_nano_usd,
-                overflow_nano_usd,
-                metered_nano_usd,
-                unknown_nano_usd,
-            ),
-            unpriced_line_count,
-            tree: None,
-        }
-    }
-}
-
-/// A root session's row, its figures its tree's, with the root's part in the tree.
-fn tree_cost(row: TreeCostRow) -> SessionCost {
-    let TreeCostRow {
-        session_id,
-        harness,
-        title,
-        cwd,
-        model,
-        turn_count,
-        llm_call_count,
-        token_count,
-        new_token_count,
-        included_nano_usd,
-        overflow_nano_usd,
-        metered_nano_usd,
-        unknown_nano_usd,
-        unpriced_line_count,
-        own_included_nano_usd,
-        own_overflow_nano_usd,
-        own_metered_nano_usd,
-        own_unknown_nano_usd,
-        child_session_count,
-        compaction_count,
-        context_peak_tokens,
-        context_window_tokens,
-        cache_rebuild_included_nano_usd,
-        cache_rebuild_overflow_nano_usd,
-        cache_rebuild_metered_nano_usd,
-        cache_rebuild_unknown_nano_usd,
-    } = row;
-    let tree = SessionTreeCost {
-        own_cost_estimated_nano_usd: CostByBillingKind::new(
-            own_included_nano_usd,
-            own_overflow_nano_usd,
-            own_metered_nano_usd,
-            own_unknown_nano_usd,
-        ),
-        child_session_count,
-        compaction_count,
-        context_peak_tokens,
-        context_window_tokens,
-        cache_rebuild_nano_usd: CostByBillingKind::new(
-            cache_rebuild_included_nano_usd,
-            cache_rebuild_overflow_nano_usd,
-            cache_rebuild_metered_nano_usd,
-            cache_rebuild_unknown_nano_usd,
-        ),
-    };
-    let shared = SessionCostRow {
-        session_id,
-        harness,
-        title,
-        cwd,
-        model,
-        turn_count,
-        llm_call_count,
-        token_count,
-        new_token_count,
-        included_nano_usd,
-        overflow_nano_usd,
-        metered_nano_usd,
-        unknown_nano_usd,
-        unpriced_line_count,
-    };
-    SessionCost {
-        tree: Some(tree),
-        ..SessionCost::from(shared)
-    }
+    pairs: Vec<(String, String)>,
+) -> Result<(CostliestSessions, UsageRead), Problem> {
+    rankings::sessions(app, caller, params, range, pairs).await
 }
 
 /// What the work costs group calls by: their `repository`, their `branch` in its repository, or
@@ -1471,16 +1335,6 @@ pub(crate) enum WorkGroupBy {
     Branch,
     /// The pull request that branch led to.
     PullRequest,
-}
-
-impl From<WorkGroupBy> for usage_cost::WorkGrouping {
-    fn from(group_by: WorkGroupBy) -> Self {
-        match group_by {
-            WorkGroupBy::Repository => Self::Repository,
-            WorkGroupBy::Branch => Self::Branch,
-            WorkGroupBy::PullRequest => Self::PullRequest,
-        }
-    }
 }
 
 /// What the work costs group by, how many groups to return and what ranks them.
@@ -1562,6 +1416,8 @@ pub(crate) struct WorkCost {
     pub(crate) session_count: u64,
     /// The group's estimated cost, per billing kind.
     pub(crate) cost_estimated_nano_usd: CostByBillingKind,
+    /// Exact cost by billing kind in dollars.
+    pub(crate) cost_usd: ExactCost,
     /// Lines excluded from the estimate because all counts or a required rate are missing.
     pub(crate) unpriced_line_count: u64,
 }
@@ -1569,6 +1425,8 @@ pub(crate) struct WorkCost {
 /// The costliest groups of a range's work.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub(crate) struct WorkCosts {
+    #[serde(flatten)]
+    pub(crate) page: RankingPage,
     /// The groups, costliest first by `rank_by`.
     pub(crate) items: Vec<WorkCost>,
     /// Whether the range holds more groups than the list.
@@ -1583,109 +1441,27 @@ pub(crate) struct WorkCosts {
     get,
     path = "/api/v0/usage/work",
     tag = "usage-cost",
-    params(RangeParams, WorkCostsParams),
+    params(RangeParams, WorkCostsParams, ("table" = Option<String>, Query, description = "Decimal count number to pin."),
+        ("page_token" = Option<String>, Query, description = "Continue this ranking on the same numbered count."),
+        ("filter" = Option<Vec<String>>, Query, description = "Repeated dimension:value filters, as for /usage/total."),
+        ("time_zone" = Option<String>, Query, description = "Configured time zone. Range membership uses observation time.")),
     responses(
         (status = 200, description = "The costliest groups", body = WorkCosts),
         (status = 400, description = "A parameter doesn't parse", body = Problem, content_type = "application/problem+json"),
+        (status = 410, description = "Count retired. Refresh the view.", body = Problem, content_type = "application/problem+json"),
         (status = 500, description = "The query failed", body = Problem, content_type = "application/problem+json"),
-        (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
+        (status = 503, description = "Usage is loading or busy. Retry after `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
     )
 )]
 pub(crate) async fn work_costs(
     State(app): State<Arc<App>>,
     caller: Caller,
-    Params(WorkCostsParams {
-        group_by,
-        repository,
-        limit,
-        rank_by,
-    }): Params<WorkCostsParams>,
+    Params(params): Params<WorkCostsParams>,
     ListRange(range): ListRange,
-) -> Result<Json<WorkCosts>, Problem> {
-    let limit = limit.map_or(10, CostliestLimit::get);
-    app.reader_tenant(caller).await?;
-    let grouping = group_by.into();
-    // One past the limit, to tell whether the list was cut.
-    let mut items = app
-        .stores
-        .clickhouse
-        .fetch(&usage_cost::work_costs(
-            range,
-            grouping,
-            repository.as_deref(),
-            rank_by.into(),
-            limit + 1,
-        ))
-        .await
-        .map_err(Problem::internal)?
-        .into_iter()
-        .map(|row| WorkCost::new(grouping, row))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Problem::internal)?;
-    let is_truncated = next_page(&mut items, limit).is_some();
-    Ok(Json(WorkCosts {
-        items,
-        is_truncated,
-    }))
-}
-
-/// A pull request group of the work costs without the repository, branch or number that the
-/// query reads with every pull request's URL.
-#[derive(Debug, Error)]
-#[error("the work costs' pull request {url} lacks its repository, branch or number")]
-pub(crate) struct IncompletePullRequestError {
-    url: String,
-}
-
-impl WorkCost {
-    /// The group `row` reads, under `grouping`.
-    fn new(grouping: WorkGrouping, row: WorkCostRow) -> Result<Self, IncompletePullRequestError> {
-        let WorkCostRow {
-            repository,
-            branch,
-            pull_request_url,
-            pull_request_number,
-            pull_request_title,
-            session_count,
-            included_nano_usd,
-            overflow_nano_usd,
-            metered_nano_usd,
-            unknown_nano_usd,
-            unpriced_line_count,
-        } = row;
-        let group = match (grouping, pull_request_url) {
-            (WorkGrouping::Repository, _) => WorkGroup::Repository { repository },
-            (WorkGrouping::Branch, _) => WorkGroup::Branch { repository, branch },
-            (WorkGrouping::PullRequest, None) => WorkGroup::NoPullRequest,
-            (WorkGrouping::PullRequest, Some(url)) => {
-                let (Some(repository), Some(branch), Some(number)) =
-                    (repository, branch, pull_request_number)
-                else {
-                    return Err(IncompletePullRequestError { url });
-                };
-                WorkGroup::PullRequest {
-                    repository,
-                    branch,
-                    pull_request: WorkPullRequest {
-                        url,
-                        number,
-                        title: pull_request_title,
-                    },
-                }
-            }
-        };
-        Ok(Self {
-            group,
-            session_count,
-            cost_estimated_nano_usd: CostByBillingKind::new(
-                included_nano_usd,
-                overflow_nano_usd,
-                metered_nano_usd,
-                unknown_nano_usd,
-            ),
-            unpriced_line_count,
-        })
-    }
+    Params(pairs): Params<Vec<(String, String)>>,
+) -> Result<axum::response::Response, Problem> {
+    let (page, read) = rankings::work(&app, caller, params, range, pairs).await?;
+    metrics::counted::json(&app, Some(read), page).await
 }
 
 /// The query of `GET /api/v0/usage/figures`, beside its range ([`RangeParams`]).
@@ -1957,33 +1733,36 @@ mod tests {
 
     #[test]
     fn a_tree_row_sends_each_figure_in_its_own_place() {
-        let row = TreeCostRow {
+        let split = |n: u128| ExactCost {
+            included: scry_count::Cost(n * 1_000_000),
+            overflow: scry_count::Cost((n + 1) * 1_000_000),
+            metered: scry_count::Cost((n + 2) * 1_000_000),
+            unknown: scry_count::Cost((n + 3) * 1_000_000),
+        };
+        let row = SessionCost {
             session_id: "s".to_owned(),
             harness: "claude-code".to_owned(),
             title: Some("t".to_owned()),
+            first_prompt: None,
             cwd: Some("/work".to_owned()),
             model: "m".to_owned(),
             turn_count: 1,
             llm_call_count: 2,
             token_count: 3,
             new_token_count: 4,
-            included_nano_usd: 5,
-            overflow_nano_usd: 6,
-            metered_nano_usd: 7,
-            unknown_nano_usd: 8,
+            cost_estimated_nano_usd: split(5).nanos().expect("small"),
+            cost_usd: split(5),
             unpriced_line_count: 9,
-            own_included_nano_usd: 10,
-            own_overflow_nano_usd: 11,
-            own_metered_nano_usd: 12,
-            own_unknown_nano_usd: 13,
-            child_session_count: 14,
-            compaction_count: 15,
-            context_peak_tokens: Some(16),
-            context_window_tokens: Some(17),
-            cache_rebuild_included_nano_usd: 18,
-            cache_rebuild_overflow_nano_usd: 19,
-            cache_rebuild_metered_nano_usd: 20,
-            cache_rebuild_unknown_nano_usd: 21,
+            tree: Some(SessionTreeCost {
+                own_cost_estimated_nano_usd: split(10).nanos().expect("small"),
+                own_cost_usd: split(10),
+                child_session_count: 14,
+                compaction_count: 15,
+                context_peak_tokens: Some(16),
+                context_window_tokens: Some(17),
+                cache_rebuild_nano_usd: split(18).nanos().expect("small"),
+                cache_rebuild_usd: split(18),
+            }),
         };
         let kinds = |included| {
             serde_json::json!({
@@ -1994,7 +1773,7 @@ mod tests {
             })
         };
         assert_eq!(
-            serde_json::to_value(tree_cost(row)).expect("serializes"),
+            serde_json::to_value(row).expect("serializes"),
             serde_json::json!({
                 "session_id": "s",
                 "harness": "claude-code",
@@ -2006,15 +1785,15 @@ mod tests {
                 "llm_call_count": 2,
                 "token_count": 3,
                 "new_token_count": 4,
-                "cost_estimated_nano_usd": kinds(5),
+                "cost_estimated_nano_usd": kinds(5), "cost_usd": split(5),
                 "unpriced_line_count": 9,
                 "tree": {
-                    "own_cost_estimated_nano_usd": kinds(10),
+                    "own_cost_estimated_nano_usd": kinds(10), "own_cost_usd": split(10),
                     "child_session_count": 14,
                     "compaction_count": 15,
                     "context_peak_tokens": 16,
                     "context_window_tokens": 17,
-                    "cache_rebuild_nano_usd": kinds(18),
+                    "cache_rebuild_nano_usd": kinds(18), "cache_rebuild_usd": split(18),
                 },
             })
         );

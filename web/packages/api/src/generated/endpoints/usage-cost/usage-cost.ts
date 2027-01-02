@@ -1546,6 +1546,11 @@ export type costliestSessionsResponse400 = {
   status: 400
 }
 
+export type costliestSessionsResponse410 = {
+  data: Problem
+  status: 410
+}
+
 export type costliestSessionsResponse500 = {
   data: Problem
   status: 500
@@ -1559,7 +1564,7 @@ export type costliestSessionsResponse503 = {
 export type costliestSessionsResponseSuccess = (costliestSessionsResponse200) & {
   headers: Headers;
 };
-export type costliestSessionsResponseError = (costliestSessionsResponse400 | costliestSessionsResponse500 | costliestSessionsResponse503) & {
+export type costliestSessionsResponseError = (costliestSessionsResponse400 | costliestSessionsResponse410 | costliestSessionsResponse500 | costliestSessionsResponse503) & {
   headers: Headers;
 };
 
@@ -1567,6 +1572,14 @@ export const getCostliestSessionsUrl = (params: CostliestSessionsParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["filter"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
 
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? 'null' : String(value))
@@ -1833,6 +1846,11 @@ export type workCostsResponse400 = {
   status: 400
 }
 
+export type workCostsResponse410 = {
+  data: Problem
+  status: 410
+}
+
 export type workCostsResponse500 = {
   data: Problem
   status: 500
@@ -1846,7 +1864,7 @@ export type workCostsResponse503 = {
 export type workCostsResponseSuccess = (workCostsResponse200) & {
   headers: Headers;
 };
-export type workCostsResponseError = (workCostsResponse400 | workCostsResponse500 | workCostsResponse503) & {
+export type workCostsResponseError = (workCostsResponse400 | workCostsResponse410 | workCostsResponse500 | workCostsResponse503) & {
   headers: Headers;
 };
 
@@ -1854,6 +1872,14 @@ export const getWorkCostsUrl = (params: WorkCostsParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["filter"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? 'null' : String(v));
+      });
+      return;
+    }
 
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? 'null' : String(value))

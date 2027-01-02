@@ -98,18 +98,13 @@ pub(super) async fn list_costliest_sessions(
     let range = list_range(&arguments_object, &schema)?;
     // The app shows its money on the basis the sessions rank by.
     let app_path = format!("{}{}", usage_path(range.0), params.rank_by.app_param());
-    let sessions = usage_cost::ranked_sessions(app, caller, params, range).await?;
-    Ok(Answer::new(&sessions, costliest_sessions_list()).with_app_path(app_path))
-}
-
-/// The list a cut of `list_costliest_sessions`' answer shortens, dropping the lowest ranked first.
-/// The Usage page shows fewer sessions, ranked by its own basis, so the note names the tool's own
-/// arguments.
-fn costliest_sessions_list() -> Listed {
-    Listed::Whole {
-        key: "items",
-        rest: "a smaller `limit` or a narrower range answers whole".to_owned(),
-    }
+    let pairs = super::sessions::query_pairs(arguments_object, &schema)?;
+    let (sessions, read) = usage_cost::ranked_sessions(app, caller, params, range, pairs).await?;
+    let mut answer =
+        crate::normalize::run_off_workers(move || Answer::new(&sessions, Listed::Page("items")))
+            .await;
+    answer.usage = Some(read);
+    Ok(answer.with_app_path(app_path))
 }
 
 /// The web app's Usage page over `range`.
@@ -200,13 +195,11 @@ mod tests {
         let items: Vec<Value> = (0..100)
             .map(|n| json!({ "session_id": format!("{n:0>2000}") }))
             .collect();
-        let content = Answer::new(&json!({ "items": items }), costliest_sessions_list())
+        let error = Answer::new(&json!({ "items": items }), Listed::Page("items"))
             .into_result(None, Duration::ZERO)
-            .expect("an answer that keeps the sessions that fit")
-            .structured_content
-            .expect("a structured answer");
-        let note = content["cut"].as_str().expect("a cut note");
-        assert!(note.contains("a smaller `limit`"), "{note}");
+            .expect_err("a cut cannot skip sessions or change the omitted amount");
+        let note = json!(error)["detail"].as_str().expect("detail").to_owned();
+        assert!(note.contains("a `limit` of"), "{note}");
         assert!(!note.contains("app_url"), "{note}");
     }
 

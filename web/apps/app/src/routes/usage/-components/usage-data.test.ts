@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { exactDollars, ranked } from "../../../../dev-data/rankings.ts";
 import type {
   CostliestSessionsOutput,
   MetricResponseOutput,
@@ -836,30 +837,34 @@ describe("model rows", () => {
 });
 
 describe("session rows", () => {
-  const sessions: CostliestSessionsOutput = {
-    items: [
-      {
-        session_id: "3f2a9c1e-77d0-4c1b-9a8e-0d5b2f6a4c11",
-        harness: "codex",
-        title: null,
-        first_prompt: null,
-        cwd: null,
-        model: "gpt-5-codex",
-        turn_count: 12,
-        llm_call_count: 30,
-        token_count: 120_000,
-        new_token_count: 40_000,
-        cost_estimated_nano_usd: {
-          included: 3_000_000_000,
-          overflow: 1_500_000_000,
-          metered: 250_000_000,
-          unknown: 500_000_000,
-        },
-        unpriced_line_count: 2,
-        tree: null,
+  const sessions: CostliestSessionsOutput = ranked([
+    {
+      session_id: "3f2a9c1e-77d0-4c1b-9a8e-0d5b2f6a4c11",
+      harness: "codex",
+      title: null,
+      first_prompt: null,
+      cwd: null,
+      model: "gpt-5-codex",
+      turn_count: 12,
+      llm_call_count: 30,
+      token_count: 120_000,
+      new_token_count: 40_000,
+      cost_estimated_nano_usd: {
+        included: 3_000_000_000,
+        overflow: 1_500_000_000,
+        metered: 250_000_000,
+        unknown: 500_000_000,
       },
-    ],
-  };
+      cost_usd: exactDollars({
+        included: 3_000_000_000,
+        overflow: 1_500_000_000,
+        metered: 250_000_000,
+        unknown: 500_000_000,
+      }),
+      unpriced_line_count: 2,
+      tree: null,
+    },
+  ]);
 
   test("name an untitled session by its harness and the first 8 hex digits of its id", () => {
     expect(sessionRows(sessions, "spent")).toEqual([

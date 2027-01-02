@@ -1,3 +1,4 @@
+import { exactDollars, ranked } from "../../../../dev-data/rankings.ts";
 import { getWorkCostsUrl } from "@scry/api/endpoints/usage-cost/usage-cost";
 import { getWorkCostsMockHandler } from "@scry/api/endpoints/usage-cost/usage-cost.msw";
 import type { WorkCost, WorkCosts, WorkGroup } from "@scry/api/model";
@@ -45,6 +46,7 @@ function group(
     ...keys,
     session_count: 1,
     cost_estimated_nano_usd: { included: 0, overflow: 0, metered: dollars * 1e9, unknown: 0 },
+    cost_usd: exactDollars({ included: 0, overflow: 0, metered: dollars * 1e9, unknown: 0 }),
     unpriced_line_count: unpricedLines,
   };
 }
@@ -67,25 +69,25 @@ function pullRequest(number: number, title: string, dollars: number, branch: str
 }
 
 const REPOSITORIES: WorkCosts = {
-  items: [
+  ...ranked([
     group(9, { kind: "repository", repository: REPOSITORY }, { unpricedLines: 0 }),
     group(2, { kind: "repository", repository: null }, { unpricedLines: 0 }),
-  ],
+  ]),
   is_truncated: false,
 };
 const BRANCHES: WorkCosts = {
-  items: [
+  ...ranked([
     group(6, { kind: "branch", repository: REPOSITORY, branch: "feat/auth" }, { unpricedLines: 1 }),
     group(3, { kind: "branch", repository: REPOSITORY, branch: "main" }, { unpricedLines: 0 }),
-  ],
+  ]),
   is_truncated: false,
 };
 const PULL_REQUESTS: WorkCosts = {
-  items: [
+  ...ranked([
     pullRequest(7, "Add auth", 4, "feat/auth"),
     pullRequest(8, "Fix auth", 2, "feat/auth"),
     group(3, { kind: "no_pull_request" }, { unpricedLines: 0 }),
-  ],
+  ]),
   is_truncated: false,
 };
 /** The answer to each read, by its grouping; the repository's reads must name it. */
@@ -103,7 +105,7 @@ function serve(groups: Record<string, WorkCosts>): Array<string | null> {
       const search = new URL(request.url).searchParams;
       const grouping = search.get("group_by") ?? "";
       if (grouping !== "repository") filters.push(search.get("repository"));
-      return groups[grouping] ?? { items: [], is_truncated: false };
+      return groups[grouping] ?? { ...ranked([]), is_truncated: false };
     }),
   );
   return filters;
@@ -144,7 +146,7 @@ function failSheetReads(
             status: problem.status,
             headers: { "content-type": "application/problem+json" },
           })
-        : HttpResponse.json(groups[grouping] ?? { items: [], is_truncated: false });
+        : HttpResponse.json(groups[grouping] ?? { ...ranked([]), is_truncated: false });
     }),
   );
 }
@@ -210,6 +212,7 @@ test("the sheet says what a read cut at its limit left out", async () => {
     ...GROUPS,
     branch: { ...BRANCHES, is_truncated: true },
     pull_request: {
+      ...PULL_REQUESTS,
       items: [...PULL_REQUESTS.items, pullRequest(9, "Old work", 1, "feat/old")],
       is_truncated: true,
     },
@@ -315,7 +318,7 @@ test("a refresh whose branch read lands before its pull request read leaves the 
     http.get(WORK_COSTS_URL, async ({ request }) => {
       const grouping = groupingOf(request);
       if (grouping === "pull_request") await released;
-      return HttpResponse.json(MOVED_GROUPS[grouping] ?? { items: [], is_truncated: false });
+      return HttpResponse.json(MOVED_GROUPS[grouping] ?? { ...ranked([]), is_truncated: false });
     }),
   );
   const refresh = client.refetchQueries();
@@ -345,7 +348,7 @@ test("a refetch after the pull request read alone failed leaves the pull request
     http.get(WORK_COSTS_URL, async ({ request }) => {
       const grouping = groupingOf(request);
       if (grouping === "pull_request") await delay("infinite");
-      return HttpResponse.json(MOVED_GROUPS[grouping] ?? { items: [], is_truncated: false });
+      return HttpResponse.json(MOVED_GROUPS[grouping] ?? { ...ranked([]), is_truncated: false });
     }),
   );
   void client.refetchQueries();
@@ -398,7 +401,7 @@ test.each([
   server.use(
     getWorkCostsMockHandler(({ request }) => {
       ranks.push(new URL(request.url).searchParams.get("rank_by"));
-      return { items: [], is_truncated: false };
+      return { ...ranked([]), is_truncated: false };
     }),
   );
   await renderPanel(testClient(), url);

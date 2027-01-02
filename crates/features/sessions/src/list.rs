@@ -164,6 +164,15 @@ pub struct RootOrder {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootSortKey {
+    /// A lifetime usage sort. The reader compares the exact amount on this table.
+    Counted {
+        /// Cost, tokens or tools.
+        sort: RootSort,
+        /// Published call table.
+        table: u64,
+        /// Exact cost in quadrillionths of a dollar or a whole count.
+        amount: Option<u128>,
+    },
     /// Stored end status.
     Status(StepStatus),
     /// Root title.
@@ -194,6 +203,7 @@ impl RootSortKey {
     /// Which sort produced this fact.
     pub const fn sort(&self) -> RootSort {
         match self {
+            Self::Counted { sort, .. } => *sort,
             Self::Status(_) => RootSort::Status,
             Self::Title(_) => RootSort::Title,
             Self::Harness(_) => RootSort::Harness,
@@ -707,7 +717,9 @@ fn cursor_value(after: Option<&RootCursor>, sort: RootSort) -> CursorBinding {
             | RootSortKey::Tokens(number)
             | RootSortKey::Errors(number),
         ) => (false, String::new(), *number),
-        Some(RootSortKey::Started) | None => (false, String::new(), 0),
+        Some(RootSortKey::Counted { .. } | RootSortKey::Started) | None => {
+            (false, String::new(), 0)
+        }
     };
     let placeholder = match sort {
         RootSort::Started => "fromUnixTimestamp64Nano({after_start:Int64}, 'UTC')",

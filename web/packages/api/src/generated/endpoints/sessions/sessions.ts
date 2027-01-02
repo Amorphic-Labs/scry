@@ -653,6 +653,11 @@ export type listSessionsResponse400 = {
   status: 400
 }
 
+export type listSessionsResponse410 = {
+  data: Problem
+  status: 410
+}
+
 export type listSessionsResponse500 = {
   data: Problem
   status: 500
@@ -666,7 +671,7 @@ export type listSessionsResponse503 = {
 export type listSessionsResponseSuccess = (listSessionsResponse200) & {
   headers: Headers;
 };
-export type listSessionsResponseError = (listSessionsResponse400 | listSessionsResponse500 | listSessionsResponse503) & {
+export type listSessionsResponseError = (listSessionsResponse400 | listSessionsResponse410 | listSessionsResponse500 | listSessionsResponse503) & {
   headers: Headers;
 };
 
@@ -699,7 +704,8 @@ rollup, and the filters' facets. A `page_token` carries its first page's range a
 every page of one list reads that range at that clock: with a token, `from` and `to` must
 still form a valid range but are ignored, and a token sent with another tenant's request or
 other filters, origin or order is refused. Each page reads the current stored facts, so a
-root whose facts change between two reads can move across the token.
+root whose facts change between two reads can move across the token. Cost, token
+and tool sorts use one numbered count across all pages while it is kept, else the latest.
  */
 export const listSessions = async (params: ListSessionsParams, options?: Parameters<typeof apiFetch>[1]): Promise<listSessionsResponseSuccess> => {
 
@@ -776,7 +782,8 @@ rollup, and the filters' facets. A `page_token` carries its first page's range a
 every page of one list reads that range at that clock: with a token, `from` and `to` must
 still form a valid range but are ignored, and a token sent with another tenant's request or
 other filters, origin or order is refused. Each page reads the current stored facts, so a
-root whose facts change between two reads can move across the token.
+root whose facts change between two reads can move across the token. Cost, token
+and tool sorts use one numbered count across all pages while it is kept, else the latest.
  */
 
 export function useListSessions<TData = Awaited<ReturnType<typeof listSessions>>, TError = ErrorType<Problem>>(

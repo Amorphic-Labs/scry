@@ -36,10 +36,10 @@ use scry_store::server::secrets::SecretsRow;
 use scry_store::test_util::{
     DedicatedDatabase, LogLines, OwnQueries, TestStores, add_tenant, begin_one, begin_sessions,
     begin_steps, block_max, clickhouse_config, content_revision, core_statements, drop_databases,
-    execute_as_owner, head, head_up_to, header, kept_match_sessions, key_conditions, lock,
-    lock_idle, match_run, normalizer_id, plan_cursor, postgres_config, query_log, random, scan_key,
-    site_tenant, sorts_by_session, store_call_lines_on, store_scan_versions, test_database,
-    test_database_for, time_column, wait_for_blocked_advisory_lock,
+    execute_as_owner, head, head_up_to, header, id_literal, kept_match_sessions, key_conditions,
+    lock, lock_idle, match_run, normalizer_id, plan_cursor, postgres_config, query_log, random,
+    scan_key, site_tenant, sorts_by_session, store_call_lines_on, store_scan_versions,
+    test_database, test_database_for, time_column, wait_for_blocked_advisory_lock,
     wait_for_no_waiting_lock_request,
 };
 use scry_store::{
@@ -12497,4 +12497,194 @@ async fn a_purge_whose_match_rows_fail_to_delete_stays_unended() {
     pg.end_purge(started.replay).await.expect("ends");
     assert!(ended_at().await.is_some());
     assert_eq!(kept_match_sessions(&pg, tenant).await, []);
+}
+
+/// The insert of `columns` and each row's values into `table`.
+fn insert_values(table: &str, columns: &str, rows: impl Iterator<Item = String>) -> String {
+    let rows: Vec<_> = rows.map(|values| format!("({values})")).collect();
+    format!("INSERT INTO {table} ({columns}) VALUES {}", rows.join(", "))
+}
+
+/// Each session with its root, remote, first branch and thread's branch, empty when unknown.
+fn work_facts(tenant: TenantId, rows: &[(u32, u32, &str, &str, &str)]) -> String {
+    insert_values(
+        "core_session_fact",
+        "tenant_id, session_id, root_session_id, harness, start, git_repository_url, git_branch, \
+         orchestrator_branch",
+        rows.iter().map(|(session, root, remote, branch, thread)| {
+            format!(
+                "'{tenant}', {}, {}, 'claude-code', '2026-11-01 09:00:00', nullIf('{remote}', ''), \
+                 '{branch}', '{thread}'",
+                id_literal(*session),
+                id_literal(*root)
+            )
+        }),
+    )
+}
+
+/// Each session's move to a branch at a time of day.
+fn branch_moves(tenant: TenantId, rows: &[(u32, &str, &str)]) -> String {
+    insert_values(
+        "core_session_event",
+        "tenant_id, event_id, ts, stream, session_id, kind, title",
+        (1..).zip(rows).map(|(n, (session, time, branch))| {
+            format!(
+                "'{tenant}', {}, '2026-11-01 {time}:00', 'claude-code.transcript', {}, \
+                 'git_branch', '{branch}'",
+                id_literal(n),
+                id_literal(*session)
+            )
+        }),
+    )
+}
+
+/// Each session's link at a time of day to a repository's pull request, with its title.
+fn request_links(tenant: TenantId, rows: &[(u32, &str, &str, u64, &str)]) -> String {
+    insert_values(
+        "core_artifact",
+        "tenant_id, event_id, ts, stream, session_id, kind, url, repository, number, title",
+        (1..)
+            .zip(rows)
+            .map(|(n, (session, time, repository, number, title))| {
+                format!(
+                    "'{tenant}', {}, '2026-11-01 {time}:00', 'claude-code.transcript', {}, \
+                 'pull_request', 'https://github.com/{repository}/pull/{number}', '{repository}', \
+                 {number}, nullIf('{title}', '')",
+                    id_literal(n),
+                    id_literal(*session)
+                )
+            }),
+    )
+}
+
+/// The rules by which the server's count names the work of a call.
+#[tokio::test]
+#[ignore = "needs the services"]
+#[expect(clippy::too_many_lines, reason = "one history holds every rule")]
+async fn a_call_works_on_its_roots_branch_toward_the_pull_request_that_branch_led_to() {
+    let s = stores().await;
+    let client = raw_client(Some(&test_database()));
+    let [tenant, other] = [(); 2].map(|()| TenantId::from_uuid(Uuid::from_bytes(random_bytes())));
+    let repo = |name: &str| format!("git@github.com:{name}.git");
+    let [main, first, second, titles, tied] = [
+        "Org/Repo",
+        "Org/First",
+        "Org/Second",
+        "Org/Titles",
+        "Org/Tied",
+    ]
+    .map(repo);
+    for insert in [
+        work_facts(
+            tenant,
+            &[
+                // On its thread's branch before its first move. Its child started elsewhere.
+                (1, 1, &main, "t3/0a1b2c3d", "feat/thread"),
+                (2, 1, "", "feat/sub", ""),
+                (3, 3, &first, "main", ""),
+                (4, 3, "", "feat/a", ""),
+                // A detached start and an empty thread branch name no branch.
+                (5, 5, &second, "HEAD", ""),
+                (6, 6, &second, "main", ""),
+                (7, 7, &titles, "main", ""),
+                (8, 8, &titles, "main", ""),
+                (9, 9, &tied, "main", ""),
+            ],
+        ),
+        branch_moves(
+            tenant,
+            &[
+                (1, "10:00", "main"),
+                (1, "10:20", "feat/a"),
+                (1, "10:50", "HEAD"),
+                (3, "10:20", "feat/a"),
+            ],
+        ),
+        request_links(
+            tenant,
+            &[
+                (1, "10:25", "Org/Repo", 9, "Nine"),
+                (1, "10:45", "Org/Repo", 9, "Nine"),
+                (2, "10:40", "Org/Repo", 7, "Seven"),
+                (1, "10:15", "other/elsewhere", 8, "Eight"),
+                // A pull request belongs to the branch and time of its first link.
+                (3, "10:05", "Org/First", 5, "Five"),
+                (4, "10:40", "Org/First", 5, "Five"),
+                (5, "10:00", "Org/Second", 6, "Six"),
+                (6, "11:00", "Org/Second", 6, "Six"),
+                // One pull request whatever the case of its URL, by its newest title.
+                (7, "10:00", "Org/Titles", 3, "Old three"),
+                (8, "10:10", "org/titles", 3, "Three"),
+                (7, "10:20", "Org/Titles", 3, ""),
+                // Links of one instant.
+                (9, "10:00", "Org/Tied", 3, ""),
+                (9, "10:00", "Org/Tied", 9, ""),
+                (9, "10:00", "Org/Tied", 5, ""),
+                // Another owner whose name this one's ends with.
+                (9, "10:20", "rg/Tied", 4, ""),
+            ],
+        ),
+        work_facts(other, &[(1, 1, &main, "other", "other/thread")]),
+        branch_moves(other, &[(1, "10:05", "other/branch")]),
+        request_links(other, &[(1, "10:23", "Org/Repo", 1, "Other")]),
+    ] {
+        client.query(&insert).execute().await.expect("writes");
+    }
+    let projects = s.ch.read_call_projects(tenant).await.expect("reads");
+    let work = |session: u128, time: &str| {
+        let at: DateTime<Utc> = format!("2026-11-01T{time}:00Z").parse().expect("a time");
+        let at = at.timestamp_nanos_opt().expect("in range");
+        let checkout = projects
+            .checkout(SessionId::from_bytes(session.to_be_bytes()))
+            .expect("facts");
+        let repository = checkout.repository.as_deref().expect("a remote");
+        let branch = checkout.branch_at(at);
+        let request = branch.and_then(|branch| projects.pull_request(repository, branch, at));
+        format!(
+            "{repository} {} {}",
+            branch.unwrap_or("-"),
+            request.map_or("-".to_owned(), |pr| format!(
+                "{} {}",
+                pr.url.trim_start_matches("https://github.com/"),
+                pr.title.as_deref().unwrap_or("-")
+            ))
+        )
+    };
+    for (session, time, expected) in [
+        (1, "09:30", "github.com/org/repo feat/thread -"),
+        (1, "10:10", "github.com/org/repo main -"),
+        (
+            1,
+            "10:22",
+            "github.com/org/repo feat/a Org/Repo/pull/9 Nine",
+        ),
+        // The child counts on its root's branch, and a detached `HEAD` keeps the last one.
+        (
+            2,
+            "10:30",
+            "github.com/org/repo feat/a Org/Repo/pull/7 Seven",
+        ),
+        (
+            1,
+            "10:55",
+            "github.com/org/repo feat/a Org/Repo/pull/7 Seven",
+        ),
+        (
+            3,
+            "10:10",
+            "github.com/org/first main Org/First/pull/5 Five",
+        ),
+        (3, "10:30", "github.com/org/first feat/a -"),
+        (5, "10:05", "github.com/org/second - -"),
+        (6, "10:30", "github.com/org/second main -"),
+        (
+            7,
+            "10:05",
+            "github.com/org/titles main Org/Titles/pull/3 Three",
+        ),
+        (9, "09:50", "github.com/org/tied main Org/Tied/pull/9 -"),
+        (9, "10:10", "github.com/org/tied main Org/Tied/pull/9 -"),
+    ] {
+        assert_eq!(work(session, time), expected, "{session} at {time}");
+    }
 }

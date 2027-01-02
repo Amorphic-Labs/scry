@@ -151,6 +151,12 @@ export const SessionPage = zod.object({
 }).describe('How many sessions of a list hold one value of a filter, under the other filters.')).describe('By end status.')
 }).describe('The filters\' values over the range.'),
   "items": zod.array(zod.object({
+  "own_cost_usd": zod.union([zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('The root\'s own part of the exact lifetime costs.'),zod.null()]).optional(),
   "session": zod.object({
   "account_emails": zod.array(zod.string()).describe('The emails its calls\' telemetry carried.'),
   "accounts": zod.array(zod.string()).describe('The accounts its calls billed, as the harness\'s login names them.'),
@@ -290,10 +296,17 @@ export const SessionPage = zod.object({
 }).describe('Tokens, by bucket.'),
   "tool_call_count": zod.int().min(sessionPageItemsItemTreeToolCallCountMin).describe('Tool calls.'),
   "unpriced_line_count": zod.int().min(sessionPageItemsItemTreeUnpricedLineCountMin).describe('Call lines excluded from the stored estimates because all counts or a required rate\nwere missing.')
-}).describe('It and every session below it.')
+}).describe('It and every session below it.'),
+  "tree_cost_usd": zod.union([zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('Exact lifetime costs on usage-sorted pages, before rounding for display.'),zod.null()]).optional()
 }).describe('A root session in a list, with its tree\'s rollup.')).describe('The root sessions.'),
   "next_page_token": zod.string().nullable().describe('The next page\'s token; null on the last page.'),
-  "session_count": zod.int().min(sessionPageSessionCountMin).describe('The roots the filters keep, over every page.')
+  "session_count": zod.int().min(sessionPageSessionCountMin).describe('The roots the filters keep, over every page.'),
+  "table": zod.string().nullish().describe('Count used for a cost, token or tool sort. The next page uses it while it is kept.')
 }).describe('A page of root sessions in the requested order.')
 
 export type SessionPage = zod.input<typeof SessionPage>;

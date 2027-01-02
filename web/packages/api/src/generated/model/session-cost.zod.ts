@@ -57,6 +57,12 @@ export const SessionCost = zod.object({
   "overflow": zod.int().min(sessionCostCostEstimatedNanoUsdOverflowMin).describe('Past a plan\'s limit: Claude extra usage, Codex credits.'),
   "unknown": zod.int().min(sessionCostCostEstimatedNanoUsdUnknownMin).describe('No evidence of how it bills.')
 }).describe('Its estimated cost, per billing kind.'),
+  "cost_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('Exact cost by billing kind in dollars.'),
   "cwd": zod.string().nullable().describe('Its working folder; null when unknown or before its facts are stored.'),
   "first_prompt": zod.string().nullable().describe('The first line a person typed into it, for the web app to show in the title\'s place; null\nwhen it has a title or no readable prompt, for a subagent, and in every MCP answer.'),
   "harness": zod.string().describe('The harness that ran it, such as `claude-code`.'),
@@ -73,6 +79,12 @@ export const SessionCost = zod.object({
   "overflow": zod.int().min(sessionCostTreeOneCacheRebuildNanoUsdOverflowMin).describe('Past a plan\'s limit: Claude extra usage, Codex credits.'),
   "unknown": zod.int().min(sessionCostTreeOneCacheRebuildNanoUsdUnknownMin).describe('No evidence of how it bills.')
 }).describe('An upper bound on what rebuilding the prompt cache cost the tree in the range: the whole\ncache-write cost of its Claude Code calls after an idle gap past the cache\'s lifetime\n(`usage.cache_rebuild_cost`), per billing kind.'),
+  "cache_rebuild_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('The exact estimate for cache writes after idle gaps, in dollars.'),
   "child_session_count": zod.int().min(sessionCostTreeOneChildSessionCountMin).describe('The sessions below the root that made a model call in the range.'),
   "compaction_count": zod.int().min(sessionCostTreeOneCompactionCountMin).describe('The root\'s own compactions, over its whole life.'),
   "context_peak_tokens": zod.int().min(sessionCostTreeOneContextPeakTokensMin).nullable().describe('The largest input one of the root\'s own calls sent, in tokens; null without a call or\nbefore its facts are stored.'),
@@ -82,7 +94,13 @@ export const SessionCost = zod.object({
   "metered": zod.int().min(sessionCostTreeOneOwnCostEstimatedNanoUsdMeteredMin).describe('Billed per token.'),
   "overflow": zod.int().min(sessionCostTreeOneOwnCostEstimatedNanoUsdOverflowMin).describe('Past a plan\'s limit: Claude extra usage, Codex credits.'),
   "unknown": zod.int().min(sessionCostTreeOneOwnCostEstimatedNanoUsdUnknownMin).describe('No evidence of how it bills.')
-}).describe('The root\'s own estimated cost in the range, per billing kind.')
+}).describe('The root\'s own estimated cost in the range, per billing kind.'),
+  "own_cost_usd": zod.object({
+  "included": zod.string(),
+  "metered": zod.string(),
+  "overflow": zod.string(),
+  "unknown": zod.string()
+}).describe('The root\'s exact share in dollars.')
 }).describe('With `tree=true`, the root\'s own share and its tree\'s facts, and every figure above but\nthe root\'s title, folder and turns is its tree\'s in the range; null otherwise.'),zod.null()]),
   "turn_count": zod.int().min(sessionCostTurnCountMin).describe('Its turns, over its whole life; 0 before its facts are stored.'),
   "unpriced_line_count": zod.int().min(sessionCostUnpricedLineCountMin).describe('Lines excluded from the estimate because all counts or a required rate are missing.')
