@@ -2,6 +2,7 @@
 //! size and the firing critical alerts. It sends the sign-in key and shows an alert by its
 //! monitor's name alone, so no secret can reach its output.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -155,6 +156,7 @@ pub(crate) struct Report {
     /// When the running server deletes sessions; `None`, which prints no line, while it keeps every
     /// one or isn't healthy.
     expiry: Option<SessionExpiry>,
+    sessions: Option<String>,
     alerts: AlertsRead,
 }
 
@@ -181,6 +183,9 @@ impl fmt::Display for Report {
         writeln!(f, "{:<11} {build}", "build")?;
         for (name, health) in &self.parts {
             writeln!(f, "{name:<11} {health}")?;
+        }
+        if let Some(sessions) = &self.sessions {
+            writeln!(f, "{:<11} {sessions}", "sessions")?;
         }
         match &self.disk {
             Some(DiskFree {
@@ -348,10 +353,13 @@ pub(crate) async fn report(site: &Site) -> Report {
     let key = Secrets::read(&site.secrets_path())
         .ok()
         .map(|secrets| secrets.sign_in_key());
-    let alerts = if server == Health::Healthy {
-        fetch_alerts(config.server.port, key.as_ref()).await
+    let (alerts, sessions) = if server == Health::Healthy {
+        tokio::join!(
+            fetch_alerts(config.server.port, key.as_ref()),
+            fetch_sessions(config.server.port, key.as_ref())
+        )
     } else {
-        AlertsRead::NotAsked
+        (AlertsRead::NotAsked, None)
     };
     let parts = [
         (Part::ClickHouse.service(), state(Part::ClickHouse)),
@@ -366,6 +374,7 @@ pub(crate) async fn report(site: &Site) -> Report {
         disk: fetch_disk_free(&config.server).await,
         backups,
         expiry,
+        sessions,
         alerts,
     }
 }
@@ -475,6 +484,53 @@ async fn fetch_expiry(port: u16) -> Option<SessionExpiry> {
     body.delete_sessions_after_days
 }
 
+async fn fetch_sessions(port: u16, key: Option<&SignInKey>) -> Option<String> {
+    let request = loopback::get("/api/v0/sessions/states", key);
+    let response = fetch_http(port, &request, SERVER_ANSWER_TIMEOUT).await?;
+    let (200, body) = loopback::parse_response(&response)? else {
+        return None;
+    };
+    session_counts(body)
+}
+
+fn session_counts(body: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Table {
+        number: Option<u64>,
+        sessions: BTreeMap<String, Session>,
+    }
+    #[derive(Deserialize)]
+    struct Session {
+        #[serde(default)]
+        root: String,
+        state: scry_schema::SessionState,
+    }
+    let table: Table = serde_json::from_str(body).ok()?;
+    if table.number == Some(0) {
+        return Some("starting".into());
+    }
+    // By tone first, so the sessions that wait for a person lead the line.
+    let mut counts = BTreeMap::new();
+    for (id, session) in &table.sessions {
+        // A subagent isn't another: its approval or question is its session's state too.
+        if session.root != *id && table.sessions.contains_key(&session.root) {
+            continue;
+        }
+        let words = session.state.words();
+        *counts.entry((words.tone, words.short)).or_insert(0usize) += 1;
+    }
+    if counts.is_empty() {
+        return Some("none".into());
+    }
+    Some(
+        counts
+            .into_iter()
+            .map(|((_, label), count)| format!("{count} {label}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
 /// The server's alerts from `GET /api/v0/alerts` on 127.0.0.1:`port`, within
 /// [`SERVER_ANSWER_TIMEOUT`].
 async fn fetch_alerts(port: u16, key: Option<&SignInKey>) -> AlertsRead {
@@ -521,6 +577,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_count_per_state_in_its_own_words_those_waiting_for_a_person_first() {
+        assert_eq!(
+            session_counts(r#"{"number":0,"sessions":{}}"#).as_deref(),
+            Some("starting")
+        );
+        let body = r#"{"sessions":{
+            "a":{"state":{"kind":"working","since":"2026-01-01T00:00:00Z","can_see_approvals":true}},
+            "b":{"state":{"kind":"working","since":"2026-01-02T00:00:00Z","can_see_approvals":false}},
+            "c":{"state":{"kind":"finished","since":"2026-01-01T00:00:00Z"}},
+            "d":{"state":{"kind":"needs_approval","since":"2026-01-01T00:00:00Z","in_subagent":null}}
+        }}"#;
+        assert_eq!(
+            session_counts(body).as_deref(),
+            Some("1 Approval, 2 Working, 1 Finished")
+        );
+        assert_eq!(
+            session_counts(r#"{"sessions":{}}"#).as_deref(),
+            Some("none")
+        );
+    }
+
+    #[test]
+    fn a_session_and_the_subagent_it_waits_for_count_once() {
+        let body = r#"{"sessions":{
+            "a":{"root":"a","state":{"kind":"needs_approval","since":"2026-01-01T00:00:00Z","in_subagent":"0000000000000000000000000000000b"}},
+            "b":{"root":"a","state":{"kind":"needs_approval","since":"2026-01-01T00:00:00Z","in_subagent":null}},
+            "c":{"root":"a","state":{"kind":"finished","since":"2026-01-01T00:00:00Z"}},
+            "d":{"root":"gone","state":{"kind":"needs_approval","since":"2026-01-01T00:00:00Z","in_subagent":null}}
+        }}"#;
+        assert_eq!(session_counts(body).as_deref(), Some("2 Approval"));
+    }
+
+    #[test]
     fn status_lines() {
         let parts = [
             ("clickhouse", Health::Healthy),
@@ -544,6 +633,7 @@ mod tests {
                 count: 2,
             }),
             expiry: Some(90.try_into().expect("a valid expiry")),
+            sessions: None,
             alerts: AlertsRead::Listed(Alerts {
                 critical: vec![CriticalAlert {
                     name: "Pipeline loop failing".into(),
@@ -619,6 +709,7 @@ mod tests {
                 }),
                 backups: None,
                 expiry: None,
+                sessions: None,
                 alerts: AlertsRead::NoAnswer,
             };
             assert!(
@@ -639,6 +730,7 @@ mod tests {
             disk: None,
             backups: None,
             expiry: None,
+            sessions: None,
             alerts: AlertsRead::NoAnswer,
         };
         assert!(unknown.to_string().ends_with(
@@ -650,6 +742,7 @@ mod tests {
             disk: None,
             backups: Some(BackupsSize { bytes: 0, count: 1 }),
             expiry: None,
+            sessions: None,
             alerts: AlertsRead::Listed(Alerts {
                 critical: Vec::new(),
                 is_collector_queue_filling: false,
@@ -701,6 +794,7 @@ mod tests {
                 disk: None,
                 backups: None,
                 expiry: None,
+                sessions: None,
                 alerts: AlertsRead::NoAnswer,
             }
             .is_healthy()
@@ -714,6 +808,7 @@ mod tests {
                 disk: None,
                 backups: None,
                 expiry: None,
+                sessions: None,
                 alerts: AlertsRead::NoAnswer,
             }
             .is_healthy()
@@ -823,6 +918,7 @@ mod tests {
             disk: None,
             backups: None,
             expiry: None,
+            sessions: None,
             alerts,
         };
         assert!(
@@ -858,6 +954,7 @@ mod tests {
             disk: None,
             backups: None,
             expiry: None,
+            sessions: None,
             alerts: AlertsRead::Listed(Alerts {
                 critical: vec![CriticalAlert {
                     name: "x\u{1b}]52;c;aGk=\u{7}".into(),
