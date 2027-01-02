@@ -20,6 +20,9 @@ pub(crate) const CURSOR_FILE: &str = "agent-cursors.json";
 /// The state folder or a file in it couldn't be used.
 #[derive(Debug, Error)]
 pub enum StateError {
+    /// A spool record needs a newer reader.
+    #[error(transparent)]
+    NewerFormat(#[from] scry_pipeline::NewerFormatError),
     /// A file couldn't be read.
     #[error("cannot read {path}")]
     Read {

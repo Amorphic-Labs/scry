@@ -34,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, BufRead as _, Read as _, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -45,7 +45,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustc_hash::FxHashMap;
 use rustix::process::{Pid, getpid, test_kill_process};
-use scry_pipeline::{Captured, DatabaseCursor, Position, SinkClosedError};
+use scry_pipeline::{Captured, DatabaseCursor, NewerFormatError, Position, SinkClosedError};
 use scry_schema::{AttributeKey, HarnessKind, HookId, Sha256Hash, StreamName};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -56,19 +56,20 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, warn};
 use uuid::Uuid;
 
-use crate::AgentError;
 use crate::deliver::{Kept, Queued};
 use crate::disk::{DISK_FREE_BYTES_MIN, RECORD_FREE_BYTES_MIN, free_bytes_on};
 use crate::hook::HOOK_PAYLOAD_LIMIT_BYTES;
 use crate::receive::{OtlpRequest, SpooledRequest};
 use crate::report::{Counts, DropReason, OtlpSignal};
 use crate::tail::unix_nanos_now;
+use crate::{AgentError, StateError};
 
 /// How often the spool is listed for records another process wrote, such as `scry hook`'s.
 pub(crate) const POLL: Duration = Duration::from_secs(1);
 
 /// The extension of a record file.
 const RECORD_EXTENSION: &str = "record";
+const RECORD_FORMAT: u64 = 1;
 /// Decimal digits reserved for the nanosecond timestamp in a sortable file name.
 const TIMESTAMP_WIDTH: usize = 20;
 /// The extension of a `scry hook` marker file, after the drop reason.
@@ -82,6 +83,54 @@ const TEMPORARY_AGE_MAX: Duration = Duration::from_secs(60);
 /// spool. `scry hook` knows only the port, and one port belongs to one running agent.
 pub fn spool_dir(scry_state_dir: &Path, hook_port: u16) -> PathBuf {
     scry_state_dir.join("spool").join(hook_port.to_string())
+}
+
+/// Checks every record before startup can change the state folder. Interrupted writes
+/// count too, since recovery may send or delete them.
+pub fn check_spool_format(dir: &Path) -> Result<(), StateError> {
+    let unreadable = |source| StateError::Read {
+        path: dir.to_owned(),
+        source,
+    };
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        listed => listed.map_err(unreadable)?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(unreadable)?;
+        if !matches!(
+            SpoolFile::of(&entry.file_name()),
+            Some(SpoolFile::Record | SpoolFile::Temporary(_))
+        ) {
+            continue;
+        }
+        if !entry.file_type().map_err(unreadable)?.is_file() {
+            return Err(StateError::Read {
+                path: entry.path(),
+                source: io::Error::other("expected a regular spool file"),
+            });
+        }
+        check_record_format(&entry.path())?;
+    }
+    Ok(())
+}
+
+fn check_record_format(path: &Path) -> Result<(), StateError> {
+    let mut line = Vec::new();
+    match fs::File::open(path)
+        .and_then(|file| io::BufReader::new(file).read_until(b'\n', &mut line))
+    {
+        // A hook may have just published its temporary file under the final name.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(StateError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+        Ok(_) => NewerFormatError::check(path, &line, RECORD_FORMAT)?,
+    }
+    Ok(())
 }
 
 /// Spools a hook payload `scry hook` couldn't hand to the agent into `dir`, creating `dir`, for
@@ -108,6 +157,7 @@ pub fn spool_hook(
         Err(DropReason::StateDiskFull)
     } else {
         let header = Header {
+            format: None,
             observed_unix_nanos: received_unix_nanos,
             origin: Origin::Hook { kind, hook_id },
         };
@@ -137,6 +187,9 @@ fn mark(dir: &Path, reason: DropReason) {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
+    // Keep format 1 implicit on write. Earlier readers discard headers with extra fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<u64>,
     /// When the record was received, which becomes a hook or live record's observed time: a hook
     /// payload carries no time of its own, and the raw tables time a record by it. An OTLP
     /// request's records keep their own times, so for it this only says when it was spooled.
@@ -489,6 +542,7 @@ impl Spool {
             Err(DropReason::StateDiskFull)
         } else {
             let header = Header {
+                format: None,
                 observed_unix_nanos,
                 origin,
             };
@@ -701,12 +755,22 @@ pub(crate) struct Reader {
     waiting: BTreeSet<OsString>,
 }
 
+#[derive(Debug, thiserror::Error)]
+enum ReadError {
+    #[error(transparent)]
+    Closed(#[from] SinkClosedError),
+    #[error(transparent)]
+    Newer(#[from] NewerFormatError),
+}
+
 impl Reader {
-    /// Reads until cancelled or until the delivery or the resender stops taking records.
+    /// Reads until cancelled or a queue closes. A newer record stops the agent.
     pub(crate) async fn run(mut self, cancel: CancellationToken) -> Result<(), AgentError> {
         loop {
-            if self.read_new().await.is_err() {
-                return Ok(());
+            match self.read_new().await {
+                Ok(()) => {}
+                Err(ReadError::Closed(_)) => return Ok(()),
+                Err(ReadError::Newer(error)) => return Err(error.into()),
             }
             tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
@@ -718,9 +782,8 @@ impl Reader {
 
     /// Sends each record file not sent yet, in name order, counts and deletes the markers
     /// `scry hook` left, and recovers complete files of writers that died. A spool that
-    /// can't be listed is tried again at the next read. Fails only when the delivery or the
-    /// resender stopped taking records.
-    async fn read_new(&mut self) -> Result<(), SinkClosedError> {
+    /// can't be listed is tried again at the next read. Stops for a newer format or a closed queue.
+    async fn read_new(&mut self) -> Result<(), ReadError> {
         let mut names = match self.list().await {
             Ok(names) => names,
             Err(error) => {
@@ -762,6 +825,22 @@ impl Reader {
                 }
                 Some(SpoolFile::Marker(reason)) => self.discard(&path, reason.into()).await,
                 Some(SpoolFile::Temporary(pending)) if is_recovery_due(&path).await => {
+                    // A newer writer can also use a temporary name or digest we don't know.
+                    if !self.waiting.contains(&name) {
+                        let temporary = path.clone();
+                        let checked =
+                            tokio::task::spawn_blocking(move || check_record_format(&temporary))
+                                .await
+                                .expect("checking a record doesn't panic");
+                        match checked {
+                            Ok(()) => {}
+                            Err(StateError::NewerFormat(error)) => return Err(error.into()),
+                            Err(error) => {
+                                debug!(%error, "spool recovery deferred");
+                                continue;
+                            }
+                        }
+                    }
                     let Some(pending) = pending else {
                         self.discard(&path, DropReason::SpoolUnreadable.into())
                             .await;
@@ -800,17 +879,17 @@ impl Reader {
     /// Sends the record file `name` at `path`, unless it is an OTLP request and the resender is
     /// full, which leaves it waiting; `is_resend_full` says whether an earlier file this read
     /// found the resender full. Returns whether the resender is full now, and fails only when
-    /// the delivery or the resender stopped taking records.
+    /// the file needs a newer reader or a queue has closed.
     async fn send_record(
         &mut self,
         name: OsString,
         path: &Path,
         is_resend_full: bool,
-    ) -> Result<bool, SinkClosedError> {
+    ) -> Result<bool, ReadError> {
         if self.waiting.contains(&name) && self.is_resend_full(is_resend_full) {
             return Ok(true);
         }
-        let Some(opened) = self.open_record(path).await else {
+        let Some(opened) = self.open_record(path).await? else {
             return Ok(is_resend_full);
         };
         // The header tells an OTLP file, so one that waits is never decoded here.
@@ -835,7 +914,7 @@ impl Reader {
                     self.waiting.insert(name);
                     return Ok(true);
                 }
-                Err(TrySendError::Closed(_)) => return Err(SinkClosedError),
+                Err(TrySendError::Closed(_)) => return Err(SinkClosedError.into()),
             },
         }
         self.sent.insert(name);
@@ -860,7 +939,7 @@ impl Reader {
 
     /// The record file at `path`, open at its body once its header line is read; `None` when it
     /// can't be read now, or when its header doesn't parse, which discards it.
-    async fn open_record(&self, path: &Path) -> Option<OpenedRecord> {
+    async fn open_record(&self, path: &Path) -> Result<Option<OpenedRecord>, NewerFormatError> {
         let read = async {
             let mut file = tokio::io::BufReader::new(tokio::fs::File::open(path).await?);
             let mut line = Vec::new();
@@ -871,18 +950,22 @@ impl Reader {
             Ok(read) => read,
             Err(error) => {
                 debug!(path = %path.display(), %error, "a spool file not read this time");
-                return None;
+                return Ok(None);
             }
         };
         // A header with no line end is a file cut short.
-        let header = line
+        let header: Option<Header> = line
             .strip_suffix(b"\n")
             .and_then(|line| serde_json::from_slice(line).ok());
+        // A hook can publish after startup. Check before treating an unknown origin as damage.
+        if header.as_ref().is_none_or(|h| h.format.is_some()) {
+            NewerFormatError::check(path, &line, RECORD_FORMAT)?;
+        }
         let Some(header) = header else {
             self.discard(path, DropReason::SpoolUnreadable.into()).await;
-            return None;
+            return Ok(None);
         };
-        Some(OpenedRecord { header, body })
+        Ok(Some(OpenedRecord { header, body }))
     }
 
     /// The record in `opened`, the file at `path`; `None` when its body can't be read now, or
@@ -909,6 +992,7 @@ impl Reader {
         let Header {
             observed_unix_nanos,
             origin,
+            ..
         } = header;
         let record = match origin {
             Origin::Hook { kind, hook_id } => Captured {
@@ -1246,6 +1330,7 @@ mod tests {
         let spool = tempfile::tempdir().expect("tempdir");
         let dir = spool.path();
         let header = Header {
+            format: None,
             observed_unix_nanos: 1,
             origin: Origin::Hook {
                 kind: kind(),
@@ -1269,6 +1354,7 @@ mod tests {
         let spool = tempfile::tempdir().expect("tempdir");
         let dir = spool.path();
         let header = Header {
+            format: None,
             observed_unix_nanos: 1,
             origin: Origin::Hook {
                 kind: kind(),
@@ -1320,6 +1406,56 @@ mod tests {
             BTreeMap::from([(DropReason::TooLarge, 1)])
         );
         assert_eq!(names(dir).len(), 1, "only the record left");
+    }
+
+    #[tokio::test]
+    async fn a_newer_record_arriving_after_start_stops_the_reader_without_a_drop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut reader, mut queue, counts) = reader_of(dir.path());
+        reader.read_new().await.expect("empty spool");
+        let path = dir.path().join("late.record");
+        let bytes = b"{\"format\":3,\"new_origin\":true}\nbody";
+        fs::write(&path, bytes).expect("writes a record");
+        let stopped =
+            tokio::time::timeout(Duration::from_secs(2), reader.run(CancellationToken::new()))
+                .await
+                .expect("the reader stopped");
+        assert_eq!(fs::read(&path).expect("still there"), bytes);
+        assert!(matches!(stopped, Err(AgentError::NewerFormat(_))));
+        assert!(queue.try_recv().is_err());
+        assert_eq!(counts.dropped(), BTreeMap::new());
+    }
+
+    #[tokio::test]
+    async fn an_explicit_first_format_reads_like_an_unmarked_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut reader, mut queue, counts) = reader_of(dir.path());
+        let header = Header {
+            format: Some(1),
+            observed_unix_nanos: 7,
+            origin: Origin::Hook {
+                kind: kind(),
+                hook_id: hook_id("h-1"),
+            },
+        };
+        write_record(dir.path(), &header, b"body").expect("writes");
+        check_spool_format(dir.path()).expect("known format");
+        reader.read_new().await.expect("known format");
+        assert_eq!(&*queue.try_recv().expect("one record").record.body, b"body");
+        assert_eq!(counts.dropped(), BTreeMap::new());
+    }
+
+    #[tokio::test]
+    async fn recovery_preserves_a_newer_record_with_an_unknown_temporary_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut reader, _queue, counts) = reader_of(dir.path());
+        let path = dir.path().join(".new.record");
+        let bytes = b"{\"format\":2}\nbody";
+        fs::write(&path, bytes).expect("writes a record");
+        age(&path);
+        assert!(reader.read_new().await.is_err());
+        assert_eq!(fs::read(&path).expect("still there"), bytes);
+        assert_eq!(counts.dropped(), BTreeMap::new());
     }
 
     #[tokio::test]
@@ -1684,6 +1820,7 @@ mod tests {
         // Keep it eligible so an unnecessary digest check would detect the change.
         age(&temporary);
         let header = Header {
+            format: None,
             observed_unix_nanos: 1,
             origin: Origin::Otlp {
                 signal: OtlpSignal::Logs,

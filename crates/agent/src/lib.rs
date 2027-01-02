@@ -58,6 +58,7 @@ use receive::{OtlpForwarder, Passthrough};
 use report::{Counts, REPORT_INTERVAL, Reporter};
 use sanitize::Sanitizer;
 use spool::Spool;
+pub use spool::check_spool_format;
 pub use spool::mark_too_large;
 pub use spool::spool_dir;
 pub use spool::spool_hook;
@@ -150,6 +151,9 @@ pub struct Runtime {
 /// The agent stopped on an error it can't recover from.
 #[derive(Debug, Error)]
 pub enum AgentError {
+    /// A record arrived from a newer writer.
+    #[error(transparent)]
+    NewerFormat(#[from] scry_pipeline::NewerFormatError),
     /// A receiver stopped serving.
     #[error("the OTLP receiver on port {port} stopped")]
     Serve {
