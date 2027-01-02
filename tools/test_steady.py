@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -119,6 +120,29 @@ const text = 'test.skip("example")';
 
 
 class Scheduling(unittest.TestCase):
+    @patch.dict(os.environ, START="2028-12-31 23:59:00")
+    @patch("steady.test_names", return_value=["case"])
+    @patch("steady.subprocess.run")
+    def test_every_clock_gets_five_complete_rounds(self, run, _):
+        run.return_value = subprocess.CompletedProcess([], 0)
+        for batch in range(1, 6):
+            self.assertFalse(steady.weekly(batch))
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(sum(command[0] == "cargo" for command in commands), 5)
+        self.assertEqual(sum("--sequence.shuffle" in command for command in commands), 5)
+        for recipe in ["test-int-all", "test-e2e", "web-browser"]:
+            calls = [call for call in run.call_args_list if call.args[0] == ["just", recipe]]
+            self.assertEqual(len(calls), 5)
+            for call in calls:
+                env = call.kwargs["env"]
+                if recipe == "web-browser":
+                    self.assertTrue(env["SHUFFLE_SEED"])
+                    self.assertEqual(env["BROWSER_CLOCK"], steady.LIBRARY)
+                else:
+                    self.assertTrue(env["SHUFFLE_CONFIG"])
+                    self.assertEqual(env["TEST_CLOCK"], steady.LIBRARY)
+                    self.assertEqual(env["NEXTEST_TEST_THREADS"], "4" if recipe == "test-e2e" else "8")
+
     def test_each_test_gets_one_priority(self):
         names = ["tests::a", "tests::b", "tests::c"]
         config = steady.shuffled_config(names, 42)
@@ -188,6 +212,27 @@ class Mistakes(unittest.TestCase):
 
 
 class Issues(unittest.TestCase):
+    @patch("builtins.print")
+    def test_junit_keeps_the_full_name_when_the_log_truncates_it(self, output):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "tests.xml"
+            report.write_text("""<testsuite><testcase name="passed"/><testcase name="skipped"><skipped/>
+                </testcase><testcase name="full name" classname="suite"><failure/></testcase>
+                <testcase name="timed out"><error/></testcase></testsuite>""")
+            test_issues.record_failures(report)
+        log = "FAIL [ 1s] truncated\n" + "\n".join(
+            "2028-01-01T00:00:00Z " + call.args[0] for call in output.call_args_list)
+        self.assertEqual(list(test_issues.failures(log)), ["suite full name", "timed out"])
+
+    @patch.dict(os.environ, GITHUB_REPOSITORY="org/repo", GITHUB_SERVER_URL="https://example.org",
+                GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
+    @patch("test_issues.failed_jobs", return_value=[(1, {"id": 5, "name": "web"}, 2)])
+    @patch("test_issues.gh", return_value="setup failed")
+    def test_an_unidentified_failure_stops_the_reporter_without_a_job_issue(self, gh, _):
+        with self.assertRaisesRegex(RuntimeError, "jobs .*5"):
+            test_issues.report(False)
+        self.assertEqual([call.args[0] for call in gh.call_args_list], ["api"])
+
     def test_runner_summaries(self):
         log = """
 2028-12-31T23:59:00Z    FAIL [  0.002s] (  1/120) scry-store tests::one
