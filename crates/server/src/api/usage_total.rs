@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
 use scry_count::{CellView, Sum};
-use scry_query::{BUCKETS_MAX, TimeRange, TimeZone, TimeZones};
+use scry_query::{QueryShape, TimeRange, TimeZone, TimeZones};
 use scry_schema::TenantId;
 use scry_store::CursorKey;
 use serde::Serialize;
@@ -17,9 +19,12 @@ use utoipa::{IntoParams, ToSchema};
 use super::{ListRange, Params, RangeParams};
 use crate::caller::Caller;
 use crate::counter::Counted;
-use crate::metrics::{invalid, parse_filter, parse_time_zone, set_once};
+use crate::metrics::{
+    Interface, compile_problem, invalid, parse_filter, parse_time_zone, set_once,
+};
 use crate::normalize::run_off_workers;
 use crate::pipeline::{HistoryImport, read_history_import};
+use crate::problem::RangeNames;
 use crate::{App, Problem};
 
 /// A count and optional calendar breakdown from one numbered table.
@@ -43,7 +48,7 @@ struct UsageDay {
     total: UsageSum,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, PartialEq, Eq, Serialize, ToSchema)]
 struct UsageSum {
     /// Requests, counted once even with several iterations.
     calls: u64,
@@ -299,8 +304,17 @@ pub(crate) async fn usage_total(
     caller: Caller,
     ListRange(range): ListRange,
     Params(pairs): Params<Vec<(String, String)>>,
-) -> Result<Json<UsageTotal>, Problem> {
+) -> Result<Response, Problem> {
     let params = UsageTotalParams::parse(pairs, &app.time_zones)?;
+    if let Some(zone) = &params.time_zone {
+        let shape = QueryShape::Series {
+            bucket: "1d".parse().expect("daily bucket"),
+            time_zone: zone.clone(),
+        };
+        shape
+            .bucket_bound(range)
+            .map_err(|error| compile_problem(&error, &shape, Interface::Api, RangeNames::RANGE))?;
+    }
     let tenant = app.reader_tenant(caller).await?;
     let counter = app
         .counters
@@ -312,47 +326,61 @@ pub(crate) async fn usage_total(
     let permit = Arc::clone(&app.usage_reads)
         .try_acquire_owned()
         .map_err(|_| Problem::busy("Usage readers are busy.".into(), Duration::from_secs(1)))?;
-    let dates = if let Some(zone) = &params.time_zone {
-        if (range.end() - range.start()).num_days() > i64::from(BUCKETS_MAX) {
-            return Err(invalid("too many days in range".into()));
-        }
-        app.stores
-            .clickhouse
-            .quarter_dates(range, zone)
-            .await
-            .map_err(Problem::internal)?
-    } else {
-        Vec::new()
-    };
-    let ((total, days), unread) = tokio::join!(
+    let stores = Arc::clone(&app.stores);
+    let (sum, unread) = tokio::join!(
         run_off_workers(move || {
-            let _permit = permit;
-            params.totals(&counted, range, &dates)
+            // Even the calendar can decode nearly 200,000 quarter hours.
+            let dates = if let Some(zone) = &params.time_zone {
+                tokio::runtime::Handle::current()
+                    .block_on(stores.clickhouse.quarter_dates(range, zone))
+                    .map_err(Problem::internal)?
+            } else {
+                Vec::new()
+            };
+            Ok::<_, Problem>((params.totals(&counted, range, &dates), permit))
         }),
         unread(&app, tenant)
     );
+    let ((total, days), permit) = sum?;
     let mut unread = unread?;
-    let state = app
-        .stores
-        .postgres
-        .usage_state(tenant)
-        .await
-        .map_err(Problem::internal)?;
-    let pending = counter.is_pending();
-    unread.pending = counter.check_read(number, pinned, state.as_ref())? || pending;
-    Ok(Json(UsageTotal {
-        table: number.to_string(),
-        total,
-        days,
-        unread,
-    }))
+    let check = async || {
+        let state = app
+            .stores
+            .postgres
+            .usage_state(tenant)
+            .await
+            .map_err(Problem::internal)?;
+        counter.check_read(number, pinned, state.as_ref())
+    };
+    unread.pending = check().await? || counter.is_pending();
+    let response = run_off_workers(move || {
+        let _permit = permit;
+        let body = Json(UsageTotal {
+            table: number.to_string(),
+            total,
+            days,
+            unread,
+        });
+        ([(header::CACHE_CONTROL, "no-store")], body).into_response()
+    })
+    .await;
+    // A purge on another server can also finish while the response is encoded.
+    check().await?;
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{DateTime, TimeDelta, Utc};
     use proptest::prelude::*;
+    use scry_count::{
+        CallKey, CallLine, CallList, ClassId, Cost, Held, LineOrigin, ModelCallLine, PriceBook,
+        Tokens,
+    };
     use scry_query::test_util::time_zones;
+    use scry_schema::{LlmCallId, SessionId, Speed, UsageSource};
+    use scry_store::server::counter::CallClass;
 
     #[test]
     fn a_read_never_falls_back_on_bad_parameters() {
@@ -361,6 +389,8 @@ mod tests {
             ("table", "-1"),
             ("table", "+1"),
             ("table", "1.0"),
+            ("table", ""),
+            ("table", "18446744073709551616"),
             ("bucket", "1h"),
             ("time_zone", "unknown"),
             ("filter", "other:model"),
@@ -372,11 +402,140 @@ mod tests {
                 "{key}={value}"
             );
         }
-        let table = ("table".to_owned(), "1".to_owned());
-        assert!(UsageTotalParams::parse(vec![table.clone(), table], &zones).is_err());
+        for (key, value) in [
+            ("table", "1"),
+            ("time_zone", "UTC"),
+            ("bucket", "1d"),
+            ("repository", "a"),
+        ] {
+            let param = (key.to_owned(), value.to_owned());
+            assert!(UsageTotalParams::parse(vec![param.clone(), param], &zones).is_err());
+        }
+    }
+
+    #[test]
+    fn amounts_beyond_exact_floating_point_integers_keep_the_last_digit() {
+        let sum = Sum {
+            cost: Cost((1 << 53) + 1),
+            ..Sum::default()
+        };
+        assert_eq!(UsageSum::from(sum).cost_usd, "9.007199254740993");
+    }
+
+    fn history(start: DateTime<Utc>) -> Counted {
+        let [first, second] = [1, 2].map(|n| SessionId::from_bytes([n; 16]));
+        let lists = [first, second].map(|session| {
+            let mut list = CallList::new(session);
+            let mut facts = scry_count::CallFacts::new();
+            let lines = (0..100_u8).map(|n| {
+                let id = CallKey::Request {
+                    call: LlmCallId::from_bytes([n + if session == first { 0 } else { 100 }; 16]),
+                    message: 1,
+                };
+                if session == first {
+                    facts.insert(id.event(), ClassId(1));
+                }
+                let model = if n % 2 == 0 {
+                    "claude-opus-5-5"
+                } else {
+                    "claude-haiku-5-5"
+                };
+                CallLine {
+                    session,
+                    at: start + TimeDelta::seconds(i64::from(n) * 977),
+                    holds: Held::Model(ModelCallLine {
+                        id,
+                        model: Some(model.parse().expect("model")),
+                        tokens: Some(Tokens([1_000_001, 2, 3, 4, 5, 0])),
+                        reasoning: 3,
+                        parts: Box::default(),
+                        is_finished: true,
+                        origin: LineOrigin::Own,
+                        source: UsageSource::Recorded,
+                        speed: Some(Speed::Standard),
+                        service_tier: None,
+                        region: None,
+                    }),
+                }
+            });
+            list.join(lines).expect("same session");
+            let mut list = Arc::new(list);
+            list.set_facts(&facts).expect("one class");
+            list
+        });
+        let class = CallClass {
+            account: "login".into(),
+            account_kind: "user".into(),
+            person_id: "person".into(),
+            billing_kind: "included".into(),
+            started_by: "harness".into(),
+        };
+        Counted {
+            number: 1,
+            table: scry_count::count(&lists, PriceBook::built_in()),
+            classes: BTreeMap::from([(ClassId(1), class)]),
+            harnesses: Arc::new(BTreeMap::from([
+                (first, "claude-code".into()),
+                (second, "codex".into()),
+            ])),
+            repositories: Arc::new(BTreeMap::from([
+                (first, "one".into()),
+                (second, "two".into()),
+            ])),
+        }
     }
 
     proptest! {
+        #[test]
+        fn filtered_quarters_and_days_equal_individual_calls(
+            offset in 0..90_000_i64, seconds in 1..100_000_i64,
+        ) {
+            let start = "2026-03-08T07:00:00Z".parse::<DateTime<Utc>>().expect("time");
+            let counted = history(start);
+            let from = start + TimeDelta::seconds(offset);
+            let to = from + TimeDelta::seconds(seconds);
+            let range = TimeRange::new(from, to).expect("positive interval");
+            // Local midnights around the spring clock change are 23 hours apart.
+            let day = |second| match second {
+                ..3600 => "2026-03-07",
+                3600..86400 => "2026-03-08",
+                _ => "2026-03-09",
+            };
+            let dates: Vec<_> = (offset/900..=(offset+seconds-1)/900)
+                .map(|quarter| day(quarter*900).to_owned()).collect();
+            let first = SessionId::from_bytes([1; 16]);
+            for choice in ["", "repository", "harness:claude-code", "speed:standard", "source:recorded",
+                "account:login", "billing_kind:included", "account_kind:user", "person_id:person",
+                "started_by:harness", &format!("session_id:{first}"), "model:claude-opus-5-5"] {
+                let pairs = match choice {
+                    "" => vec![],
+                    "repository" => vec![("repository".into(), "ONE".into())],
+                    _ => vec![("filter".into(),choice.to_owned())],
+                };
+                let params = UsageTotalParams::parse(pairs, &time_zones(&["UTC"])).expect("filter");
+                let (total, days) = params.totals(&counted, range, &dates);
+                let mut expected = BTreeMap::<_,Sum>::new();
+                let mut all = Sum::default();
+                for call in counted.table.calls_in(from..to) {
+                    let at = (call.at-start).num_seconds();
+                    let selected = match choice {
+                        "" | "speed:standard" | "source:recorded" => true,
+                        "model:claude-opus-5-5" => at / 977 % 2 == 0,
+                        _ => call.cell.session == first,
+                    };
+                    if selected {
+                        *expected.entry(day(at)).or_default() += call.sum;
+                        all += call.sum;
+                    }
+                }
+                prop_assert_eq!(total, UsageSum::from(all), "filter {}", choice);
+                prop_assert_eq!(days.len(), expected.len());
+                for row in days {
+                    prop_assert_eq!(row.total, UsageSum::from(expected[row.day.as_str()]));
+                }
+            }
+        }
+
         #[test]
         fn a_decimal_table_round_trips_without_losing_precision(number in any::<u64>()) {
             let params = UsageTotalParams::parse(vec![("table".into(), number.to_string())], &time_zones(&["UTC"])).expect("table number");

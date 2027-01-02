@@ -51,9 +51,7 @@ async fn a_count_survives_reversed_arrival_restart_replay_and_a_price_edit() {
             previous = inputs.tick(&app, tenant).await;
             assert!(previous.number > current.number);
             assert_eq!(previous.table, current.table);
-            let (status, _, gone) = send(&app, "GET", &pinned, None).await;
-            assert_eq!(status, StatusCode::GONE);
-            assert_eq!(gone["type"], "/problems/table-gone");
+            assert_gone(&app, &pinned).await;
         }
         if let Some(first) = &reference {
             assert_eq!(previous.table, first.table);
@@ -166,6 +164,17 @@ async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown
     assert!(after.number > before.number);
     let class = after.table.calls(id)[0].cell.class;
     assert!(after.classes.contains_key(&class));
+    let kind = &after.classes[&class].billing_kind;
+    let selected = format!("{RANGE}&filter=billing_kind:{kind}");
+    let (_, _, current) = send(&app, "GET", &selected, None).await;
+    assert_eq!(current["total"]["calls"], 1, "{current}");
+    let pinned = format!(
+        "{RANGE}&table={}&filter=billing_kind:unknown",
+        before.number
+    );
+    let (_, _, old) = send(&app, "GET", &pinned, None).await;
+    assert_eq!(old["total"]["calls"], 1, "{old}");
+    assert_eq!(old["unread"]["pending"], true);
     assert_eq!(
         before.table.calls(id)[0].cell.class,
         scry_count::ClassId::default()
@@ -177,6 +186,53 @@ async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown
             .await
             .table
     );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn daily_usage_obeys_calendar_limits_and_local_clock_changes() {
+    let tenant = site_tenant();
+    let r = Replaying::new("usage-days").await;
+    scry_store::test_util::add_tenant(&r.stores.postgres, tenant).await;
+    let app = app_on(Arc::clone(&r.stores), tenant);
+    Inputs::default().tick(&app, tenant).await;
+    for (from, to) in [("2020-01-01", "2025-06-23"), ("1800-01-01", "1800-01-02")] {
+        let path = format!("/api/v0/usage/total?from={from}T00:00:00Z&to={to}T00:00:00Z&bucket=1d");
+        assert_eq!(
+            send(&app, "GET", &path, None).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let zone = app
+        .time_zones
+        .get("America/Los_Angeles")
+        .expect("configured zone");
+    for (start, hours) in [
+        ("2026-03-08T00:00:00-08:00", 23),
+        ("2026-11-01T00:00:00-07:00", 25),
+    ] {
+        let first = start
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .expect("instant");
+        let range = scry_query::TimeRange::new(
+            first - chrono::TimeDelta::seconds(1),
+            first + chrono::TimeDelta::hours(hours) + chrono::TimeDelta::seconds(1),
+        )
+        .expect("a day and two seconds");
+        let days = r
+            .stores
+            .clickhouse
+            .quarter_dates(range, &zone)
+            .await
+            .expect("calendar");
+        assert_eq!(
+            days.len(),
+            usize::try_from(hours * 4 + 2).expect("positive")
+        );
+        assert_ne!(days[0], days[1]);
+        assert!(days[1..days.len() - 1].iter().all(|day| *day == days[1]));
+        assert_ne!(days[days.len() - 1], days[1]);
+    }
 }
 
 #[tokio::test]
@@ -209,6 +265,18 @@ async fn in_flight_reads_lose_their_numbers_during_deletion() {
         }
     }
     assert!(gone > 0);
+}
+
+async fn assert_gone(app: &Arc<App>, pinned: &str) {
+    let (status, _, gone) = send(app, "GET", pinned, None).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(gone["type"], "/problems/table-gone");
+    assert!(
+        gone["detail"]
+            .as_str()
+            .expect("recovery instructions")
+            .contains("without `table`")
+    );
 }
 
 async fn filtered_total(app: &Arc<App>) -> serde_json::Value {
