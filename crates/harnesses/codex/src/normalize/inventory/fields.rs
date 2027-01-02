@@ -139,6 +139,10 @@ const FILE_CONTEXT: &[Field] = &[
         "marks a line a thread copied from its parent, which the `copied_history` rule skips",
     ),
     Field::dropped(
+        "resource.codex.fork_thread",
+        "a fork's own id, which tells a usage record it copied from one of its own",
+    ),
+    Field::dropped(
         "resource.codex.first_line_thread",
         "the first line's thread, which tells the agent whether the next line is a parent's",
     ),
@@ -172,6 +176,10 @@ const FILE_CONTEXT: &[Field] = &[
     Field::dropped(
         "resource.codex.previous_total",
         "the running total before this `token_count`'s, which what it adds is counted from",
+    ),
+    Field::dropped(
+        "resource.codex.unreadable_total",
+        "whether this `token_count` is damaged, so the usage record after it writes the call",
     ),
     Field::dropped(
         "resource.codex.in_forwarded_review",

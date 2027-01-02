@@ -1146,11 +1146,15 @@ fn tool_results_before_a_resumed_threads_first_total_are_not_new_output() {
 }
 
 fn first_record() -> String {
+    record_of(THREAD, "resp-1")
+}
+
+fn record_of(thread: &str, response: &str) -> String {
     line_at(
         6,
         "token_usage_record",
         &json!({
-            "thread_id": THREAD, "turn_id": TURN, "response_id": "resp-1",
+            "thread_id": thread, "turn_id": TURN, "response_id": response,
             "usage": FIRST.usage(), "thread_token_usage": FIRST.usage()
         }),
     )
@@ -1192,6 +1196,102 @@ fn a_reordered_total_cannot_drop_a_recorded_cache_write() {
     let calls = calls(&mapped);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tokens.cache_write_5m, Some(200));
+}
+
+#[test]
+fn a_reordered_total_cannot_split_off_recorded_reasoning() {
+    // The last response lost the reasoning field, but the total and the record agree.
+    let mut last = FIRST.usage();
+    last.as_object_mut()
+        .expect("counts")
+        .remove("reasoning_output_tokens");
+    let total = usage_line(5, &FIRST.usage(), &last);
+    let mapped = normalize(&without_records("0.180.0", vec![total, first_record()]));
+    let [call] = calls(&mapped)[..] else {
+        panic!("one call")
+    };
+    assert_eq!(Counts::of(call), FIRST);
+}
+
+#[test]
+fn a_copied_record_after_a_forks_own_settings_counts_once() {
+    let original = [
+        meta(0, "0.180.0", PARENT, None),
+        output(),
+        token_count(5, FIRST, FIRST),
+        record_of(PARENT, "resp-1"),
+    ];
+    // The fork's own settings were written again ahead of its copied lines.
+    let settings = json!({"type": "thread_settings_applied", "thread_id": THREAD,
+        "thread_settings": {"model": MODEL_NAME}});
+    let fork = [
+        meta(0, "0.180.0", THREAD, Some(PARENT)),
+        event(0, &settings),
+        meta(0, "0.180.0", PARENT, None),
+        record_of(PARENT, "resp-1"),
+        event(0, &settings),
+        record_of(THREAD, "resp-2"),
+    ];
+    let mut records = records(PARENT, &original);
+    records.extend(self::records(THREAD, &fork));
+    let mapped = normalize(&records);
+    let sessions: Vec<_> = calls(&mapped)
+        .iter()
+        .map(|call| call.step.session_id)
+        .collect();
+    assert_eq!(sessions, [PARENT, THREAD].map(|id| session_id(&native(id))));
+}
+
+#[test]
+fn a_copied_record_in_a_fork_that_lost_every_header_counts_once() {
+    let original = [
+        meta(0, "0.180.0", PARENT, None),
+        output(),
+        token_count(5, FIRST, FIRST),
+        record_of(PARENT, "resp-1"),
+    ];
+    // Only the file's name still says whose rollout this is.
+    let fork = [record_of(PARENT, "resp-1"), record_of(THREAD, "resp-2")];
+    let mut records = records(PARENT, &original);
+    records.extend(self::records(THREAD, &fork));
+    let mapped = normalize(&records);
+    let sessions: Vec<_> = calls(&mapped)
+        .iter()
+        .map(|call| call.step.session_id)
+        .collect();
+    assert_eq!(sessions, [PARENT, THREAD].map(|id| session_id(&native(id))));
+    // A header that names the records' thread says more than the name of the file.
+    let renamed = self::records(THREAD, &original);
+    assert_eq!(calls(&normalize(&renamed)).len(), 1);
+}
+
+#[test]
+fn a_record_counts_when_the_total_ahead_of_it_is_unreadable() {
+    let total = token_count(5, FIRST, FIRST);
+    let damaged = [
+        // A piece lost between two totals leaves one line with both lines' limits.
+        total.replacen(
+            r#""rate_limits":"#,
+            r#""rate_limits":null,"rate_limits":"#,
+            1,
+        ),
+        total.replacen("2000-01-01T", "2000-01-x1T", 1),
+    ];
+    for line in damaged {
+        assert_ne!(line, total);
+        let lines = [
+            meta(0, "0.180.0", THREAD, None),
+            output(),
+            line,
+            first_record(),
+        ];
+        let mapped = normalize(&records(THREAD, &lines));
+        let [call] = calls(&mapped)[..] else {
+            panic!("one call")
+        };
+        assert_eq!(Counts::of(call), FIRST);
+        assert_eq!(call.header.event_id, call_id(&native("resp-1")).into());
+    }
 }
 
 #[test]

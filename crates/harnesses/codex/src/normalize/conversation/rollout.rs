@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
-    MapOutcome, MappedRows, Normalizer, RawInput, RawRecord, RawSignal, RowContext, RuleName,
-    SkipRule, SkippedRecord, envelope, message_template,
+    MapOutcome, MappedRows, Normalizer, RawInput, RawLog, RawRecord, RawSignal, RowContext,
+    RuleName, SkipRule, SkippedRecord, envelope, message_template,
 };
 use scry_schema::{
     CompactionRow, ContentMessageRow, CoreRow, CoreTable, Entrypoint, ErrorClass, ErrorRow,
@@ -28,7 +28,7 @@ use super::{
     speed_of, stamped, turn_id,
 };
 use crate::capture::{
-    COMPACTION_RESPONSE_ID, COPIED_FROM, Change, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW,
+    COMPACTION_RESPONSE_ID, Change, EFFORT, FORK_THREAD, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW,
     INHERITED_BY, INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID,
     UNNAMED_CALL, USAGE_RECORDS, difference, ids, is_past_a_call, release_of, thread_of,
 };
@@ -614,15 +614,10 @@ impl Normalizer for RolloutNormalizer {
             (Item::EventMsg(Event::TokenCount { info, rate_limits }), _) => {
                 return line.token_count(thread, info, rate_limits);
             }
-            // A clock set back before a fork makes the copied turns look like its own, but their
-            // records still name the original, whose rollout may key the call on its total.
+            // A set-back clock or a moved line can end a fork's copy early, but a copied record still
+            // names the original, whose rollout may key the call on its total.
             (Item::TokenUsageRecord(record), _)
-                if stamped(raw, &COPIED_FROM).is_some()
-                    && log
-                        .attributes
-                        .get(envelope::FILE)
-                        .and_then(|path| thread_of(path))
-                        .is_some_and(|holder| holder != record.thread_id) =>
+                if fork_thread(raw, log).is_some_and(|fork| fork != record.thread_id) =>
             {
                 return MapOutcome::Skipped(COPIED_HISTORY);
             }
@@ -678,6 +673,22 @@ fn parse_line(raw: &RawRecord, body: &str) -> Result<(Stamp, Item), MapOutcome> 
         return Err(MapOutcome::Skipped(COPIED_HISTORY));
     }
     Ok((stamp, item))
+}
+
+/// The thread of a rollout that can hold another's records: a fork's by its first line, or the one
+/// in the file's name when no header is left to tell.
+fn fork_thread(raw: &RawRecord, log: &RawLog) -> Option<NativeId> {
+    match stamped(raw, &FORK_THREAD) {
+        Some(fork) => fork.parse().ok(),
+        None if raw.harness_version.is_none() => thread_of(log.attributes.get(envelope::FILE)?),
+        None => None,
+    }
+}
+
+/// Whether a line of a kind this module reads parses here.
+pub(crate) fn is_readable(line: &[u8]) -> bool {
+    let body = String::from_utf8_lossy(line);
+    serde_json::from_str::<Stamp>(&body).is_ok() && serde_json::from_str::<Item>(&body).is_ok()
 }
 
 /// Whether `body` is the `session_meta` line of thread `thread`, read from its `type` and
@@ -879,10 +890,10 @@ impl TokenInfo {
             Change::Damage(rise) => return vec![rest_of(rise, UsageSource::WorkedOut)],
         };
         let last_counts = last.usage.counts();
-        // A cache write is part of input. If the adjacent record confirms this total
-        // and the last response lost only that field, no other request can own it.
-        if let Some([0, 0, writes, 0, 0]) = difference(rise, last_counts)
-            && writes > 0
+        // A cache write is part of input, and reasoning of output. If the adjacent record confirms
+        // this total and the last response lost only those fields, no other request can own them.
+        if let Some([0, 0, _, 0, _]) = difference(rise, last_counts)
+            && rise != last_counts
             && stamped(raw, &crate::capture::COUNTED_RESPONSE).is_some()
         {
             return vec![CountedUsage {
