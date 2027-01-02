@@ -665,6 +665,38 @@ async fn a_second_server_waits_for_the_first_servers_replay_pass() {
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_stalled_rewrite_fails_the_wait_without_starting_a_delete() {
+    let r = Replaying::new("compact-stalled").await;
+    let (v1, runner, partition) = session_replayed(&r).await;
+    r.stores
+        .clickhouse
+        .submit_rewrite(&partition, PartitionRewrite::ApplyDeletedMask)
+        .await
+        .expect("submits a rewrite while merges are stopped");
+    r.start_session(&v1, "a").await;
+    let mut pass = std::pin::pin!(runner.pass(&r.stores));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut pass)
+            .await
+            .is_err()
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(1)).await;
+    tokio::time::resume();
+    let failed = tokio::time::timeout(Duration::from_secs(5), pass).await;
+    assert!(
+        matches!(failed, Ok(Err(replay::ReplayError::WaitForRowRemovals(_)))),
+        "{failed:?}"
+    );
+    set_merges(&r, "START", &[partition.table.as_str()]).await;
+    assert_eq!(
+        runner.pass(&r.stores).await.expect("retries"),
+        Progress::Advanced
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_run_waits_for_a_pending_rewrite_that_removes_rows() {
     let r = Replaying::new("compact-run").await;
     let (v1, runner, partition) = session_replayed(&r).await;

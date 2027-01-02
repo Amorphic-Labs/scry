@@ -35,6 +35,9 @@ pub(crate) enum Progress {
 /// within a pass.
 #[derive(Debug, Error)]
 pub(crate) enum PassError {
+    /// A pending mutation prevented the settle pass's delete.
+    #[error("cannot wait for the mutations that remove rows")]
+    WaitForRowRemovals(#[source] ClickHouseError),
     #[error("cannot join the stored call copies")]
     JoinCopies(#[source] crate::counter::CopyError),
     /// Reading the source tables' heads failed.

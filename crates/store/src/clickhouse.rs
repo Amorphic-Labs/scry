@@ -927,6 +927,9 @@ pub struct SessionRule<'a> {
 /// A [`ClickHouse::store_sessions`] that failed, named for the step that failed.
 #[derive(Debug, Error)]
 pub enum StoreSessionsError {
+    /// A mutation on the table prevented safe deletion of the superseded batches.
+    #[error("cannot wait for the mutations that remove rows")]
+    WaitForRowRemovals(#[source] ClickHouseError),
     /// Inserting the sessions' rows failed; no header landed.
     #[error("cannot insert the sessions' rows")]
     Rows(#[source] ClickHouseError),
@@ -2541,7 +2544,7 @@ impl ClickHouse {
 
         self.wait_for_row_removals(Some(table))
             .await
-            .map_err(StoreSessionsError::DeleteSuperseded)?;
+            .map_err(StoreSessionsError::WaitForRowRemovals)?;
         // The sessions share one generation, so one bound covers them all; the set the rule read
         // lets the key pick their granules.
         let sql = format!(
@@ -3315,16 +3318,19 @@ impl ClickHouse {
     /// that moved up to those places in the rewritten part, which the delete never matched
     /// (`MutateTask.cpp`: `getColumnsForNewDataPart` adds no `_block_offset` to a part written by
     /// an insert). Applying patch parts only marks rows, so it moves none. A failing mutation is
-    /// an error.
+    /// an error. A stalled mutation fails the pass after one minute so the next pass can retry
+    /// without leaving a lock held indefinitely.
     pub async fn wait_for_row_removals(
         &self,
         table: Option<PurgedTable>,
     ) -> Result<(), ClickHouseError> {
-        self.wait_for_mutations_except(&[], |pending| {
+        let wait = self.wait_for_mutations_except(&[], |pending| {
             table.is_none_or(|table| pending.table == table.as_str())
                 && !pending.command.starts_with("(APPLY PATCHES ")
-        })
-        .await
+        });
+        tokio::time::timeout(ATTEMPT_TIMEOUT, wait)
+            .await
+            .map_err(|error| self.error(error))?
     }
 
     /// Waits until `system.mutations` reports none of the database's mutations that `is_awaited`
