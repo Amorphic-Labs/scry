@@ -202,6 +202,11 @@ impl RecordSecrets {
         *secrets = masked.into();
     }
 
+    /// Whether [`Self::mask_label`] would mask any part of `text`.
+    pub fn would_mask(&self, text: &str) -> bool {
+        !self.runs(text).is_empty()
+    }
+
     /// Masks the runs [`Self::mask`] would in `label`, a text whose row keeps no secrets, such as a
     /// session's title. Each becomes `[secret:<rule>]`, with no index, since nothing reveals it.
     pub fn mask_label<L: AsRef<str> + From<String>>(&self, label: &mut L) {

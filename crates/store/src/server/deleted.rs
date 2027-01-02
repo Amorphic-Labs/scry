@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use clickhouse::Row;
 use clickhouse::query::Query;
-use scry_schema::{CALL_LINE_TABLE, HarnessKind, SessionId, TenantId};
+use scry_schema::{CALL_LINE_TABLE, CoreTable, HarnessKind, SessionId, TenantId};
 use serde::Deserialize;
 
 use crate::clickhouse::rows::id;
@@ -66,16 +66,22 @@ impl ClickHouse {
         .await
     }
 
-    /// Those of `tenant`'s `sessions` with a stored call line, which keeps their usage in the
-    /// totals.
-    pub async fn read_sessions_with_call_lines(
+    /// Sessions with stored usage, including forks that hold only copies.
+    pub async fn read_sessions_with_usage(
         &self,
         tenant: TenantId,
         sessions: &[SessionId],
     ) -> Result<BTreeSet<SessionId>, ClickHouseError> {
+        let select = |table| {
+            format!(
+                "SELECT session_id AS session FROM {table} \
+                 WHERE tenant_id = {{tenant:UUID}} AND session_id IN {SESSIONS}"
+            )
+        };
         let sql = format!(
-            "SELECT DISTINCT session_id AS session FROM {CALL_LINE_TABLE} \
-             WHERE tenant_id = {{tenant:UUID}} AND session_id IN {SESSIONS} ORDER BY session"
+            "{} UNION DISTINCT {}",
+            select(CALL_LINE_TABLE),
+            select(CoreTable::CallCopy.as_str())
         );
         self.read_those_of(tenant, sessions, &sql, |query| query)
             .await

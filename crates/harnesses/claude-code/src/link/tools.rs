@@ -1059,7 +1059,7 @@ mod tests {
         assert_eq!(
             normalizers,
             [
-                ("claude-code.tools.transcript".to_owned(), 14),
+                ("claude-code.tools.transcript".to_owned(), 15),
                 ("claude-code.tools.hook".to_owned(), 4),
                 ("claude-code.tools.otel".to_owned(), 7),
             ]

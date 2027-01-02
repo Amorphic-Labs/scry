@@ -621,6 +621,7 @@ function sessionBuilder(context: BuildContext) {
             speed: model.includes("opus") && rng.chance(0.06) ? "fast" : "standard",
             billing_kind: kind,
             account: profile.isBillingKnown ? (account?.account ?? null) : null,
+            account_kind: profile.isBillingKnown && account !== undefined ? "login" : null,
             email: account?.email ?? null,
             started_by: startedBy,
             source: "recorded",

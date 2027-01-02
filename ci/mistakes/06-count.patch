@@ -1,0 +1,16 @@
+Take the earliest reading of the reply even when a later one is fuller.
+just test scry-count
+
+--- a/crates/count/src/belongs.rs
++++ b/crates/count/src/belongs.rs
+@@ -506,7 +506,7 @@
+             )
+         };
+-        let winner = best
+-            .clone()
+-            .max_by_key(rank)
++        let winner = versions
++            .iter().copied()
++            .min_by_key(rank)
+             .expect("a finite set has a maximal version");
+         if billing.disagree

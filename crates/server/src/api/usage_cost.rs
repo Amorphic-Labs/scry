@@ -12,11 +12,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use scry_count::{TokenBucket, epoch_day, price_catalog};
 use scry_feature_usage_cost::{
     self as usage_cost, ModelAliasRow, PriceRow, SessionCostRow, TreeCostRow, WorkCostRow,
     WorkGrouping,
 };
-use scry_query::{MetricDef, MetricPage, TimeRange, TokenBucket, epoch_day, price_catalog};
+use scry_query::{MetricDef, MetricPage, TimeRange};
 use scry_schema::{HostId, ModelId, Person as PersonName, PersonId, TenantId};
 use scry_store::{PostgresQueryError, ReaderPool};
 use serde::{Deserialize, Serialize};
@@ -93,17 +94,17 @@ pub(crate) enum PriceSpeed {
     Ultrafast,
 }
 
-impl From<scry_query::PriceSpeed> for PriceSpeed {
-    fn from(speed: scry_query::PriceSpeed) -> Self {
+impl From<scry_count::PriceSpeed> for PriceSpeed {
+    fn from(speed: scry_count::PriceSpeed) -> Self {
         match speed {
-            scry_query::PriceSpeed::Standard => Self::Standard,
-            scry_query::PriceSpeed::Fast => Self::Fast,
-            scry_query::PriceSpeed::Ultrafast => Self::Ultrafast,
+            scry_count::PriceSpeed::Standard => Self::Standard,
+            scry_count::PriceSpeed::Fast => Self::Fast,
+            scry_count::PriceSpeed::Ultrafast => Self::Ultrafast,
         }
     }
 }
 
-impl From<PriceSpeed> for scry_query::PriceSpeed {
+impl From<PriceSpeed> for scry_count::PriceSpeed {
     fn from(speed: PriceSpeed) -> Self {
         match speed {
             PriceSpeed::Standard => Self::Standard,
@@ -124,16 +125,16 @@ pub(crate) enum PromptTier {
     Long,
 }
 
-impl From<scry_query::PromptTier> for PromptTier {
-    fn from(tier: scry_query::PromptTier) -> Self {
+impl From<scry_count::PromptTier> for PromptTier {
+    fn from(tier: scry_count::PromptTier) -> Self {
         match tier {
-            scry_query::PromptTier::Base => Self::Base,
-            scry_query::PromptTier::Long => Self::Long,
+            scry_count::PromptTier::Base => Self::Base,
+            scry_count::PromptTier::Long => Self::Long,
         }
     }
 }
 
-impl From<PromptTier> for scry_query::PromptTier {
+impl From<PromptTier> for scry_count::PromptTier {
     fn from(tier: PromptTier) -> Self {
         match tier {
             PromptTier::Base => Self::Base,
@@ -542,6 +543,9 @@ pub(crate) async fn create_price(
         .next()
         .ok_or_else(|| Problem::new(ProblemKind::Internal))?;
     app.pending_reprice.mark();
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.prices_changed();
+    }
     let price = Price::from(row);
     Ok(created("/api/v0/prices", price.id, price))
 }
@@ -655,6 +659,9 @@ pub(crate) async fn create_model_alias(
         .next()
         .ok_or_else(|| Problem::new(ProblemKind::Internal))?;
     app.pending_reprice.mark();
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.prices_changed();
+    }
     let mapping = ModelAlias::from(row);
     Ok(created("/api/v0/model-aliases", mapping.id, mapping))
 }
@@ -901,6 +908,9 @@ pub(crate) async fn create_person(
         )
         .await
         .map_err(Problem::internal)?;
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.identities_changed();
+    }
     let person = read_person(&app, tenant, person_id).await?;
     Ok((
         StatusCode::CREATED,
@@ -967,6 +977,9 @@ pub(crate) async fn put_person(
     if found == 0 {
         return Err(Problem::new(ProblemKind::NotFound));
     }
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.identities_changed();
+    }
     Ok(Json(read_person(&app, tenant, person_id).await?))
 }
 
@@ -997,6 +1010,9 @@ pub(crate) async fn delete_person(
         .map_err(Problem::internal)?;
     if deleted == 0 {
         return Err(Problem::new(ProblemKind::NotFound));
+    }
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.identities_changed();
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1069,6 +1085,9 @@ pub(crate) async fn put_shared_accounts(
         .execute(tenant, &usage_cost::put_shared_accounts(&accounts))
         .await
         .map_err(Problem::internal)?;
+    if let Some(counter) = app.counters.get(tenant) {
+        counter.identities_changed();
+    }
     Ok(Json(SharedAccounts { accounts }))
 }
 
@@ -1898,7 +1917,7 @@ pub(crate) async fn usage_figures(
 
 #[cfg(test)]
 mod tests {
-    use scry_query::TokenBucket;
+    use scry_count::TokenBucket;
 
     use super::*;
 
@@ -2030,16 +2049,16 @@ mod tests {
             assert_eq!(TokenBucket::from(PriceBucket::from(bucket)), bucket);
         }
         for speed in [
-            scry_query::PriceSpeed::Standard,
-            scry_query::PriceSpeed::Fast,
-            scry_query::PriceSpeed::Ultrafast,
+            scry_count::PriceSpeed::Standard,
+            scry_count::PriceSpeed::Fast,
+            scry_count::PriceSpeed::Ultrafast,
         ] {
             assert_eq!(wire(PriceSpeed::from(speed)), speed.as_str());
-            assert_eq!(scry_query::PriceSpeed::from(PriceSpeed::from(speed)), speed);
+            assert_eq!(scry_count::PriceSpeed::from(PriceSpeed::from(speed)), speed);
         }
-        for tier in [scry_query::PromptTier::Base, scry_query::PromptTier::Long] {
+        for tier in [scry_count::PromptTier::Base, scry_count::PromptTier::Long] {
             assert_eq!(wire(PromptTier::from(tier)), tier.as_str());
-            assert_eq!(scry_query::PromptTier::from(PromptTier::from(tier)), tier);
+            assert_eq!(scry_count::PromptTier::from(PromptTier::from(tier)), tier);
         }
         for &kind in scry_schema::IdentityKind::ALL {
             assert_eq!(wire(IdentityKind::from(kind)), kind.as_str());

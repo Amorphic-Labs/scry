@@ -96,8 +96,11 @@ async fn normalize_and_settle(linking: &Linking) {
         .expect("an unbounded read fits")
         .records;
     let harness = scry_harness_claude_code::ClaudeCode::default();
-    let normalizers: Vec<Arc<dyn Normalizer>> =
-        harness.normalizers().into_iter().map(Arc::from).collect();
+    let normalizers: Vec<Arc<dyn Normalizer>> = harness
+        .storage_normalizers()
+        .into_iter()
+        .map(Arc::from)
+        .collect();
     let mapped = MappedRange::from_records(
         &normalizers,
         Some(&harness),

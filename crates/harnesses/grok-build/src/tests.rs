@@ -90,6 +90,31 @@ fn a_report_of_an_unreadable_sdk_store_counts_as_a_malformed_run() {
 }
 
 #[test]
+fn fixed_updates_keep_turn_totals_without_inventing_requests() {
+    let readers = GrokBuild.normalizers();
+    for index in 1..=5 {
+        let text = fs::read_to_string(format!(
+            "../../known-totals/tests/corpus/grok-build/{index}.jsonl"
+        ))
+        .expect("fixed updates");
+        let mut ctx = FileContext::default();
+        let mut turns = std::collections::BTreeSet::new();
+        for line in text.lines() {
+            let raw = update(&mut ctx, line);
+            assert_eq!(test_util::outcome(&readers, &raw), RecordOutcome::Mapped);
+            for row in test_util::rows(&readers, &raw) {
+                assert!(!matches!(row, CoreRow::LlmCall(_)));
+                if let CoreRow::TurnEnd(end) = row {
+                    assert!(end.header.attributes.contains_key("grok-build.model_calls"));
+                    assert!(turns.insert(end.turn_id));
+                }
+            }
+        }
+        assert_eq!(turns.len(), index);
+    }
+}
+
+#[test]
 fn only_request_events_count_usage_and_they_join_by_index() {
     let readers = GrokBuild.normalizers();
     let mut ctx = FileContext::default();
@@ -124,6 +149,31 @@ fn only_request_events_count_usage_and_they_join_by_index() {
     assert_eq!(call.tokens.output, Some(20));
     assert_eq!(call.output_reasoning, Some(7));
     assert_eq!(call.step.start_time.timestamp_millis(), 1_767_225_601_500);
+    let copies: Vec<_> = records
+        .iter()
+        .flat_map(|raw| {
+            GrokBuild
+                .call_streams()
+                .iter()
+                .filter(|s| s.stream == raw.stream.as_str())
+                .flat_map(|s| (s.read)(raw).expect("a fixture record"))
+        })
+        .filter_map(|line| match line.holds {
+            scry_count::Held::Model(call) => {
+                Some((call.id.event(), line.at, call.tokens, call.reasoning))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        copies,
+        [(
+            call.header.event_id,
+            call.step.start_time,
+            Some(scry_count::Tokens([20, 100, 0, 0, 20, 5])),
+            7
+        )]
+    );
     assert!(rows.iter().any(|r| matches!(r, CoreRow::TurnEnd(end) if end.turn_id == call.step.turn_id && end.header.attributes["grok-build.input_tokens"] == "265")));
     assert!(rows.iter().any(|r| matches!(r, CoreRow::LlmCallOtel(facet) if facet.header.event_id == call.header.event_id && facet.cost_reported_nano_usd == Some(34_000))));
     assert!(rows.iter().any(|r| matches!(r, CoreRow::TurnEnd(end) if end.header.attributes.get("grok-build.input_tokens").is_some_and(|count| count == "500"))));
@@ -313,6 +363,7 @@ proptest! {
         let mut ctx = FileContext::default();
         let readers = GrokBuild.normalizers();
         for record in [update(&mut ctx, &body), raw(SDK, &body), event("grok_code.api_request", &[("duration_ms", &body)])] {
+            for stream in GrokBuild.call_streams(){let _=(stream.read)(&record);}
             let _ = GrokBuild.ids(&record);
             let _ = test_util::rows(&readers, &record);
         }
@@ -339,6 +390,62 @@ async fn detection_finds_the_first_dotted_number_its_binary_prints() {
         Install::Found {
             binary,
             version: Some("0.1.2".parse().expect("a valid version")),
+        }
+    );
+}
+
+#[test]
+fn a_tool_time_outside_nanoseconds_cannot_enter_a_call_list() {
+    let raw = update(
+        &mut FileContext::default(),
+        r#"{"timestamp":16725225600,"params":{"sessionId":"example","update":{"sessionUpdate":"tool_call","toolCallId":"one"}}}"#,
+    );
+    assert!((calls::STREAMS[0].read)(&raw).is_err());
+}
+
+#[test]
+fn a_request_across_midnight_counts_on_the_day_it_started() {
+    let raw = event("grok_code.api_request", &[("duration_ms", "3000")]);
+    let lines = (calls::STREAMS[1].read)(&raw).expect("usage");
+    let rows = test_util::rows(&GrokBuild.normalizers(), &raw);
+    let start = rows.iter().find_map(|row| match row {
+        CoreRow::LlmCall(call) => Some(call.header.ts),
+        _ => None,
+    });
+    assert_eq!(Some(lines[0].at), start);
+}
+
+#[test]
+fn calls_keep_the_unknown_cache_lifetime_and_the_original_tool_id() {
+    use scry_count::{Held, Tokens};
+    let mut raw = request();
+    let RawSignal::Log(log) = &mut raw.signal else {
+        unreachable!()
+    };
+    log.attributes.insert("duration_ms".into(), "bad".into());
+    let lines = (calls::STREAMS[1].read)(&raw).expect("usage");
+    let Held::Model(call) = &lines[0].holds else {
+        panic!("model")
+    };
+    assert_eq!(call.tokens, Some(Tokens([20, 100, 0, 0, 20, 5])));
+    assert_eq!(call.reasoning, 7);
+    let original = "00000000-0000-0000-0000-000000000001";
+    let read = |session: &str| {
+        let body = serde_json::json!({"timestamp":21,"params":{"sessionId":session,"_meta":{"eventId":format!("{original}-2")},"update":{"sessionUpdate":"tool_call","toolCallId":"tool"}}});
+        (calls::STREAMS[0].read)(&update(&mut FileContext::default(), &body.to_string()))
+            .expect("tool")
+    };
+    let own = read(original);
+    let copy = read("child");
+    let Held::Tool { id, .. } = own[0].holds else {
+        panic!("tool")
+    };
+    assert_eq!(copy[0].holds, Held::Parent(own[0].session));
+    assert_eq!(
+        copy[1].holds,
+        Held::Tool {
+            id,
+            is_copied: true
         }
     );
 }

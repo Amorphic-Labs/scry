@@ -2,10 +2,11 @@
 //! each includes this file with `#[path]`.
 
 use chrono::{DateTime, Utc};
+use scry_count::{PriceCatalog, price_catalog};
 use scry_feature_usage_cost::{model_rule_statement, seed_statements};
 use scry_query::{
-    CompiledQuery, MetricDef, PriceCatalog, TenantCondition, TimeRange, price_catalog,
-    priced_call_lines_sql, sessions_in_range_sql, ts_in_range_sql,
+    CompiledQuery, MetricDef, TenantCondition, TimeRange, priced_call_lines_sql,
+    sessions_in_range_sql, ts_in_range_sql,
 };
 use scry_schema::{MigrationSet, TenantId};
 use scry_store::test_util::{HttpClickHouse, postgres_config, site_tenant};
@@ -50,7 +51,7 @@ pub(crate) fn lines(
     start: &str,
     end: &str,
 ) -> Vec<String> {
-    ch.store_call_lines(tenant);
+    store_checked(ch, tenant);
     let reader = ch.reading(tenant);
     // The shared lines name the line's model `model` and the call's `call_model`, which the view
     // names `line_model` and `model`.
@@ -137,4 +138,159 @@ pub(crate) fn reload_prices(ch: &HttpClickHouse) {
     ] {
         ch.run(&format!("SYSTEM RELOAD DICTIONARY {dictionary}"), &[]);
     }
+}
+
+#[derive(serde::Deserialize)]
+struct Usage {
+    day: chrono::NaiveDate,
+    line_model: String,
+    #[serde(rename = "speed_read")]
+    speed: Option<scry_schema::Speed>,
+    service_tier: String,
+    region: String,
+    source: scry_schema::UsageSource,
+    counts: [Option<u32>; 6],
+    priced_model: String,
+    prompt_tier: scry_count::PromptTier,
+    context_window_tokens: Option<u64>,
+    prices: [Option<u64>; 5],
+    cost_estimated_nano_usd: Option<u64>,
+}
+
+/// Compare each line before a metric groups it, including calls outside the requested range.
+pub(crate) fn store_checked(ch: &HttpClickHouse, tenant: TenantId) {
+    use scry_count::{Cost, PricedCallKey, PromptTier, Rates, Tokens};
+
+    ch.store_call_lines(tenant);
+    let query = CompiledQuery::<Usage>::over(
+        TimeRange::new(at("1970-01-01T00:00:00Z"), at("2100-01-01T00:00:00Z"))
+            .expect("valid range"),
+        "SELECT toDate(ts) AS day, line_model, nullIf(speed, '') AS speed_read, service_tier, region, source, \
+            [input_uncached, cache_read, cache_write_5m, cache_write_1h, output, cache_write_unspecified] AS counts, \
+            priced_model, prompt_tier, context_window_tokens, cost_estimated_nano_usd, \
+            [price_input_uncached_nano_usd_per_mtok, price_cache_read_nano_usd_per_mtok, \
+             price_cache_write_5m_nano_usd_per_mtok, price_cache_write_1h_nano_usd_per_mtok, \
+             price_output_nano_usd_per_mtok] AS prices FROM llm_usage_lines",
+        Vec::new(),
+    );
+    let book = stored_prices(ch);
+    for line in ch.reading(tenant).fetch_rows(&query) {
+        let tokens = Tokens(line.counts.map(Option::unwrap_or_default));
+        let key = PricedCallKey {
+            model: &line.line_model,
+            speed: line.speed,
+            service_tier: &line.service_tier,
+            region: &line.region,
+            source: line.source,
+            prompt_tokens: tokens.prompt(),
+        };
+        let rates = book.rates(key, line.day).unwrap_or(Rates {
+            model: &line.line_model,
+            tier: PromptTier::Base,
+            window: None,
+            prices: [None; 5],
+        });
+        assert_eq!(
+            rates,
+            Rates {
+                model: &line.priced_model,
+                tier: line.prompt_tier,
+                window: line.context_window_tokens,
+                prices: line.prices,
+            },
+            "{key:?} on {}",
+            line.day
+        );
+        let cost = line.counts[..5]
+            .iter()
+            .any(Option::is_some)
+            .then(|| rates.cost(tokens))
+            .flatten();
+        assert_eq!(
+            cost.map(Cost::nano_usd),
+            line.cost_estimated_nano_usd.map(u128::from),
+            "{key:?} on {}",
+            line.day
+        );
+    }
+}
+
+/// Read the rows of this database, never SQL's choice of a rate for a call.
+/// A test can seed only a few models, or no prices at all.
+fn stored_prices(ch: &HttpClickHouse) -> scry_count::PriceBook {
+    use scry_count::{CatalogPrice, PriceBook, PriceEntry, PriceKind, PriceRow};
+
+    #[derive(serde::Deserialize)]
+    struct Rate {
+        model: Box<str>,
+        #[serde(flatten)]
+        price: CatalogPrice,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Size {
+        model: Box<str>,
+        range_start: chrono::NaiveDate,
+        context_window_tokens: Option<u64>,
+        long_prompt_above_tokens: Option<u64>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Mapping {
+        alias: Box<str>,
+        range_start: chrono::NaiveDate,
+        model: Box<str>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Rule {
+        pattern: String,
+        model: String,
+    }
+    let rules = ch.fetch_rows(&CompiledQuery::<Rule>::new(
+        "SELECT pattern, model FROM dict_model_rules ORDER BY position",
+        Vec::new(),
+    ));
+    let rates = ch.fetch_rows(&CompiledQuery::<Rate>::new(
+        "SELECT model, bucket, speed, service_tier, region, prompt_tier, range_start AS effective_from, \
+         nano_usd_per_mtok FROM dict_prices", Vec::new()));
+    let sizes = ch.fetch_rows(&CompiledQuery::<Size>::new(
+        "SELECT * FROM dict_models",
+        Vec::new(),
+    ));
+    let aliases = ch.fetch_rows(&CompiledQuery::<Mapping>::new(
+        "SELECT * FROM dict_model_aliases",
+        Vec::new(),
+    ));
+    let mut entries = Vec::new();
+    for rate in rates {
+        entries.push(PriceEntry {
+            kind: PriceKind::Change,
+            model: rate.model,
+            row: PriceRow::Rate(rate.price),
+        });
+    }
+    for size in sizes {
+        entries.push(PriceEntry {
+            kind: PriceKind::Change,
+            model: size.model,
+            row: PriceRow::Size {
+                from: size.range_start,
+                window: size.context_window_tokens,
+                long_above: size.long_prompt_above_tokens,
+            },
+        });
+    }
+    for alias in aliases {
+        entries.push(PriceEntry {
+            kind: PriceKind::Change,
+            model: alias.alias,
+            row: PriceRow::Alias {
+                from: alias.range_start,
+                target: alias.model,
+            },
+        });
+    }
+    PriceBook::from_rules(rules.iter().map(|r| (r.pattern.as_str(), r.model.as_str())))
+        .with(entries)
 }

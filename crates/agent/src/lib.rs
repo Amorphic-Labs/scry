@@ -38,6 +38,7 @@ mod states;
 pub use states::{LiveSession, SessionStates, StateTable};
 mod stored_text;
 mod tail;
+pub use tail::{HistoryFile, HistoryFiles, HistoryLine, HistoryPosition, HistoryRead};
 mod withheld;
 
 #[cfg(test)]

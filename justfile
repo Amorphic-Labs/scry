@@ -205,7 +205,7 @@ web-check:
     ../deploy/third-party-licenses.sh web >/dev/null
     vp run @scry/api#generate >/dev/null && test -z "$(git status --porcelain -- packages/api/src/generated)" || { echo "the generated client is stale: run just openapi"; exit 1; }
     pnpm exec tsrs -p packages/api/tsconfig.json
-    LC_ALL=en_US.UTF-8 vp test run --passWithNoTests
+    LC_ALL=en_US.UTF-8 vp test run --passWithNoTests ${CI:+--reporter=default --reporter=junit --outputFile.junit=tests.xml}
 
 # Load every route in Chromium on the synthetic data sets at phone, laptop and desktop widths, as
 # CI's browser job does, against the static build. The first run downloads Chromium's headless shell
@@ -214,7 +214,7 @@ web-check:
 web-browser shard='1/1':
     pnpm exec playwright install ${CI:+--with-deps} --only-shell chromium
     pnpm run build
-    if command -v portless >/dev/null; then portless run --name scry-browser pnpm exec playwright test --shard={{quote(shard)}}; else pnpm exec playwright test --shard={{quote(shard)}}; fi
+    if command -v portless >/dev/null; then portless run --name scry-browser pnpm exec playwright test --shard={{quote(shard)}}; else PLAYWRIGHT_JUNIT_OUTPUT_FILE="$PWD/tests.xml" LD_PRELOAD="${BROWSER_CLOCK:-}" pnpm exec playwright test --shard={{quote(shard)}} --reporter=list,github,junit ${SHUFFLE_SEED:+--shuffle="$SHUFFLE_SEED"}; fi
 
 # Apply formatter and lint autofixes. Leftover warnings must not block fixes; rust-check denies them.
 fix: fix-web
@@ -252,14 +252,35 @@ test-int crate: services-up sweep-leftover-databases
 test-int-all *crates: services-up sweep-leftover-databases
     set -a; . "{{dev_dir}}/secrets.env"; set +a; export SCRY_WORKTREE="$(basename "$PWD")"; \
     packages=(--workspace); crates="{{crates}}"; [ -z "$crates" ] || { packages=(); for crate in $crates; do packages+=(-p "$crate"); done; }; \
-    cargo nextest run --locked "${packages[@]}" --run-ignored only --no-tests=pass --no-fail-fast -E 'not binary(e2e)'; \
+    cargo nextest run ${SHUFFLE_CONFIG:+--config-file "$SHUFFLE_CONFIG"} --locked "${packages[@]}" --run-ignored only --no-tests=pass --no-fail-fast -E 'not binary(e2e)'; \
     [ -n "$crates" ] || just test-data-health
 
 # The end-to-end test and the `scry up` smoke test: each runs `scry up` as a worktree of its own
 # (`<slug>-e2e`, `<slug>-smoke`) against the dev stores, and deletes its data at the end.
 # Run the end-to-end tests.
 test-e2e: services-up sweep-leftover-databases
-    set -a; . "{{dev_dir}}/secrets.env"; set +a; SCRY_WORKTREE="$(basename "$PWD")" cargo nextest run --locked -p scry-cli --test e2e --run-ignored only
+    set -a; . "{{dev_dir}}/secrets.env"; set +a; SCRY_WORKTREE="$(basename "$PWD")" cargo nextest run ${SHUFFLE_CONFIG:+--config-file "$SHUFFLE_CONFIG"} --locked -p scry-cli --test e2e --run-ignored only
+
+# A fresh GitHub runner per release: restore uses the install's own volumes.
+test-upgrade tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    test "${GITHUB_ACTIONS:-}" = true
+    tag={{quote(tag)}}
+    digest="$(awk -v tag="$tag" '$1 == tag { print $2 }' tools/upgrade-releases.tsv)"
+    [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+    mkdir -p .context
+    export XDG_STATE_HOME="$PWD/.context/state"
+    archive=scry-x86_64-unknown-linux-musl.tar.gz
+    curl -fsSL --max-time 120 "https://github.com/Amorphic-Labs/scry/releases/download/$tag/$archive" -o ".context/$archive"
+    printf '%s  %s\n' "$digest" ".context/$archive" | sha256sum -c -
+    tar -xzf ".context/$archive" -C .context scry
+    git fetch -q --depth 1 --no-tags origin "refs/tags/$tag"
+    git diff --name-only --diff-filter=A FETCH_HEAD HEAD -- 'crates/**/migrations/*.sql' 'crates/store/migrations/**/*.sql' >.context/migrations
+    (cd web/apps/app && pnpm run build && pnpm exec playwright install --with-deps --only-shell chromium)
+    cargo build --locked -p scry-cli --bin scry --example upgrade-history
+    just services-up
+    node tools/upgrade.mjs "$tag"
 
 # Start the dev stores: ClickHouse and Postgres for every worktree and test, apart from the
 # install's (compose project `scry-dev`, on their own ports, network and volumes), creating their
@@ -339,6 +360,10 @@ openapi:
     cd web && vp run @scry/api#generate
     just fix-web
 
+# Count on two processors and enforce the weekly time and size limits.
+count-budget:
+    SCRY_COUNT_STRICT=1 taskset -c 0,1 cargo test --release --locked -p scry-count --lib seven_hundred_thousand_calls_fit_the_budget -- --nocapture
+
 # Write the server's catalogs (metrics, SQL schema, built-in monitors, seed prices, pipeline) to
 # web/apps/app/dev-data/catalog/, which the dev server's synthetic data reads. The same test, run
 # without the variable by `test-int scry-server` and CI's stores job, fails when they are stale.
@@ -346,6 +371,10 @@ openapi:
 dev-catalog: services-up sweep-leftover-databases
     set -a; . "{{dev_dir}}/secrets.env"; set +a; SCRY_WORKTREE="$(basename "$PWD")" SCRY_WRITE_DEV_CATALOG=1 cargo nextest run --locked -p scry-server --run-ignored only -E 'test(the_dev_catalog_is_what_the_server_answers)'
     just fix-web
+
+# Merge the price sources into the catalog embedded in the binary.
+prices:
+    SCRY_WRITE_PRICES=1 cargo test --locked -p scry-count --lib the_bundled_prices_are_current
 
 # Two public lists against this checkout's catalog. Models released before September 2026 that scry
 # doesn't price are old or never met in an agent, so they aren't listed.
@@ -356,9 +385,14 @@ check-prices:
     lists="$(mktemp -d)"; trap 'rm -rf "$lists"' EXIT
     curl -fsSL --max-time 60 --retry 3 --retry-max-time 180 -o "$lists/models.json" https://models.dev/api.json
     curl -fsSL --max-time 60 --retry 3 --retry-max-time 180 -o "$lists/litellm.json" https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
-    report="$(jq -nr --slurpfile prices web/apps/app/dev-data/catalog/prices.json --arg today "$(date -u +%F)" \
-        --arg settled "$(date -u -d '3 days ago' +%F)" --arg since 2026-09-01 -f .github/check-prices.jq "$lists/models.json" "$lists/litellm.json")"
-    [ -z "$report" ] || { echo "$report"; echo "Read each maker's price page, then correct crates/query/prices/supplement.toml."; exit 1; }
+    jq -nr --slurpfile prices web/apps/app/dev-data/catalog/prices.json --arg today "$(date -u +%F)" \
+        --arg settled "$(date -u -d '3 days ago' +%F)" --arg since 2026-09-01 -f .github/check-prices.jq "$lists/models.json" "$lists/litellm.json" >"$lists/report"
+    [ -s "$lists/report" ] || exit 0
+    # Only a complete comparison can trigger an issue. Keep list contents out of workflow commands.
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'differences=true\n' >>"$GITHUB_OUTPUT"; fi
+    sed 's/##\[/#%23[/g' "$lists/report"
+    echo "Read each maker's price page, then correct crates/count/prices/supplement.toml."
+    exit 1
 
 # `scry up` runs as this worktree: its own collector and ports, against its own databases in the
 # dev stores. The web app's dev server runs through Portless, which gives it a free port and

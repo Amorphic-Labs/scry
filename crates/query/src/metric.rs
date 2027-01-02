@@ -915,7 +915,7 @@ impl MetricDef {
     pub fn compile(&self, query: &MetricQuery) -> Result<CompiledMetric, CompileError> {
         let group_by = query.group_by.as_deref();
         self.check_group_by(group_by)?;
-        let bucket_bound = bucket_bound(query)?;
+        let bucket_bound = query.shape.bucket_bound(query.range)?;
         let Filtered { conditions, values } = self.filtered(&query.filters)?;
         let mut params: Vec<Param> = values
             .into_iter()
@@ -1217,29 +1217,30 @@ fn duplicate<'a>(names: impl Iterator<Item = &'a ColumnName>) -> Option<&'a Colu
     names.into_iter().find(|name| !seen.insert(*name))
 }
 
-/// The most buckets a series over the query's range holds, or `None` for totals and tables, as
-/// [`BUCKETS_MAX`] counts them. Refuses a range ClickHouse's calendar functions can't bucket
-/// without wrapping, and a series whose range holds more than [`BUCKETS_MAX`] buckets.
-fn bucket_bound(query: &MetricQuery) -> Result<Option<u32>, CompileError> {
-    let range = query.range;
-    let QueryShape::Series { bucket, .. } = &query.shape else {
-        return check_bounds(range, CALENDAR_START, CALENDAR_LATEST).map(|()| None);
-    };
+impl QueryShape {
+    /// The most buckets a series over the query's range holds, or `None` for totals and tables, as
+    /// [`BUCKETS_MAX`] counts them. Refuses a range ClickHouse's calendar functions can't bucket
+    /// without wrapping, and a series whose range holds more than [`BUCKETS_MAX`] buckets.
+    pub fn bucket_bound(&self, range: TimeRange) -> Result<Option<u32>, CompileError> {
+        let Self::Series { bucket, .. } = self else {
+            return check_bounds(range, CALENDAR_START, CALENDAR_LATEST).map(|()| None);
+        };
 
-    // A bucket starts up to its longest span, plus a margin for week alignment and zone
-    // offsets, before the range does.
-    let earliest = bucket
-        .longest()
-        .and_then(|longest| CALENDAR_START.checked_add_signed(BUCKET_MARGIN + longest))
-        .filter(|earliest| *earliest < CALENDAR_LATEST)
-        .ok_or(CompileError::BucketWiderThanCalendar)?;
-    check_bounds(range, earliest, CALENDAR_LATEST)?;
+        // A bucket starts up to its longest span, plus a margin for week alignment and zone
+        // offsets, before the range does.
+        let earliest = bucket
+            .longest()
+            .and_then(|longest| CALENDAR_START.checked_add_signed(BUCKET_MARGIN + longest))
+            .filter(|earliest| *earliest < CALENDAR_LATEST)
+            .ok_or(CompileError::BucketWiderThanCalendar)?;
+        check_bounds(range, earliest, CALENDAR_LATEST)?;
 
-    bucket
-        .count_bound(range)
-        .filter(|&buckets| buckets <= BUCKETS_MAX)
-        .map(Some)
-        .ok_or(CompileError::TooManyBuckets)
+        bucket
+            .count_bound(range)
+            .filter(|&buckets| buckets <= BUCKETS_MAX)
+            .map(Some)
+            .ok_or(CompileError::TooManyBuckets)
+    }
 }
 
 /// Refuses a range starting before `earliest` or ending after `latest`.

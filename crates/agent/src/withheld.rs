@@ -216,17 +216,21 @@ impl Sender<'_> {
                     && sessions.all(|session| listed.get(session).is_some());
             }
         };
-        let Some(session) = record_text_session(harness, &self.record) else {
-            return false;
-        };
-        let Some(deleted) = self.deleted.listed().get(session).cloned() else {
-            return false;
-        };
-        let is_resumed = match deleted.cause {
-            DeletionCause::Asked => false,
-            DeletionCause::Expired => was_written_since(harness, &self.record, deleted.deleted_at),
-        };
-        !is_resumed || !take_back(self.deleted, session)
+        // A fork's file can name a different session as the requester.
+        let owner = record_text_session(harness, &self.record);
+        let holder = harness.call_holder(&self.record);
+        [owner, holder].into_iter().flatten().any(|session| {
+            let Some(deleted) = self.deleted.listed().get(session).cloned() else {
+                return false;
+            };
+            let is_resumed = match deleted.cause {
+                DeletionCause::Asked => false,
+                DeletionCause::Expired => {
+                    was_written_since(harness, &self.record, deleted.deleted_at)
+                }
+            };
+            !is_resumed || !take_back(self.deleted, session)
+        })
     }
 }
 
@@ -408,6 +412,16 @@ mod tests {
             .iter()
             .filter_map(|record| text(record.body.as_ref()?))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_deleted_forks_copy_cannot_return_under_the_requester() {
+        let list = list(DeletionCause::Asked, SystemTime::UNIX_EPOCH);
+        let copy = r#"{"type":"assistant","timestamp":"2026-01-02T03:04:05Z","sessionId":"gone",
+            "requestSessionId":"kept","requestId":"call","uuid":"answer",
+            "message":{"model":"m","id":"msg","usage":{"output_tokens":5}}}"#;
+        assert_eq!(sent(&list, lines("/p/gone.jsonl", &[copy])).await, NONE);
+        assert_eq!(sent(&list, lines("/p/other.jsonl", &[copy])).await, NONE);
     }
 
     #[tokio::test]

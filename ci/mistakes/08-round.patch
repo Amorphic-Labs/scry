@@ -1,0 +1,12 @@
+Round each line to cents before summing its cost in nano-dollars.
+just test-int scry-feature-usage-cost
+
+--- a/crates/features/usage-cost/src/lib.rs
++++ b/crates/features/usage-cost/src/lib.rs
+@@ -314,5 +314,5 @@
+
+ /// A line's estimated cost, or zero when the estimate is unavailable.
+-const COST_ESTIMATED_SQL: &str = "ifNull(cost_estimated_nano_usd, 0)";
++const COST_ESTIMATED_SQL: &str = "round(ifNull(cost_estimated_nano_usd, 0), -7)";
+
+ /// Whether a line knows its tokens in the token bucket `column`.

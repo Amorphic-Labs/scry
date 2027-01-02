@@ -70,6 +70,30 @@ pub trait Harness: Send + Sync {
     /// [`Source`] each, which the agent runs as tasks of their own, reading under `roots`.
     fn sources(&self, roots: &Roots) -> Vec<Box<dyn Source>>;
 
+    /// Records that contribute to the session's call list, including inherited ones.
+    fn call_streams(&self) -> &'static [crate::CallStream] {
+        &[]
+    }
+
+    /// Readers used for storage and replay. Conversation and tool consumers
+    /// use their own rows without also mapping the same calls into copies.
+    fn storage_normalizers(&self) -> Vec<Box<dyn Normalizer>> {
+        crate::calls::with_calls(self.normalizers(), &self.def().kind, self.call_streams())
+    }
+
+    /// The holder when this record contributes call evidence. A copied
+    /// response can be indexed under the session that requested it.
+    fn call_holder(&self, record: &RawRecord) -> Option<SessionId> {
+        let stream = self
+            .call_streams()
+            .iter()
+            .find(|s| s.stream == record.stream.as_str())?;
+        (stream.read)(&record.readable())
+            .ok()?
+            .first()
+            .map(|line| line.session)
+    }
+
     /// The harness's normalizers.
     fn normalizers(&self) -> Vec<Box<dyn Normalizer>>;
 

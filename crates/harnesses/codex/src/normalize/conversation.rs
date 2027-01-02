@@ -6,7 +6,7 @@
 mod hook;
 mod otel;
 mod quota;
-mod rollout;
+pub(crate) mod rollout;
 pub(crate) use rollout::live::follow;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -79,13 +79,13 @@ const fn open_step(
 }
 
 /// The value of a per-file context attribute the agent stamped on `raw` (`capture::context`).
-fn stamped<'r>(raw: &'r RawRecord, key: &AttributeKey) -> Option<&'r str> {
+pub(crate) fn stamped<'r>(raw: &'r RawRecord, key: &AttributeKey) -> Option<&'r str> {
     raw.resource.get(key.as_str()).map(String::as_str)
 }
 
 /// The speed a Codex service tier or turn-cost speed means: `priority` is Fast, `default` and
 /// `flex` are standard; a value Codex hasn't been seen to use is unknown.
-fn speed_of(tier: &str) -> Option<Speed> {
+pub(crate) fn speed_of(tier: &str) -> Option<Speed> {
     match tier {
         "priority" | "fast" => Some(Speed::Fast),
         "ultrafast" => Some(Speed::Ultrafast),
@@ -98,7 +98,7 @@ fn speed_of(tier: &str) -> Option<Speed> {
 /// and output includes reasoning.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[expect(clippy::struct_field_names, reason = "the fields are Codex's own keys")]
-struct Usage {
+pub(crate) struct Usage {
     #[serde(deserialize_with = "count")]
     input_tokens: u64,
     #[serde(deserialize_with = "count")]
@@ -120,7 +120,7 @@ fn count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
 
 impl Usage {
     /// The counts in the order Codex adds them up, a missing one 0.
-    fn counts(self) -> [u64; 5] {
+    pub(crate) fn counts(self) -> [u64; 5] {
         let Self {
             input_tokens,
             cached_input_tokens,
@@ -138,7 +138,7 @@ impl Usage {
     }
 
     /// The usage that [`Self::counts`] gives `counts` of.
-    const fn of(counts: [u64; 5]) -> Self {
+    pub(crate) const fn of(counts: [u64; 5]) -> Self {
         let [
             input_tokens,
             cached_input_tokens,
@@ -156,7 +156,7 @@ impl Usage {
     }
 
     /// Whether it names a count that `model` can't have taken or written ([`is_past_a_call`]).
-    fn is_implausible(self, model: Option<&str>) -> bool {
+    pub(crate) fn is_implausible(self, model: Option<&str>) -> bool {
         is_past_a_call(self.counts(), model)
     }
 
@@ -164,7 +164,7 @@ impl Usage {
     /// capped at what input has left (`AgentsView` #2083). Codex states no cache lifetime, so
     /// writes count as OpenAI's default in-memory five-minute cache, and the one-hour bucket,
     /// which Codex doesn't have, stays null.
-    fn buckets(self) -> TokenBuckets {
+    pub(crate) fn buckets(self) -> TokenBuckets {
         let uncached = self.input_tokens.saturating_sub(self.cached_input_tokens);
         let cache_write = self.cache_write_input_tokens.min(uncached);
         TokenBuckets {

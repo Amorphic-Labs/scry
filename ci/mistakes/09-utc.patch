@@ -1,0 +1,13 @@
+Cut calendar buckets at UTC midnight even when a caller selects another zone.
+just test-int scry-query
+
+--- a/crates/query/src/metric.rs
++++ b/crates/query/src/metric.rs
+@@ -1273,5 +1273,5 @@
+-    pub fn sql_params(self, time_zone: &TimeZone) -> [Param; 3] {
++    pub fn sql_params(self, _time_zone: &TimeZone) -> [Param; 3] {
+         [
+-            param("time_zone", ParamValue::Text(time_zone.as_str().to_owned())),
++            param("time_zone", ParamValue::Text("UTC".to_owned())),
+             param("bucket_count", ParamValue::UInt32(self.count().get())),
+             param("grid_step_ns", ParamValue::Int64(grid_step_ns(self.unit()))),

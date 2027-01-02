@@ -3,11 +3,11 @@
 //! tier and region, iterations, billing kinds, people, seeding, and each metric's values. Each
 //! test makes random tenants and model ids, so tests share the worktree's test database.
 
+use scry_count::{PriceCatalog, PriceSpeed, PromptTier, TokenBucket, price_catalog};
 use scry_feature_usage_cost::{Identity, WorkGrouping, model_rule_statement, seed_statements};
 use scry_query::test_util::metric_query;
 use scry_query::{
-    CompiledQuery, Param, ParamValue, PriceCatalog, PriceSpeed, PromptTier, SpendBasis,
-    TenantCondition, TimeRange, TokenBucket, host_person_join_sql, price_catalog,
+    CompiledQuery, Param, ParamValue, SpendBasis, TenantCondition, TimeRange, host_person_join_sql,
 };
 use scry_schema::{HostId, Person, PersonId, TenantId};
 use scry_store::test_util::{
@@ -70,7 +70,7 @@ fn metric(
 ) -> Vec<String> {
     let def = metric_def(id);
     let range = TimeRange::new(at(start), at(end)).expect("a valid range");
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(ch, tenant);
     ch.reading(tenant)
         .fetch_rows(
             &def.compile(&metric_query(range, bucket, &[]))
@@ -441,7 +441,7 @@ fn a_line_carries_every_buckets_price_in_force_or_none() {
         ),
         &[],
     );
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     // The view alone carries the prices: the shared priced lines drop them once they are summed.
     let prices = lines_query(
         "ts, price_input_uncached_nano_usd_per_mtok, price_cache_read_nano_usd_per_mtok, \
@@ -2733,7 +2733,7 @@ fn the_costliest_sessions_keep_each_billing_kinds_cost_their_turns_and_top_model
     let range = TimeRange::new(at("2026-11-01T00:00:00Z"), at("2026-11-02T00:00:00Z"))
         .expect("a valid range");
     let query = scry_feature_usage_cost::costliest_sessions(range, 8, SpendBasis::Spent);
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     let rows = ch.reading(tenant).fetch(&query);
     // Each row: session, harness, title, cwd, model, turns, calls, tokens, new tokens, then
     // the included, overflow, metered and unknown costs and the unpriced lines.
@@ -2799,7 +2799,7 @@ fn the_costliest_sessions_rank_by_their_total_by_money_spent_or_by_plan_value() 
         ),
         &[],
     );
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     let range = TimeRange::new(at("2026-11-01T00:00:00Z"), at("2026-11-02T00:00:00Z"))
         .expect("a valid range");
     // Each: session, tokens, new tokens, included, metered and unknown costs.
@@ -2877,7 +2877,7 @@ fn both_costliest_lists_show_the_stored_folder_of_a_session_whose_own_row_states
     ] {
         ch.run(&insert, &[]);
     }
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     let range = TimeRange::new(at("2026-11-01T00:00:00Z"), at("2026-11-02T00:00:00Z"))
         .expect("a valid range");
     let sessions = scry_feature_usage_cost::costliest_sessions(range, 8, SpendBasis::Spent);
@@ -2926,7 +2926,7 @@ fn a_costliest_session_or_tree_stored_twice_counts_its_spend_once_and_shows_its_
     ] {
         ch.run(&insert, &[]);
     }
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     let range = TimeRange::new(at("2026-11-01T00:00:00Z"), at("2026-11-02T00:00:00Z"))
         .expect("a valid range");
     // The columns both rollups share: session, harness, title, cwd, model, turns, calls, tokens,
@@ -4198,7 +4198,7 @@ fn the_costliest_trees_roll_a_child_sessions_spend_into_a_root_that_started_befo
     let range = TimeRange::new(at("2026-11-01T10:00:00Z"), at("2026-11-01T11:00:00Z"))
         .expect("a valid range");
     let query = scry_feature_usage_cost::costliest_trees(range, 8, SpendBasis::Spent);
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     // Each row: root, harness, title, cwd, model, turns, calls, tokens, new tokens, the tree's included,
     // overflow, metered and unknown costs, unpriced lines, the root's own four costs, children,
     // compactions, context peak and window, then the four kinds' rebuild costs.
@@ -4281,7 +4281,7 @@ fn the_costliest_trees_keep_each_billing_kind_apart_and_rank_by_their_total_by_m
     ] {
         ch.run(&insert, &[]);
     }
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     let range = TimeRange::new(at("2026-11-01T10:00:00Z"), at("2026-11-01T11:00:00Z"))
         .expect("a valid range");
     let ranked = |basis| {
@@ -4543,7 +4543,7 @@ fn cost_by_work_counts_each_call_once_under_its_roots_repository_branch_and_pull
     }
     // Another tenant's facts, branch move and links for the same sessions change nothing.
     write_another_tenants_work(&ch, &root);
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     let range = TimeRange::new(at("2026-11-01T09:00:00Z"), at("2026-11-01T11:00:00Z"))
         .expect("a valid range");
     let read = |grouping, repository| unknown_work_costs(&ch, tenant, range, grouping, repository);
@@ -4703,7 +4703,7 @@ fn write_calls_and_links(
             &[],
         );
     }
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(ch, tenant);
 }
 
 #[test]
@@ -5039,7 +5039,7 @@ fn cost_by_work_keeps_each_billing_kind_apart_and_ranks_by_its_total_by_money_sp
     ] {
         ch.run(&insert, &[]);
     }
-    ch.store_call_lines(tenant);
+    metric_defs::store_checked(&ch, tenant);
     let range = TimeRange::new(at("2026-11-01T10:00:00Z"), at("2026-11-01T11:00:00Z"))
         .expect("a valid range");
     let ranked = |basis| {

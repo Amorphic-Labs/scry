@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use scry_known_totals::{CountedFiles, Harness, HistoryFile};
+use scry_known_totals::{CountedFiles, Harness, HistoryFile, Tokens};
 use serde_json::Value;
 
 fn entries(folder: &Path) -> impl Iterator<Item = PathBuf> {
@@ -78,11 +78,9 @@ fn check_scenario(harness: Harness, scenario: &Path) {
     let sessions = sessions(scenario, &files);
     let replies = fs::read_to_string(scenario.join("replies.jsonl")).expect("the replies");
     let mut sent = BTreeMap::new();
+    let mut all = Tokens::default();
     for line in replies.lines() {
         let reply: Value = serde_json::from_str(line).expect("a reply");
-        if !reply["is_recorded"].as_bool().expect("whether recorded") {
-            continue;
-        }
         let id = reply["request_id"].as_str().expect("a request id");
         let tokens = &reply["tokens"];
         let counts = [
@@ -97,10 +95,55 @@ fn check_scenario(harness: Harness, scenario: &Path) {
             Value::Null => 0,
             count => count.as_u64().expect("a token count"),
         });
-        assert!(sent.insert(id.to_owned(), counts).is_none());
+        let [
+            input_uncached,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            output,
+            _,
+        ] = counts;
+        all += Tokens {
+            input_uncached,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            output,
+        };
+        if reply["is_recorded"].as_bool().expect("whether recorded") {
+            assert!(sent.insert(id.to_owned(), counts).is_none());
+        }
     }
     assert!(!sent.is_empty(), "{}", scenario.display());
-    for call in CountedFiles::of(harness, files).calls {
+    let counted = CountedFiles::of(harness, files);
+    if harness == Harness::Codex && scenario.ends_with("fork") {
+        // The two usage records account for the parent and child. The child
+        // retains the parent's usage in its first total.
+        assert_eq!(counted.unlisted, [], "{}", scenario.display());
+    }
+    if harness == Harness::ClaudeCode
+        && ["compaction", "fork", "script", "subagent"]
+            .iter()
+            .any(|case| scenario.ends_with(case))
+    {
+        // Session totals include helper requests and can span multiple files.
+        let listed = counted.calls.iter().map(|call| call.tokens);
+        let helpers = counted.unlisted.iter().map(|amount| amount.tokens);
+        let mut found = listed.chain(helpers).sum::<Tokens>();
+        // These releases give only combined cache writes for the unlisted calls.
+        // Each recorded request still has both lifetimes checked below.
+        if ["2.1.302", "2.1.310"]
+            .iter()
+            .any(|v| scenario.parent().is_some_and(|dir| dir.ends_with(v)))
+        {
+            for total in [&mut found, &mut all] {
+                total.cache_write_5m += total.cache_write_1h;
+                total.cache_write_1h = 0;
+            }
+        }
+        assert_eq!(found, all, "{}", scenario.display());
+    }
+    for call in counted.calls {
         let tokens = call.tokens;
         let counts = [
             tokens.input_uncached,

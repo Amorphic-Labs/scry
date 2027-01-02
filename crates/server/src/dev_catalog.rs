@@ -198,6 +198,7 @@ async fn the_dev_catalog_is_what_the_server_answers() {
         &connectors,
         &broadcast::channel(1).0,
         crate::ServerConfig::default().pass_blocks_max,
+        &app.counters,
     );
     let state = Arc::get_mut(&mut app).expect("one owner");
     state.running = crate::running_cursors(&loops.scans, &loops.cursors);

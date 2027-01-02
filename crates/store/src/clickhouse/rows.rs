@@ -12,14 +12,14 @@ use clickhouse::Row;
 use clickhouse::serde::chrono::datetime64::nanos;
 use scry_schema::{
     AgentType, AntigravityGenerationRow, ApiErrorCode, ArgumentsDigest, ArtifactColumns,
-    ArtifactKind, ArtifactRow, AuthMode, BashCommandClass, BatchEntry, CaptureSetting,
-    ClaudeCodeApiRequestId, ClaudeCodeApiRequestRow, ClaudeCodeAttribution,
-    ClaudeCodeHookEventRunRow, ClaudeCodeLlmCallEndRow, ClaudeCodeLlmCallIterationRow,
-    ClaudeCodeModelFallbackRow, ClaudeCodeRequestPartKind, ClaudeCodeRequestPartRow,
-    ClaudeCodeSpanKind, ClaudeCodeSpanRow, ClaudeCodeToolHookEvent, ClaudeCodeToolHookRow,
-    CodexCellId, CodexCellRole, CodexLlmCallSpanRow, CodexPlanType, CodexSpanKind,
-    CodexToolCallCellRow, CodexToolCallItemRow, CodexToolHookRow, CodexTurnCostRow, CompactionRow,
-    CompactionTrigger, ContentClaudeCodeRequestPartRow, ContentClaudeCodeRequestRow,
+    ArtifactKind, ArtifactRow, AuthMode, BashCommandClass, BatchEntry, CallCopyKind, CallCopyRow,
+    CallOrigin, CaptureSetting, ClaudeCodeApiRequestId, ClaudeCodeApiRequestRow,
+    ClaudeCodeAttribution, ClaudeCodeHookEventRunRow, ClaudeCodeLlmCallEndRow,
+    ClaudeCodeLlmCallIterationRow, ClaudeCodeModelFallbackRow, ClaudeCodeRequestPartKind,
+    ClaudeCodeRequestPartRow, ClaudeCodeSpanKind, ClaudeCodeSpanRow, ClaudeCodeToolHookEvent,
+    ClaudeCodeToolHookRow, CodexCellId, CodexCellRole, CodexLlmCallSpanRow, CodexPlanType,
+    CodexSpanKind, CodexToolCallCellRow, CodexToolCallItemRow, CodexToolHookRow, CodexTurnCostRow,
+    CompactionRow, CompactionTrigger, ContentClaudeCodeRequestPartRow, ContentClaudeCodeRequestRow,
     ContentErrorRow, ContentExtraFieldRow, ContentMessageRow, ContentToolIoRow,
     ContentToolResultRow, DecisionSource, Entrypoint, ErrorClass, ErrorFingerprint, ErrorRow,
     EventId, ExtId, FastModeState, HarnessKind, HarnessVersion, HookEvent, HookRunRow, HostId,
@@ -33,8 +33,8 @@ use scry_schema::{
     SkillName, SpanId, Speed, StepHeader, StepStatus, StreamName, Temporality, TenantId,
     TokenBuckets, TokenCheck, ToolCallDecisionRow, ToolCallEndRow, ToolCallOtelRow, ToolCallRow,
     ToolCallShellRow, ToolCategory, ToolKind, ToolName, TraceId, TraceParentSource, TurnEndRow,
-    TurnId, TurnRow, TurnStarter, UncountedReason, UncountedRecordRow, UnitDigest, WaitEndRow,
-    WaitKind, WaitRow, Withheld,
+    TurnId, TurnRow, TurnStarter, UncountedReason, UncountedRecordRow, UnitDigest, UsageSource,
+    WaitEndRow, WaitKind, WaitRow, Withheld,
 };
 use serde::{Deserialize, Serialize};
 
@@ -792,6 +792,39 @@ header_struct! {
         value: Box<str>,
         value_length: u64,
         secrets: Box<[Box<str>]>,
+    }
+}
+
+header_struct! {
+    /// A `core_call_copy` row.
+    CallCopy {
+        #[serde(with = "id")]
+        session_id: SessionId,
+        #[serde(with = "id")]
+        source_id: EventId,
+        kind: CallCopyKind,
+        #[serde(with = "id::option")]
+        call_id: Option<EventId>,
+        message_key: u32,
+        line_key: u32,
+        source_offset: Option<u64>,
+        part: u32,
+        model: Option<ModelId>,
+        input_uncached: Option<u64>,
+        cache_read: Option<u64>,
+        cache_write_5m: Option<u64>,
+        cache_write_1h: Option<u64>,
+        output: Option<u64>,
+        cache_write_unspecified: Option<u64>,
+        output_reasoning: u64,
+        source: UsageSource,
+        origin: CallOrigin,
+        is_finished: bool,
+        #[serde(with = "id::option")]
+        copied_from: Option<SessionId>,
+        speed: Option<Speed>,
+        service_tier: Option<ServiceTier>,
+        region: Option<InferenceGeo>,
     }
 }
 
@@ -2266,6 +2299,67 @@ impl From<ContentExtraField> for ContentExtraFieldRow {
             value: row.value,
             value_length: row.value_length,
             secrets: row.secrets,
+        }
+    }
+}
+
+impl From<&CallCopyRow> for CallCopy {
+    fn from(row: &CallCopyRow) -> Self {
+        with_header!(CallCopy, &row.header, {
+            session_id: row.session_id,
+            source_id: row.source_id,
+            kind: row.kind,
+            call_id: row.call_id,
+            message_key: row.message_key,
+            line_key: row.line_key,
+            source_offset: row.source_offset,
+            part: row.part,
+            model: row.model.clone(),
+            input_uncached: row.input_uncached,
+            cache_read: row.cache_read,
+            cache_write_5m: row.cache_write_5m,
+            cache_write_1h: row.cache_write_1h,
+            output: row.output,
+            cache_write_unspecified: row.cache_write_unspecified,
+            output_reasoning: row.output_reasoning,
+            source: row.source,
+            origin: row.origin,
+            is_finished: row.is_finished,
+            copied_from: row.copied_from,
+            speed: row.speed,
+            service_tier: row.service_tier.clone(),
+            region: row.region.clone(),
+        })
+    }
+}
+
+impl From<CallCopy> for CallCopyRow {
+    fn from(mut row: CallCopy) -> Self {
+        Self {
+            header: row.take_header(),
+            session_id: row.session_id,
+            source_id: row.source_id,
+            kind: row.kind,
+            call_id: row.call_id,
+            message_key: row.message_key,
+            line_key: row.line_key,
+            source_offset: row.source_offset,
+            part: row.part,
+            model: row.model,
+            input_uncached: row.input_uncached,
+            cache_read: row.cache_read,
+            cache_write_5m: row.cache_write_5m,
+            cache_write_1h: row.cache_write_1h,
+            output: row.output,
+            cache_write_unspecified: row.cache_write_unspecified,
+            output_reasoning: row.output_reasoning,
+            source: row.source,
+            origin: row.origin,
+            is_finished: row.is_finished,
+            copied_from: row.copied_from,
+            speed: row.speed,
+            service_tier: row.service_tier,
+            region: row.region,
         }
     }
 }

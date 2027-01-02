@@ -129,6 +129,8 @@ test("Inspect peak names the model behind a spike even when it ranks sixth overa
   await expect(readout).toContainText(/Gemini Helium High.*\$6\.00/u);
   await expect(readout).toContainText(/Remaining 1.*\$1\.00/u);
   await expect(readout).toContainText(/Total.*\$21\.00/u);
+  // A read the handler still fetches when the page closes would fail the test.
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 test("Home keeps the billing split across a session visit and labels the inspected prices", async ({
@@ -242,6 +244,8 @@ test.describe("Home on touch screens", () => {
       .locator('[data-slot="metric-label"], [data-slot="metric-value"]')
       .evaluateAll((lines) => lines.map((node) => node.scrollWidth - node.clientWidth));
     expect(overflow).toEqual([0, 0]);
+    // A read the handler still fetches when the page closes would fail the test.
+    await page.unrouteAll({ behavior: "wait" });
   });
 
   test("Home shows the exact token count in the headline and the compact tile's tip", async ({

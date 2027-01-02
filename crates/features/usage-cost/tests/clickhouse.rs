@@ -4,12 +4,10 @@
 use std::sync::LazyLock;
 
 use chrono::TimeDelta;
+use scry_count::{MatchRule, PriceCatalog, price_catalog};
 use scry_feature_usage_cost::{Figure, FigureAnswer, FiguresAnswer, FiguresQuery, QueryAnswer};
 use scry_query::test_util::{column, metric_query, time_zone};
-use scry_query::{
-    CompiledQuery, MatchRule, MetricDef, MetricQuery, MetricRow, PriceCatalog, TimeRange,
-    price_catalog,
-};
+use scry_query::{CompiledQuery, MetricDef, MetricQuery, MetricRow, TimeRange};
 use scry_schema::TenantId;
 use scry_store::test_util::{
     Bound, DedicatedDatabase, Filter, HttpClickHouse as ClickHouse, MetricFixture, MetricPushdown,
@@ -21,6 +19,8 @@ use scry_store::test_util::{
 
 #[path = "support/metric_defs.rs"]
 mod metric_defs;
+#[path = "../../../count/src/names.rs"]
+mod names;
 
 use metric_defs::{at, connect, lines, metric_def, seed_prices, sets};
 
@@ -811,6 +811,7 @@ fn the_seeded_rules_price_a_model_as_the_catalog_resolves_it() {
             .map(str::to_owned),
         )
         .collect();
+    ids.extend(names::cases().map(|(name, _)| name.to_owned()));
     ids.sort_unstable();
     ids.dedup();
     let rows: Vec<String> = ids

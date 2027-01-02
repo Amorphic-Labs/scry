@@ -1,0 +1,61 @@
+name: Upgrade from a release
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      # Changes outside the readers, such as pricing or session titles, affect the comparison.
+      - "crates/**"
+      - "deploy/compose*.yaml"
+      - "deploy/clickhouse-snapshot.sh"
+      - "tools/upgrade*"
+      - "justfile"
+      - ".github/workflows/upgrade.yml"
+  # The release workflow also calls this on its weekly dry run.
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upgrade-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  releases:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      tags: ${{ steps.releases.outputs.tags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Append one tag and the Linux x86-64 archive's SHA-256 per release, oldest first.
+      - id: releases
+        run: |
+          tags="$(tail -3 tools/upgrade-releases.tsv | cut -f1 | jq -Rsc 'split("\n")[:-1]')"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+  upgrade:
+    needs: releases
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.releases.outputs.tags) }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          tools: just
+          web: true
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - run: just test-upgrade "$TAG"
+        env:
+          TAG: ${{ matrix.tag }}

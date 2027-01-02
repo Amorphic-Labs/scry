@@ -1,0 +1,13 @@
+Drop the hook that records the end of a tool call.
+just test scry-harness-claude-code
+
+--- a/crates/harnesses/claude-code/src/normalize/tools/hook.rs
++++ b/crates/harnesses/claude-code/src/normalize/tools/hook.rs
+@@ -150,5 +150,6 @@
+             |table| record.header(EventId::derive_in(table, OWNER, &[&key]), ts, attributes);
+         let row = match hook {
+-            ToolHook::Tool(event) => {
++            ToolHook::Tool(ClaudeCodeToolHookEvent::PostToolUse) => return MapOutcome::Skipped(CAPTURE_HOOK_PAYLOAD),
++            ToolHook::Tool(event) => {
+                 // Claude Code names the tool call on every tool event's payload.
+                 let Some(call) = native.tool_call.as_ref() else {

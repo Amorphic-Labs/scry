@@ -6,6 +6,11 @@
 //! hold beside their running totals: a reviewer's calls copied into the reviewed thread count
 //! twice.
 
+mod readings;
+
+use readings::{Reading, Readings};
+pub use readings::{Source, Unlisted};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -17,8 +22,11 @@ use thiserror::Error;
 
 use crate::{Harness, HistoryFile, Tokens, Totals};
 
-/// A count above this is no count: ten times the prompt the largest model takes.
+/// A request can't use ten times the prompt the largest model takes.
 const COUNT_MAX: f64 = 10_000_000.0;
+
+/// Cumulative usage can exceed one request. Keep every integer that a JSON double can distinguish.
+const TOTAL_MAX: f64 = 9_007_199_254_740_991.0;
 
 /// One model call, counted once however often the files repeat it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +41,8 @@ pub struct CountedCall {
     pub line: usize,
     /// When that line was written; `None` when it doesn't say.
     pub at: Option<DateTime<Utc>>,
+    /// Model recorded on this request or its turn.
+    pub model: Option<String>,
     /// Its tokens.
     pub tokens: Tokens,
     /// The part of its output spent reasoning.
@@ -44,6 +54,8 @@ pub struct CountedCall {
 pub struct CountedFiles {
     /// The calls, by session, then file and line.
     pub calls: Vec<CountedCall>,
+    /// Increases the recorded calls leave unexplained or place between readings.
+    pub unlisted: Vec<Unlisted>,
     /// The sessions with a file, as the harness names them, whether or not they made a call.
     pub sessions: BTreeSet<String>,
 }
@@ -51,14 +63,15 @@ pub struct CountedFiles {
 impl CountedFiles {
     /// Counts `files` of `harness`.
     pub fn of(harness: Harness, files: impl IntoIterator<Item = HistoryFile>) -> Self {
+        let mut readings = Readings::default();
         let mut counted = match harness {
-            Harness::ClaudeCode => claude_code(files),
-            Harness::Codex => codex(files),
+            Harness::ClaudeCode => claude_code(files, &mut readings),
+            Harness::Codex => codex(files, &mut readings),
         };
-        counted.calls.sort_by(|a, b| {
-            let key = |call: &CountedCall| (call.session.clone(), call.path.clone(), call.line);
-            key(a).cmp(&key(b))
-        });
+        counted
+            .calls
+            .sort_by(|a, b| (&a.session, &a.path, a.line).cmp(&(&b.session, &b.path, b.line)));
+        counted.unlisted = readings.unlisted(&counted.calls);
         counted
     }
 }
@@ -95,16 +108,20 @@ fn without_half_pairs(text: &str) -> String {
 
 /// The count `object` holds as `key`: 0 when it holds none, `None` when what it holds is no count.
 fn count(object: &Value, key: &str) -> Option<u64> {
+    bounded_count(object, key, COUNT_MAX)
+}
+
+fn bounded_count(object: &Value, key: &str, max: f64) -> Option<u64> {
     match &object[key] {
         Value::Null => Some(0),
         Value::Number(number) => number
             .as_f64()
-            .filter(|count| (0.0..=COUNT_MAX).contains(count) && count.fract() == 0.0)
+            .filter(|count| (0.0..=max).contains(count) && count.fract() == 0.0)
             .map(|count| {
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = "a whole number from 0 to COUNT_MAX"
+                    reason = "a nonnegative whole number within the exact integer range"
                 )]
                 let count = count as u64;
                 count
@@ -139,19 +156,37 @@ struct TranscriptLine {
 /// What the first line of a forked subagent's own says to it: every line before is a copy.
 const FORK_STARTED: &str = "Fork started — that fork is you.";
 
+fn claude_session(line: &Value, readings: &mut Readings) -> Option<String> {
+    let session = text(line, "sessionId");
+    if let Some(agent) = text(line, "agentId").filter(|_| line["isSidechain"] != false) {
+        if let Some(parent) = session {
+            readings.parents.insert(agent.clone(), parent);
+        }
+        return Some(agent);
+    }
+    session
+}
+
 /// A transcript repeats a call once per content block of its reply, and a fork's holds its
 /// original's calls: the original's own last line counts, or a copy's while the original is gone.
-fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
+fn claude_code(
+    files: impl IntoIterator<Item = HistoryFile>,
+    readings: &mut Readings,
+) -> CountedFiles {
     let mut sessions = BTreeSet::new();
     let mut first_times: HashMap<String, String> = HashMap::new();
     let mut by_id: BTreeMap<String, Vec<TranscriptLine>> = BTreeMap::new();
     for file in files {
         let mut in_file: Vec<TranscriptLine> = Vec::new();
         let mut has_prompt_marker = false;
+        let mut at = None;
+        let mut carried = false;
+        let mut last_model = None;
+        let mut switched = false;
         for (number, line) in lines(&file) {
+            at = written_at(&line).or(at);
             has_prompt_marker |= line["type"] == "last-prompt";
-            let agent = text(&line, "agentId").filter(|_| line["isSidechain"] != false);
-            let Some(session) = agent.or_else(|| text(&line, "sessionId")) else {
+            let Some(session) = claude_session(&line, readings) else {
                 continue;
             };
             sessions.insert(session.clone());
@@ -159,6 +194,29 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
                 .filter(|_| line["isSidechain"] != true)
                 .or_else(|| text(&line["forkedFrom"], "sessionId"))
                 .filter(|original| *original != session);
+            carried |= original.is_some() || line["subtype"] == "resume";
+            if line["type"] == "cost-state" {
+                for (model, usage) in line["modelUsage"].as_object().into_iter().flatten() {
+                    if let Some(total) = Tokens::claude_total(usage) {
+                        readings.insert(
+                            &session,
+                            Some(model.to_owned()),
+                            file.path.clone(),
+                            number,
+                            Reading {
+                                at,
+                                model: Some(model.to_owned()),
+                                total,
+                                is_carried: carried,
+                                switched,
+                                start: line["startTime"].as_i64(),
+                            },
+                        );
+                    }
+                }
+                switched = false;
+                carried = false;
+            }
             if let (None, Some(time)) = (&original, text(&line, "timestamp")) {
                 let first = first_times.entry(session.clone()).or_insert(time.clone());
                 if time < *first {
@@ -177,23 +235,12 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
             {
                 continue;
             }
-            let id = text(&line, "requestId").or_else(|| text(message, "id"));
-            let (Some(id), Some(mut tokens), Some(mut reasoning)) = (
-                id,
-                claude_code_tokens(&message["usage"]),
-                count(
-                    &message["usage"]["output_tokens_details"],
-                    "thinking_tokens",
-                ),
-            ) else {
+            let model = text(message, "model");
+            switched |= last_model.is_some() && model != last_model;
+            last_model.clone_from(&model);
+            let Some((id, tokens, reasoning, has_ended)) = reply_counts(&line) else {
                 continue;
             };
-            // Until the reply ends its output is a placeholder, and nothing holds the real one of a
-            // reply that was stopped.
-            let has_ended = message["stop_reason"].is_string();
-            if !has_ended {
-                (tokens.output, reasoning) = (0, 0);
-            }
             in_file.push(TranscriptLine {
                 has_prompt_marker,
                 is_own: original.is_none(),
@@ -203,7 +250,8 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
                     id,
                     path: file.path.clone(),
                     line: number,
-                    at: written_at(&line),
+                    at,
+                    model,
                     tokens,
                     reasoning,
                 },
@@ -216,30 +264,63 @@ fn claude_code(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
     }
     let calls = by_id
         .into_values()
-        .filter_map(|lines| {
-            let owner = lines
-                .iter()
-                .min_by_key(|line| {
-                    let session = &line.call.session;
-                    let first = first_times.get(session);
-                    (!line.is_own, first, !line.has_prompt_marker, session)
-                })
-                .map(|line| line.call.session.clone())?;
-            lines
-                .into_iter()
-                .filter(|line| line.call.session == owner)
-                .max_by_key(|line| {
-                    (
-                        line.has_ended,
-                        line.is_own,
-                        line.call.tokens.prompt(),
-                        line.call.tokens.output,
-                    )
-                })
-                .map(|line| line.call)
-        })
+        .filter_map(|lines| select_reply(lines, &first_times, readings))
         .collect();
-    CountedFiles { calls, sessions }
+    CountedFiles {
+        calls,
+        sessions,
+        unlisted: Vec::new(),
+    }
+}
+
+fn reply_counts(line: &Value) -> Option<(String, Tokens, u64, bool)> {
+    let message = &line["message"];
+    let id = text(line, "requestId").or_else(|| text(message, "id"))?;
+    let mut tokens = claude_code_tokens(&message["usage"])?;
+    let mut reasoning = count(
+        &message["usage"]["output_tokens_details"],
+        "thinking_tokens",
+    )?;
+    // A reply cut while streaming holds only a placeholder for its output.
+    let has_ended = message["stop_reason"].is_string();
+    if !has_ended {
+        (tokens.output, reasoning) = (0, 0);
+    }
+    Some((id, tokens, reasoning, has_ended))
+}
+
+fn select_reply(
+    lines: Vec<TranscriptLine>,
+    first_times: &HashMap<String, String>,
+    readings: &mut Readings,
+) -> Option<CountedCall> {
+    let owner = lines
+        .iter()
+        .min_by_key(|line| {
+            let session = &line.call.session;
+            let first = first_times.get(session);
+            (!line.is_own, first, !line.has_prompt_marker, session)
+        })
+        .map(|line| line.call.session.clone())?;
+    // Older forks copy both the original request and its cumulative balance
+    // without a requester field. Only the first reading is inherited.
+    for line in &lines {
+        if line.call.session != owner {
+            readings.mark_initial(&line.call.session, line.call.model.as_deref());
+        }
+    }
+    lines
+        .into_iter()
+        .filter(|line| line.call.session == owner)
+        .max_by_key(|line| {
+            (
+                line.has_ended,
+                line.is_own,
+                line.call.tokens.prompt(),
+                line.call.tokens.output,
+            )
+        })
+        .map(|line| line.call)
 }
 
 fn is_fork_start(message: &Value) -> bool {
@@ -286,95 +367,173 @@ struct RunningTotals {
 /// running total, which a fork's file repeats from its original's. A file is the thread's that its
 /// name ends with, and when its first line names another thread, the fork's own first line is lost
 /// and the copies start at once.
-fn codex(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
+fn codex(files: impl IntoIterator<Item = HistoryFile>, readings: &mut Readings) -> CountedFiles {
     let mut records: BTreeMap<String, CountedCall> = BTreeMap::new();
     let mut recorded_totals: HashMap<String, HashSet<String>> = HashMap::new();
     let mut threads: BTreeMap<String, RunningTotals> = BTreeMap::new();
     for file in files {
-        let mut thread = thread_of(&file.path);
-        let mut original = None;
-        let mut has_opened = false;
-        let mut has_records = false;
-        let mut totals = HashSet::new();
-        let mut running: Vec<CountedCall> = Vec::new();
-        for (number, line) in lines(&file) {
-            let payload = &line["payload"];
-            let call = |session, id, usage| {
-                let (tokens, reasoning) = codex_tokens(usage)?;
-                Some(CountedCall {
-                    session,
-                    id,
-                    path: file.path.clone(),
-                    line: number,
-                    at: written_at(&line),
-                    tokens,
-                    reasoning,
-                })
-            };
-            match line["type"].as_str() {
-                Some("session_meta") if !has_opened => {
-                    has_opened = true;
-                    let named = text(payload, "id");
-                    thread = thread.or_else(|| named.clone());
-                    original = if named == thread {
-                        text(payload, "forked_from_id")
-                    } else {
-                        named
-                    };
-                }
-                Some("token_usage_record") => {
-                    has_records = true;
-                    if let (Some(session), Some(id)) =
-                        (text(payload, "thread_id"), text(payload, "response_id"))
-                        && let Some(call) = call(session, id.clone(), &payload["usage"])
-                    {
-                        // A resumed file can repeat this total before its first usage record.
-                        let total = &payload["thread_token_usage"]["total_tokens"];
-                        if let Some(total) = total.as_f64() {
-                            let totals = recorded_totals.entry(call.session.clone()).or_default();
-                            totals.insert(total.to_string());
-                        }
-                        records.entry(id).or_insert(call);
-                    }
-                }
-                Some("event_msg") if payload["type"] == "token_count" => {
-                    let info = &payload["info"];
-                    // A long thread's total passes what one call's count can.
-                    let total = info["total_token_usage"]["total_tokens"].as_f64();
-                    let (Some(session), Some(total)) = (&thread, total) else {
-                        continue;
-                    };
-                    totals.insert(total.to_string());
-                    if !has_records
-                        && let Some(call) = call(
-                            session.clone(),
-                            total.to_string(),
-                            &info["last_token_usage"],
-                        )
-                        && call.tokens != Tokens::default()
-                    {
-                        running.push(call);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(thread) = thread {
-            let thread = threads.entry(thread).or_insert(RunningTotals {
-                original,
-                totals: HashSet::new(),
-                calls: Vec::new(),
-            });
-            thread.totals.extend(totals);
-            thread.calls.extend(running);
-        }
+        count_rollout(
+            &file,
+            readings,
+            &mut records,
+            &mut recorded_totals,
+            &mut threads,
+        );
     }
 
     let mut calls: Vec<CountedCall> = records.into_values().collect();
-    calls.extend(running_calls(&threads, &recorded_totals));
+    calls.extend(running_calls(&threads, &recorded_totals, readings));
     CountedFiles {
         calls,
         sessions: threads.into_keys().collect(),
+        unlisted: Vec::new(),
+    }
+}
+
+#[derive(Default)]
+struct Rollout {
+    at: Option<DateTime<Utc>>,
+    model: Option<String>,
+    switched: bool,
+    has_output: bool,
+    has_records: bool,
+}
+
+impl Rollout {
+    fn observe(&mut self, line: &Value) {
+        self.at = written_at(line).or(self.at);
+        let payload = &line["payload"];
+        match line["type"].as_str() {
+            Some("turn_context") => {
+                let next = text(payload, "model");
+                self.switched |= self.model.is_some() && self.model != next;
+                self.model = next;
+            }
+            Some("response_item") => {
+                self.has_output |= payload["role"] == "assistant"
+                    || matches!(
+                        payload["type"].as_str(),
+                        Some("function_call" | "reasoning" | "custom_tool_call")
+                    );
+            }
+            Some("token_usage_record") => {
+                self.has_records = true;
+                self.has_output = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn reading(&self, total: Tokens, is_carried: bool) -> Reading {
+        Reading {
+            at: self.at,
+            model: self.model.clone(),
+            total,
+            is_carried,
+            switched: self.switched,
+            start: None,
+        }
+    }
+}
+
+fn count_rollout(
+    file: &HistoryFile,
+    readings: &mut Readings,
+    records: &mut BTreeMap<String, CountedCall>,
+    recorded_totals: &mut HashMap<String, HashSet<String>>,
+    threads: &mut BTreeMap<String, RunningTotals>,
+) {
+    let mut thread = thread_of(&file.path);
+    let mut original = None;
+    let mut has_opened = false;
+    let mut inherits_history = false;
+    let mut context = Rollout::default();
+    let mut totals = HashSet::new();
+    let mut running: Vec<CountedCall> = Vec::new();
+    for (number, line) in lines(file) {
+        context.observe(&line);
+        let payload = &line["payload"];
+        let model = &context.model;
+        let call = |session, id, usage| {
+            let (tokens, reasoning) = codex_tokens(usage)?;
+            Some(CountedCall {
+                session,
+                id,
+                path: file.path.clone(),
+                line: number,
+                at: context.at,
+                model: text(payload, "model").or_else(|| model.clone()),
+                tokens,
+                reasoning,
+            })
+        };
+        match line["type"].as_str() {
+            Some("session_meta") if !has_opened => {
+                has_opened = true;
+                inherits_history = payload["history_base"].is_object();
+                let named = text(payload, "id");
+                thread = thread.or_else(|| named.clone());
+                original = if named == thread {
+                    text(payload, "forked_from_id")
+                } else {
+                    named
+                };
+            }
+            Some("token_usage_record") => {
+                if let (Some(session), Some(id)) =
+                    (text(payload, "thread_id"), text(payload, "response_id"))
+                    && let Some(call) = call(session, id.clone(), &payload["usage"])
+                {
+                    // A resumed file can repeat this total before its first usage record.
+                    let total = &payload["thread_token_usage"]["total_tokens"];
+                    if let Some(total) = total.as_f64() {
+                        let totals = recorded_totals.entry(call.session.clone()).or_default();
+                        totals.insert(total.to_string());
+                    }
+                    records.entry(id).or_insert(call);
+                }
+            }
+            Some("event_msg") if payload["type"] == "token_count" => {
+                let info = &payload["info"];
+                // A long thread's total passes what one call's count can.
+                let total = info["total_token_usage"]["total_tokens"].as_f64();
+                let (Some(session), Some(total)) = (&thread, total) else {
+                    continue;
+                };
+                // An old total can't identify a second request, but a reset can reach it again.
+                let new = totals.insert(total.to_string());
+                // Before any model output a resumed rollout can repeat the prior file's last reply.
+                let baseline = std::mem::take(&mut inherits_history)
+                    || !context.has_output && (original.is_some() || context.model.is_some());
+                if let Some(total) = codex_buckets(&info["total_token_usage"], TOTAL_MAX) {
+                    let reading = context.reading(total, baseline);
+                    context.switched = false;
+                    readings.insert(session, None, file.path.clone(), number, reading);
+                }
+                if new
+                    && !baseline
+                    && !context.has_records
+                    && let Some(call) = call(
+                        session.clone(),
+                        total.to_string(),
+                        &info["last_token_usage"],
+                    )
+                    && call.tokens != Tokens::default()
+                {
+                    running.push(call);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(thread) = thread {
+        let thread = threads.entry(thread).or_insert(RunningTotals {
+            original,
+            totals: HashSet::new(),
+            calls: Vec::new(),
+        });
+        thread.totals.extend(totals);
+        thread.calls.extend(running);
     }
 }
 
@@ -383,11 +542,12 @@ fn codex(files: impl IntoIterator<Item = HistoryFile>) -> CountedFiles {
 fn running_calls(
     threads: &BTreeMap<String, RunningTotals>,
     recorded: &HashMap<String, HashSet<String>>,
+    readings: &mut Readings,
 ) -> Vec<CountedCall> {
     let recorded = |id: &String| recorded.get(id).into_iter().flatten();
     let mut calls = Vec::new();
     for (id, thread) in threads {
-        let mut seen: HashSet<&str> = recorded(id).map(String::as_str).collect();
+        let mut seen = HashSet::new();
         let mut originals = HashSet::new();
         let mut original = thread.original.as_ref();
         while let Some(of) = original.filter(|of| originals.insert(*of))
@@ -398,6 +558,8 @@ fn running_calls(
             seen.extend(totals.map(String::as_str));
             original = thread.original.as_ref();
         }
+        readings.mark_copies(id, &seen);
+        seen.extend(recorded(id).map(String::as_str));
         let new = thread.calls.iter().filter(|call| seen.insert(&call.id));
         calls.extend(new.cloned());
     }
@@ -413,17 +575,21 @@ fn thread_of(path: &Path) -> Option<String> {
 
 /// Codex's `usage`, whose input holds the cached tokens, and the part of its output spent reasoning.
 fn codex_tokens(usage: &Value) -> Option<(Tokens, u64)> {
-    let cache_read = count(usage, "cached_input_tokens")?;
-    let cache_write_5m = count(usage, "cache_write_input_tokens")?;
-    let input = count(usage, "input_tokens")?;
-    let tokens = Tokens {
+    let tokens = codex_buckets(usage, COUNT_MAX)?;
+    Some((tokens, count(usage, "reasoning_output_tokens")?))
+}
+
+fn codex_buckets(usage: &Value, max: f64) -> Option<Tokens> {
+    let cache_read = bounded_count(usage, "cached_input_tokens", max)?;
+    let cache_write_5m = bounded_count(usage, "cache_write_input_tokens", max)?;
+    let input = bounded_count(usage, "input_tokens", max)?;
+    Some(Tokens {
         input_uncached: input.checked_sub(cache_read + cache_write_5m)?,
         cache_read,
         cache_write_5m,
         cache_write_1h: 0,
-        output: count(usage, "output_tokens")?,
-    };
-    Some((tokens, count(usage, "reasoning_output_tokens")?))
+        output: bounded_count(usage, "output_tokens", max)?,
+    })
 }
 
 /// One call as scry stores it.

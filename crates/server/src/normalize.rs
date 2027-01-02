@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
     Counted, ExtraField, Harness, Normalized, Normalizer, RawRecord, RecordOutcome, RowContext,
-    RuleName, SetupFlag, SkipRule, VersionRanges, WriterOutcome,
+    RuleName, SetupFlag, SkipRule, VersionRanges, WriterOutcome, record_session,
 };
 use scry_schema::{
     CoreRow, CoreTable, CountedIn, EventId, HarnessVersion, NormalizerId, PipelineRangeRow,
@@ -42,7 +42,7 @@ pub(crate) fn streams_by_table(
 }
 
 /// The records that `written`, an insert of `table`'s rows by a pass or a replay, counts as
-/// first writers: none for the extra fields' rows.
+/// first writers. Extra fields and copies supply no first writers.
 pub(crate) fn writers_of(table: CoreTable, written: Written) -> BTreeSet<RawRef> {
     if !makes_writers(table) {
         return BTreeSet::new();
@@ -50,12 +50,11 @@ pub(crate) fn writers_of(table: CoreTable, written: Written) -> BTreeSet<RawRef>
     written.first_writers
 }
 
-/// Whether writing a row of `table` makes its record a writer: of every table but the extra
-/// fields'.
+/// Whether writing a row of `table` makes its record a writer.
 pub(crate) fn makes_writers(table: CoreTable) -> bool {
-    // A record's extra fields don't make it a writer: a harness record that repeats a stored
-    // fact still counts as a duplicate.
-    table != CoreTable::ContentExtraFields
+    // Preserving extra fields or another copy of an existing fact must
+    // leave the record's duplicate or skipped outcome intact.
+    !matches!(table, CoreTable::ContentExtraFields | CoreTable::CallCopy)
 }
 
 /// The table, tenant and event of each row a session purge removed that [`note_purged_writers`]
@@ -432,9 +431,14 @@ impl MappedRange {
     ) -> Self {
         let mut counts = NormalizerCounts::new();
         let mut index = SessionBlocks::default();
-        let rows = map_records(normalizers, records, &mut counts, |record| {
-            index.add(harness?, record)
-        });
+        let rows = map_records(
+            normalizers,
+            records,
+            &mut counts,
+            harness,
+            Some(&mut index),
+            None,
+        );
         // A connector replay stages no row of a purged session from a record up to the purge's
         // reach, so the rows go before each event's first row is kept, as the replay does.
         let (purged, kept): (Vec<CoreRow>, Vec<CoreRow>) =
@@ -473,28 +477,41 @@ pub(crate) async fn run_off_workers<T: Send + 'static>(
 }
 
 /// Maps each of `records` with every one of `normalizers` that reads its stream of its table, in
-/// record order. Calls `session_of` once per record in input order, even for records no normalizer
-/// reads. Each normalizer counts the records it accounts for into its entry of `counts`. All rows
+/// record order. A scan indexes each record, including those no normalizer reads.
+/// A replay counts records only for the sessions it is replacing. All rows
 /// of a record share its session lookup and secret tags. A record is read as
 /// [`RawRecord::readable`] gives it.
 pub(crate) fn map_records(
     normalizers: &[Arc<dyn Normalizer>],
     records: &[RawRecord],
     counts: &mut NormalizerCounts,
-    mut session_of: impl FnMut(&RawRecord) -> Option<SessionId>,
+    harness: Option<&dyn Harness>,
+    mut index: Option<&mut SessionBlocks>,
+    sessions: Option<&[SessionId]>,
 ) -> Vec<CoreRow> {
     let mut rows = Vec::new();
     for record in records {
         let record = &*record.readable();
         let first = rows.len();
-        let session = session_of(record);
+        let session = harness.and_then(|h| record_session(h, record));
+        // A record can be in scope solely because a fork holds a copy.
+        // The conversation and its outcome still belong to the requester.
+        let copies_only = sessions.is_some_and(|ids| !session.is_some_and(|s| ids.contains(&s)));
         for normalizer in normalizers
             .iter()
             .map(Arc::as_ref)
+            .filter(|n| !copies_only || n.reads_whole_stream())
             .filter(|normalizer| is_read_by(record, *normalizer))
         {
             let counts = counts.entry(normalizer.id().clone()).or_default();
             map_record(normalizer, record, session, counts, &mut rows);
+        }
+        if let (Some(index), Some(harness)) = (&mut index, harness) {
+            let holder = rows[first..].iter().find_map(|row| match row {
+                CoreRow::CallCopy(copy) => Some(copy.session_id),
+                _ => None,
+            });
+            index.add(harness, record, session, holder);
         }
         record.mask_secrets_in(&mut rows[first..]);
     }
@@ -564,6 +581,113 @@ mod tests {
 
     use super::*;
     use crate::fixtures::{EventsConnector, EventsHarness, SessionEnds, transcript_record};
+
+    #[test]
+    fn retained_copies_keep_counts_without_paths_text_or_tagged_values() {
+        let harness = scry_harness_claude_code::ClaudeCode::default();
+        let normalizers: Vec<Arc<dyn Normalizer>> = harness
+            .storage_normalizers()
+            .into_iter()
+            .map(Arc::from)
+            .collect();
+        let value = "tagged-value";
+        let body = serde_json::json!({
+            "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": "s",
+            "requestId": "request", "message": {
+                "model": "/data/local/model", "stop_reason": "end_turn",
+                "usage": {"output_tokens": 5, "service_tier": value, "inference_geo": "team meeting"}
+            }
+        })
+        .to_string();
+        let start = body.find(value).expect("the tier");
+        let (key, tag) =
+            crate::fixtures::secret_tag("test-rule", start..start + value.len(), TaggedField::Body);
+        let mut record = transcript_record(0, 1, at(), &body, &[(&key, &tag)]);
+        record.stream = "claude-code.transcript".parse().expect("valid stream");
+        let rows = map_records(
+            &normalizers,
+            &[record],
+            &mut NormalizerCounts::new(),
+            Some(&harness),
+            None,
+            None,
+        );
+        let copy = rows
+            .iter()
+            .find_map(|row| match row {
+                CoreRow::CallCopy(copy) => Some(copy),
+                _ => None,
+            })
+            .expect("a copy");
+        assert_eq!(copy.output, Some(5));
+        assert_eq!(
+            (&copy.model, &copy.service_tier, &copy.region),
+            (&None, &None, &None)
+        );
+    }
+
+    #[test]
+    fn replay_can_replace_a_forks_only_copy_without_recounting_the_requester() {
+        let harness = scry_harness_claude_code::ClaudeCode::default();
+        let normalizers: Vec<Arc<dyn Normalizer>> = harness
+            .storage_normalizers()
+            .into_iter()
+            .map(Arc::from)
+            .collect();
+        let body = serde_json::json!({
+            "type": "assistant", "timestamp": "2026-01-02T03:04:05Z", "sessionId": "fork",
+            "uuid": "answer", "requestId": "request", "requestSessionId": "original",
+            "message": {
+                "id": "message", "model": "claude-opus-5-5", "role": "assistant",
+                "stop_reason": "end_turn", "content": [], "usage": {"output_tokens": 5}
+            }
+        })
+        .to_string();
+        let mut record = transcript_record(0, 1, at(), &body, &[]);
+        record.stream = "claude-code.transcript".parse().expect("valid stream");
+        let requester = record_session(&harness, &record).expect("a requester");
+        let holder = harness.call_holder(&record).expect("a copy holder");
+        assert_ne!(holder, requester);
+        let records = &[record];
+        let scan = MappedRange::from_records(
+            &normalizers,
+            Some(&harness),
+            records,
+            &PurgeReach::default(),
+        );
+        let index = crate::session_index::session_blocks(&harness, RawTable::Logs, records);
+        assert_eq!(index.len(), 2);
+        assert!(index.iter().all(|r| r.record_count == 1));
+        assert_eq!(scan.session_blocks, Some(index));
+        assert!(!makes_writers(CoreTable::CallCopy));
+        // Another server can already be counting a tenant this one has yet to discover.
+        let counters = crate::counter::Counters::new(Vec::new());
+        assert_eq!(counters.copies(&scan.tables).len(), 2);
+        let mut counts = NormalizerCounts::new();
+        let copies = map_records(
+            &normalizers,
+            records,
+            &mut counts,
+            Some(&harness),
+            None,
+            Some(&[holder]),
+        );
+        assert_eq!(copies.len(), 2, "a parent and a model");
+        assert!(
+            copies
+                .iter()
+                .all(|r| r.table() == CoreTable::CallCopy && r.session_id() == Some(holder))
+        );
+        assert!(counts.values().all(|c| c.by_key.is_empty()));
+        assert_eq!(
+            scan.tables
+                .iter()
+                .find(|t| t.table() == CoreTable::CallCopy)
+                .expect("scan kept the copies")
+                .rows(),
+            copies
+        );
+    }
 
     /// A range's rows and counts, mapped by one normalizer.
     struct Mapped {

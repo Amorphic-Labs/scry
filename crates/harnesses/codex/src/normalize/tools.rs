@@ -268,7 +268,7 @@ pub(crate) mod tests {
         assert_eq!(
             normalizers,
             [
-                ("codex.tools.rollout".to_owned(), 15),
+                ("codex.tools.rollout".to_owned(), 16),
                 ("codex.tools.otel".to_owned(), 4),
                 ("codex.tools.hook".to_owned(), 6),
                 ("codex.tools.cell".to_owned(), 5),

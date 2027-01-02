@@ -11,7 +11,6 @@ mod claude_code_span;
 mod link_health;
 mod message_sql;
 mod metric;
-mod price_catalog;
 mod project;
 mod range;
 mod session_step_sql;
@@ -52,10 +51,6 @@ pub use metric::{
     RANGE_END_SQL, RANGE_START_SQL, Records, Registry, SortDirection, Statement, TENANT_PARAM_SQL,
     TENANT_SQL, TableOrder, TenantCondition, dimension_column_sql, tenant_and_range_sql,
     ts_in_range_sql,
-};
-pub use price_catalog::{
-    CatalogModel, CatalogPrice, MatchRule, ParsePriceCatalogError, ParseTokenBucketError,
-    PriceCatalog, PriceSpeed, PromptTier, TokenBucket, call_tokens_max, epoch_day, price_catalog,
 };
 pub use project::{project_params, project_sql};
 pub use range::{

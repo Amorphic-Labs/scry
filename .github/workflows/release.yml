@@ -19,6 +19,10 @@ on:
         description: Publish the release. Without this it is a dry run.
         type: boolean
         default: false
+      prices_confirmed:
+        description: I checked the price supplement against the model makers' price pages.
+        type: boolean
+        default: false
   schedule:
     - cron: "17 15 * * 2"
 
@@ -48,11 +52,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - if: inputs.publish
+        run: python3 .github/price_sources.py
+        env:
+          PRICES_CONFIRMED: ${{ inputs.prices_confirmed }}
       - id: ready
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: deploy/release/ready.sh
+
+  upgrade:
+    permissions:
+      contents: read
+    uses: $/.github/workflows/upgrade.yml
 
   # Both lockfiles against the advisories published by now, since CI looked when the commit landed.
   advisories:
@@ -233,7 +246,7 @@ jobs:
   # The signature says which commit and workflow run a file comes from, and it can be made only on
   # main, in this job, behind the environment.
   sign:
-    needs: [advisories, compare]
+    needs: [advisories, compare, upgrade]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -49,7 +49,7 @@ impl Replaying {
             (
                 Scan::for_harness(harness, &self.live, blocks(8)),
                 ExtId::from(&harness.def().kind),
-                harness.normalizers(),
+                harness.storage_normalizers(),
             ),
             (
                 Scan::for_connector(&connector, &self.live, blocks(8)),
@@ -617,6 +617,113 @@ async fn sessions_of_a_restored_backup_that_were_deleted_since_are_deleted_again
     assert_eq!(r.tables_holding(&word).await, Vec::<String>::new());
     assert_eq!(r.titles("b").await, ["v1:z"]);
     assert_eq!(r.counted_output("a").await, 70, "its usage was kept");
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_deletion_keeps_copies_only_while_it_keeps_usage() {
+    let r = Replaying::new("deletions-copies").await;
+    let harness = events_harness(1);
+    let (_, deletions) = following();
+    r.insert(&["a:1:x"]).await;
+    r.normalize(&harness).await;
+    r.write_rows("a", "INSERT INTO core_call_copy (tenant_id, event_id, ts, session_id, source_id, kind, stream, output) \
+        SELECT {tenant:UUID}, unhex({event:String}), toDateTime64('2026-01-02 03:04:05', 9), \
+        unhex({session:String}), unhex({event:String}), 'request', 'test-replay.events', 5").await;
+    let purging = runner(&harness).with_deletions(&deletions);
+    for drop_usage in [false, true] {
+        assert_eq!(
+            r.ask_purge(&deletions, "a", drop_usage).await,
+            StatusCode::ACCEPTED
+        );
+        r.replay(&purging).await;
+        let rows = r.stored_session_rows("a", &[]).await;
+        assert_eq!(
+            rows.get("core_call_copy").copied(),
+            (!drop_usage).then_some(1)
+        );
+        deletions
+            .sweep(&r.stores, r.tenant_id())
+            .await
+            .expect("sweeps");
+        assert_eq!(r.pending_purges().await, 0, "kept usage is no restore");
+        let (_, rebuilt) = following();
+        rebuilt.seed(&r.stores, r.tenant_id()).await.expect("seeds");
+        let entry = rebuilt
+            .get(EventsHarness::session("a"))
+            .expect("still deleted");
+        assert_eq!(entry.keeps_usage, !drop_usage);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_purge_revokes_every_number_even_when_it_keeps_the_usage() {
+    let mut r = Replaying::new("purged-table").await;
+    scry_store::test_util::add_tenant(&r.stores.postgres, site_tenant()).await;
+    r.tenant = *site_tenant().as_uuid();
+    let harness = events_harness(1);
+    let (_, deletions) = following();
+    r.insert(&["a:1:x"]).await;
+    r.normalize(&harness).await;
+    r.write_rows("a", "INSERT INTO core_call_copy (tenant_id, event_id, ts, session_id, source_id, kind, stream, output, call_id, raw_ref) \
+        SELECT {tenant:UUID}, unhex({event:String}), toDateTime64('2026-01-02 03:04:05', 9), \
+        unhex({session:String}), unhex({event:String}), 'request', 'test-replay.events', 5, unhex({event:String}), ('raw_otel_logs', 1, 0)").await;
+    let app = app_on(Arc::clone(&r.stores), r.tenant_id());
+    let counter = app.counters.get(r.tenant_id()).expect("one tenant");
+    let purging = runner(&harness)
+        .with_deletions(&deletions)
+        .with_counters(&app.counters);
+    let mut inputs = crate::counter::Inputs::default();
+    let peer = app_on(Arc::clone(&r.stores), r.tenant_id());
+    let mut peer_inputs = crate::counter::Inputs::default();
+    for drop_usage in [false, true] {
+        let before = inputs.tick(&app, r.tenant_id()).await;
+        let pinned = peer_inputs.tick(&peer, r.tenant_id()).await;
+        assert_eq!(
+            before.table.calls(EventsHarness::session("a"))[0]
+                .sum
+                .tokens[4],
+            5
+        );
+        assert_eq!(
+            r.ask_purge(&deletions, "a", drop_usage).await,
+            StatusCode::ACCEPTED
+        );
+        r.replay(&purging).await;
+        assert!(counter.at(Some(before.number)).is_err());
+        let range = "/api/v0/usage/total?from=2026-01-01T00:00:00Z&to=2026-01-03T00:00:00Z";
+        let (status, _, gone) = send(
+            &peer,
+            "GET",
+            &format!("{range}&table={}", pinned.number),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::GONE, "{gone}");
+        assert_eq!(
+            send(&peer, "GET", range, None).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let after = inputs.tick(&app, r.tenant_id()).await;
+        assert_eq!(
+            peer_inputs.tick(&peer, r.tenant_id()).await.table,
+            after.table
+        );
+        assert!(after.number > before.number);
+        assert_eq!(
+            after.table.calls(EventsHarness::session("a")).is_empty(),
+            drop_usage
+        );
+        let restarted = app_on(Arc::clone(&r.stores), r.tenant_id());
+        assert_eq!(
+            after.table,
+            crate::counter::Inputs::default()
+                .tick(&restarted, r.tenant_id())
+                .await
+                .table
+        );
+    }
 }
 
 #[tokio::test]

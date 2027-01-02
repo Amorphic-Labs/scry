@@ -208,7 +208,8 @@ impl Secrets {
 
     /// Writes `from`'s lines to `to`, private to the user and on disk, without its sign-in key and
     /// with `sign_in_of`'s, when that file has one. A key made anew since a backup signed out
-    /// everyone who had the old one, so a backup neither holds nor brings back one.
+    /// everyone who had the old one, so a backup neither holds nor brings back one. A release from
+    /// before sign-in also refuses to restore a file that holds one.
     pub(crate) fn copy_store_passwords(
         from: &Path,
         to: &Path,
@@ -324,6 +325,21 @@ mod tests {
         fn secrets_parse_never_panics(text in any::<String>()) {
             let _ = Secrets::parse(&text);
         }
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_store_passwords_without_the_sign_in_key() {
+        let dir = tempdir().expect("tempdir");
+        let live = dir.path().join("secrets.env");
+        let backup = dir.path().join("snapshot.env");
+        Secrets::create(&live).expect("created");
+        Secrets::copy_store_passwords(&live, &backup, None).expect("snapshot");
+        let text = fs::read_to_string(&backup).expect("snapshot");
+        let snapshot = entries(&text).expect("passwords");
+        assert!(!snapshot.contains_key(SIGN_IN));
+        assert_eq!(snapshot.len(), KEYS.len() - 1);
+        assert!(Secrets::have_same_store_passwords(&live, &backup).expect("reads"));
+        Secrets::read(&live).expect("the live key stays");
     }
 
     #[test]

@@ -108,8 +108,20 @@ pub(super) fn transcript(parts: &[&[Field]]) -> Box<[Field]> {
 /// File context on a transcript line whose own kind doesn't read the key.
 const FILE_CONTEXT: &[Field] = &[
     Field::dropped(
+        "resource.claude-code.resumed",
+        "the first total after a resume starts from the previous session's balance",
+    ),
+    Field::dropped(
+        "resource.claude-code.preceding_time",
+        "the last timestamp before a line with no time of its own",
+    ),
+    Field::dropped(
         "resource.claude-code.reply_key",
         "the last assistant reply's key on a line that writes no call",
+    ),
+    Field::dropped(
+        "resource.claude-code.reply_line",
+        "the first original line of a reply that started without a request id",
     ),
     Field::dropped(
         "resource.claude-code.message_id",

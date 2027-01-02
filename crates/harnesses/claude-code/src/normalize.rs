@@ -54,7 +54,7 @@ pub(crate) struct ForkedFrom {
     #[serde(default, deserialize_with = "lenient")]
     pub(crate) session_id: Option<NativeId>,
     #[serde(default, deserialize_with = "lenient")]
-    message_uuid: Option<NativeId>,
+    pub(crate) message_uuid: Option<NativeId>,
 }
 
 impl ForkedFrom {

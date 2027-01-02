@@ -508,11 +508,16 @@ mod tests {
             "",
         )
         .expect("the log a read creates");
-        std::fs::write(
-            folder.join("00000000-0000-4000-8000-000000000002.db"),
-            "unreadable",
-        )
-        .expect("a conversation");
+        let recent = folder.join("00000000-0000-4000-8000-000000000002.db");
+        std::fs::write(&recent, "unreadable").expect("a conversation");
+        // Recent under any clock the test runs with.
+        let modified: DateTime<Utc> = "2100-01-01T00:00:00Z".parse().expect("a time");
+        std::fs::File::options()
+            .write(true)
+            .open(&recent)
+            .expect("opens")
+            .set_modified(modified.into())
+            .expect("a recent conversation");
         let source = Database::new(root.path().to_owned());
         tokio::runtime::Builder::new_current_thread()
             .enable_time()

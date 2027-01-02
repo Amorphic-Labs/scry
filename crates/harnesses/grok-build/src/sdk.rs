@@ -679,16 +679,17 @@ mod tests {
                 ))
                 .expect("three finished runs");
         }
-        let expired = home
-            .path()
-            .join(".cursor/projects/test/sdk-agent-store/expired");
-        fs::write(expired.join("index.db-wal"), "").expect("the log a read creates");
-        fs::File::options()
-            .write(true)
-            .open(expired.join("index.db"))
-            .expect("opens")
-            .set_modified(SystemTime::UNIX_EPOCH)
-            .expect("an old store");
+        let stores = home.path().join(".cursor/projects/test/sdk-agent-store");
+        fs::write(stores.join("expired/index.db-wal"), "").expect("the log a read creates");
+        // 1970 and 2100-01-01, old and recent under any clock the test runs with.
+        for (store, second) in [("expired", 0), ("kept", 4_102_444_800)] {
+            fs::File::options()
+                .write(true)
+                .open(stores.join(store).join("index.db"))
+                .expect("opens")
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(second))
+                .expect("dates the store");
+        }
         let source = source(&Roots::new(home.path().into(), |_| None, None));
         tokio::runtime::Builder::new_current_thread()
             .enable_time()

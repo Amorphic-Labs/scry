@@ -41,6 +41,8 @@ jobs:
       - run: just rust-check
         env:
           NEXTEST_PROFILE: ci
+      - if: failure()
+        run: python3 tools/test_issues.py record target/nextest/ci/tests.xml
 
   # The tests against ClickHouse and Postgres, and the end-to-end and `scry up` smoke tests,
   # on the runner's Docker. A job of its own, so `rust` reports first.
@@ -68,11 +70,15 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
       # Every crate's integration tests, in one nextest run that keeps going after a failure.
       - run: just test-int-all
+      - if: failure()
+        run: python3 tools/test_issues.py record target/nextest/ci/tests.xml
       - run: just test-e2e
         if: ${{ !cancelled() }}
         env:
           # Each test runs a full installation. Eight at once can stall API requests during replay.
           NEXTEST_TEST_THREADS: 4
+      - if: failure()
+        run: python3 tools/test_issues.py record target/nextest/ci/tests.xml
       - if: failure()
         run: just services-report
 
@@ -91,6 +97,8 @@ jobs:
           tools: just
           web: true
       - run: just web-check
+      - if: failure()
+        run: python3 tools/test_issues.py record web/tests.xml
 
   # Every route in Chromium on the synthetic data sets, a job of its own so the page checks report
   # apart from web-check's.
@@ -123,6 +131,8 @@ jobs:
       - run: just web-browser "$SHARD"
         env:
           SHARD: ${{ matrix.shard }}
+      - if: failure()
+        run: python3 tools/test_issues.py record web/apps/app/tests.xml
       # A failed check's trace shows what its page did, on sample data alone.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

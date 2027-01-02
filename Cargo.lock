@@ -2139,6 +2139,7 @@ dependencies = [
  "rustc-hash",
  "rustix",
  "scry-connector-t3code",
+ "scry-count",
  "scry-harness-claude-code",
  "scry-harness-codex",
  "scry-harness-grok-build",
@@ -2180,6 +2181,7 @@ dependencies = [
  "scry-agent",
  "scry-connector-scry",
  "scry-connector-t3code",
+ "scry-count",
  "scry-feature-pipeline-health",
  "scry-harness-antigravity",
  "scry-harness-claude-code",
@@ -2189,7 +2191,6 @@ dependencies = [
  "scry-known-totals",
  "scry-pipeline",
  "scry-platform",
- "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "scry-server",
@@ -2240,6 +2241,21 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "scry-count"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "chrono",
+ "proptest",
+ "regex",
+ "scry-schema",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -2307,6 +2323,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "chrono",
  "proptest",
+ "scry-count",
  "scry-query",
  "scry-schema",
  "scry-store",
@@ -2337,6 +2354,7 @@ dependencies = [
  "chrono",
  "insta",
  "proptest",
+ "scry-count",
  "scry-query",
  "scry-schema",
  "scry-store",
@@ -2355,6 +2373,7 @@ dependencies = [
  "proptest",
  "prost",
  "rusqlite",
+ "scry-count",
  "scry-pipeline",
  "scry-schema",
  "serde",
@@ -2374,8 +2393,8 @@ dependencies = [
  "chrono",
  "proptest",
  "rustix",
+ "scry-count",
  "scry-pipeline",
- "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "serde",
@@ -2397,8 +2416,8 @@ dependencies = [
  "proptest",
  "quick-xml",
  "rustix",
+ "scry-count",
  "scry-pipeline",
- "scry-query",
  "scry-sanitizer",
  "scry-schema",
  "serde",
@@ -2420,6 +2439,7 @@ dependencies = [
  "chrono",
  "proptest",
  "rusqlite",
+ "scry-count",
  "scry-pipeline",
  "scry-schema",
  "serde",
@@ -2437,6 +2457,7 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "chrono",
  "proptest",
+ "scry-count",
  "scry-pipeline",
  "scry-sanitizer",
  "scry-schema",
@@ -2463,6 +2484,7 @@ dependencies = [
  "chrono",
  "proptest",
  "regex",
+ "scry-count",
  "scry-sanitizer",
  "scry-schema",
  "serde",
@@ -2493,14 +2515,12 @@ dependencies = [
  "chrono",
  "insta",
  "proptest",
- "regex",
+ "scry-count",
  "scry-schema",
  "scry-store",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "thiserror",
- "toml",
 ]
 
 [[package]]
@@ -2552,6 +2572,7 @@ dependencies = [
  "scry-agent",
  "scry-connector-scry",
  "scry-connector-t3code",
+ "scry-count",
  "scry-feature-attention",
  "scry-feature-changes",
  "scry-feature-latency",

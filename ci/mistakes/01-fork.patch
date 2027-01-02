@@ -1,0 +1,13 @@
+Count a fork's inherited usage again in its own rollout.
+just test scry-harness-codex
+
+--- a/crates/harnesses/codex/src/normalize/conversation/rollout.rs
++++ b/crates/harnesses/codex/src/normalize/conversation/rollout.rs
+@@ -663,5 +663,6 @@
+     let is_own_meta =
+         matches!(&item, Item::SessionMeta(meta) if Some(meta.id.as_str()) == copied_by);
+-    if copied_by.is_some() && !is_own_meta {
++    if copied_by.is_some() && !is_own_meta
++        && !matches!(item, Item::EventMsg(Event::TokenCount { .. }) | Item::TokenUsageRecord(_)) {
+         return Err(MapOutcome::Skipped(COPIED_HISTORY));
+     }

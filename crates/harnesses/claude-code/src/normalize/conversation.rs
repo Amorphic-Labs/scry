@@ -6,10 +6,10 @@
 
 mod hook;
 mod metric;
-mod otel;
+pub(crate) mod otel;
 mod quota;
-mod session_tokens;
-mod transcript;
+pub(crate) mod session_tokens;
+pub(crate) mod transcript;
 pub(crate) use transcript::live::follow;
 
 use chrono::{DateTime, Utc};
@@ -46,7 +46,7 @@ pub(crate) const fn owner() -> Owner<'static> {
     Owner::Harness(&KIND)
 }
 
-fn session_id(native: &NativeId) -> SessionId {
+pub(crate) fn session_id(native: &NativeId) -> SessionId {
     SessionId::derive(owner(), &[native])
 }
 
