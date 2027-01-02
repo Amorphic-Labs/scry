@@ -282,6 +282,10 @@ impl Report {
             }
             lines.push(line);
         }
+        if let Some(usage) = &self.undated {
+            costs.push(usage.cost_usd);
+            lines.push(Line::new("unknown", numbers(Some(usage), Some(0))));
+        }
         let adjustment = rounding(&costs, self.total.cost_usd);
         if adjustment != 0 {
             lines.push(Line::new(

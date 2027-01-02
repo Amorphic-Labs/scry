@@ -36,6 +36,7 @@ pub(crate) struct ReportArgs {
     all: bool,
     /// Group by day (default), model, project, session,
     /// agent or subagent. Days run in date order.
+    /// Usage whose day isn't known is under unknown.
     /// Other rows show the highest costs first.
     /// Started counts sessions beginning that day.
     /// Sessions show the start date, project and the
@@ -66,6 +67,8 @@ pub(crate) struct ReportArgs {
     /// and `cost_usd` (exact estimate as text).
     /// A session counts at its first included usage.
     /// Null usage means no token data.
+    /// undated is usage whose day isn't known. Only
+    /// --by day has it, when there is some.
     /// `first_day` is the oldest usage date.
     /// unpriced maps models to tokens left out of cost.
     /// `skipped_records`, `unread_paths` and

@@ -666,6 +666,8 @@ fn usage_with_no_known_day_is_in_the_total_and_in_no_day() {
         assert_eq!(last["undated"]["tokens"], 1005);
         assert_eq!(last["total"], last["undated"]);
         assert!(run(&["--until", replied]).get("undated").is_none());
+        let text = stdout(report(home.path()).env("TZ", zone).arg("--all"));
+        assert!(text.contains("\nunknown           0      0   1,005  <$0.01\nTotal "));
     }
 }
 
