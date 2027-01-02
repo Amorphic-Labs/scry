@@ -17,7 +17,7 @@ fn only_an_objects_own_format_number_can_stop_startup() {
 #[error(
     "cannot read {path:?}\n\
      why:   the file uses format {found}. This version of scry supports up to format {supported}.\n\
-     next:  use the version of scry that wrote the file or a newer version"
+     next:  use a version of scry that reads format {found}"
 )]
 pub struct NewerFormatError {
     path: PathBuf,

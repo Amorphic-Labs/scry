@@ -48,12 +48,19 @@ fn refuses(args: &[&str], relative: &str, bytes: &[u8]) {
     assert_eq!(output.stdout, b"");
     assert!(!install.home.path().join("docker-ran").exists(), "{stderr}");
     assert_eq!(contents(&state), before, "{stderr}");
+    let discard = if args.contains(&"--delete-data") && path.starts_with(&spool) {
+        format!(
+            "\n       To discard pending records, run `scry down`, move {spool:?} aside and retry `scry down --delete-data`."
+        )
+    } else {
+        String::new()
+    };
     assert_eq!(
         stderr,
         format!(
             "scry: cannot read \"{}\"\n\
              why:   the file uses format 2. This version of scry supports up to format 1.\n\
-             next:  use the version of scry that wrote the file or a newer version\n",
+             next:  use a version of scry that reads format 2{discard}\n",
             path.display()
         )
     );
@@ -75,6 +82,13 @@ fn up_leaves_a_newer_deletion_after_a_known_entry_alone() {
 {"format":2,"number":2,"change":"new_kind"}
 "#,
     );
+}
+
+#[test]
+fn a_newer_first_deletion_stops_startup_and_teardown_before_writes() {
+    for args in [&["up"][..], &["down", "--delete-data", "--yes"]] {
+        refuses(args, "deleted-sessions.jsonl.new", br#"{"format":2}"#);
+    }
 }
 
 #[test]
