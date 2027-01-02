@@ -6,7 +6,7 @@ use crate::catalog::model_name;
 use crate::list::SessionTotal;
 use crate::{CallKey, CallList, ClassId, LineOrigin, PriceBook, Tokens};
 use chrono::DateTime;
-use scry_schema::{SessionId, UsageSource};
+use scry_schema::{ModelId, SessionId, UsageSource};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -67,6 +67,9 @@ pub(super) fn reconcile(
         }
     }
     for (id, members) in trees {
+        if fully_listed(&sessions[&id]) {
+            continue;
+        }
         let listed = members.iter().flat_map(|&(member, copies)| {
             let session = &sessions[&member];
             let inherited: BTreeSet<_> = session
@@ -94,6 +97,58 @@ pub(super) fn reconcile(
     CallTable(sessions)
 }
 
+// For one uninterrupted counter, the final reading bounds every possible
+// surplus. Often the session alone covers it, before looking at its children.
+fn fully_listed(session: &Session) -> bool {
+    let list = &session.list;
+    let Some(last) = list.totals.last() else {
+        return false;
+    };
+    if !list.totals.is_sorted_by(|a, b| {
+        a.series == b.series
+            && a.model == b.model
+            && a.tokens.0.iter().zip(b.tokens.0).all(|(&x, y)| x <= y)
+    }) {
+        return false;
+    }
+    let copies = list.copies_end.is_some()
+        || list
+            .details
+            .iter()
+            .any(|(d, _)| matches!(d.origin, LineOrigin::Copied { .. }));
+    let mut known = [0_u64; 6];
+    for cell in &session.cells {
+        if cell.view.model.as_ref() != Some(&last.model) {
+            continue;
+        }
+        if copies {
+            // Shared winners may be inherited. Only rely on direct rows.
+            for &index in &cell.rows {
+                let row = &list.calls[index];
+                if !list.is_copied(row)
+                    && let Some(tokens) = row.tokens(list.detail(row))
+                {
+                    for (n, value) in known.iter_mut().zip(tokens.0) {
+                        *n += u64::from(value);
+                    }
+                }
+            }
+        } else {
+            for (n, value) in known.iter_mut().zip(cell.total.tokens) {
+                *n += value;
+            }
+        }
+    }
+    known
+        .into_iter()
+        .zip(last.tokens.0)
+        .all(|(n, total)| n >= u64::from(total))
+}
+
+fn same_model(a: &ModelId, b: &ModelId) -> bool {
+    a == b || model_name(a.as_str()) == model_name(b.as_str())
+}
+
 fn balances<'a>(
     list: &CallList,
     listed: impl Iterator<Item = CountedCall<'a>>,
@@ -106,7 +161,6 @@ fn balances<'a>(
         let Some(model) = call.cell.model.as_ref() else {
             return Vec::new();
         };
-        let name = model_name(model.as_str());
         let at = call.at.timestamp_nanos_opt().expect("a joined call");
         let mut left = call.sum.tokens;
         // Spend a reply against the first reading that could include it, then
@@ -117,7 +171,7 @@ fn balances<'a>(
             .unwrap_or(rises.len());
         let (before, after) = rises.split_at_mut(split);
         for rise in after.iter_mut().chain(before.iter_mut().rev()) {
-            if model_name(rise.reading.model.as_str()) != name {
+            if !same_model(&rise.reading.model, model) {
                 continue;
             }
             for (amount, n) in left.iter_mut().zip(&mut rise.tokens.0) {
@@ -138,7 +192,7 @@ fn balances<'a>(
         // summary. A bucket absent from every reading says nothing about it.
         if left != [0; 6]
             && list.totals.iter().any(|reading| {
-                model_name(reading.model.as_str()) == name
+                same_model(&reading.model, model)
                     && reading
                         .tokens
                         .0
@@ -147,7 +201,7 @@ fn balances<'a>(
                         .any(|(&n, rest)| n > 0 && rest > 0)
             })
         {
-            rises.retain(|r| model_name(r.reading.model.as_str()) != name);
+            rises.retain(|r| !same_model(&r.reading.model, model));
         }
     }
     rises
@@ -220,9 +274,11 @@ fn increases<'a>(list: &'a CallList, listed: &[CountedCall<'_>]) -> Vec<Rise<'a>
                 let at = call.at.timestamp_nanos_opt().expect("a joined call");
                 at > prior.at
                     && at <= reading.at
-                    && call.cell.model.as_ref().is_some_and(|m| {
-                        model_name(m.as_str()) != model_name(reading.model.as_str())
-                    })
+                    && call
+                        .cell
+                        .model
+                        .as_ref()
+                        .is_some_and(|m| !same_model(m, &reading.model))
             });
         if tokens != Tokens::default() {
             rises.push(Rise {
