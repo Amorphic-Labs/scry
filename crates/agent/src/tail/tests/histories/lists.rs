@@ -119,9 +119,10 @@ async fn the_lists_match_the_invented_sessions() {
                         format!("{harness:?} {troubles:?}, seed {seed}, reversed {reversed}");
                     check_totals(
                         &current,
-                        lists,
+                        &lists,
                         expected.clone(),
-                        troubles == [Trouble::InteractiveForkWithoutRequester],
+                        (troubles == [Trouble::InteractiveForkWithoutRequester])
+                            .then(|| session_id(harness, &history.calls[0].session)),
                         &case,
                     );
                 }
@@ -226,34 +227,55 @@ pub(super) fn check_recording(
     for amount in usage.values_mut() {
         amount.cost_nano_usd = 0;
     }
+    let original = unmarked.then(|| {
+        // In a scripted fork the first request is the only one shared.
+        let first = counted
+            .calls
+            .iter()
+            .min_by_key(|call| call.at)
+            .expect("the original");
+        session_id(harness, &first.session)
+    });
     check_totals(
         &actual,
-        usage,
+        &usage,
         expected,
-        unmarked,
+        original,
         &scenario.display().to_string(),
     );
 }
 
 fn check_totals(
     table: &CallTable,
-    lists: BTreeMap<SessionId, Totals>,
-    expected: BTreeMap<SessionId, Totals>,
-    unmarked: bool,
+    lists: &BTreeMap<SessionId, Totals>,
+    mut expected: BTreeMap<SessionId, Totals>,
+    unmarked: Option<SessionId>,
     case: &str,
 ) {
-    if unmarked {
+    if let Some(original) = unmarked {
         // These forks kept the same request, message, line id and time in
         // both sessions, with no requester or fork marker to name the writer.
-        let all = |sessions: BTreeMap<_, Totals>| {
+        let all = |sessions: &BTreeMap<_, Totals>| {
             sessions
-                .into_values()
+                .values()
+                .copied()
                 .fold(Totals::default(), |mut sum, totals| {
                     sum += totals;
                     sum
                 })
         };
-        assert_eq!(all(lists), all(expected), "{case}");
+        assert_eq!(all(lists), all(&expected), "{case}");
+        // All the original's requests are shared. Only those tied requests
+        // go to the smaller session id. The fork's new replies stay its own.
+        let owner = *expected.keys().next().expect("two holders");
+        let shared = expected.remove(&original).expect("the original");
+        *expected.entry(owner).or_default() += shared;
+        assert_eq!(lists, &expected, "{case}");
+        assert_eq!(
+            table.marks(owner).expect("the owner").owner_uncertain,
+            shared.calls,
+            "{case}"
+        );
         assert!(
             table
                 .sessions()
@@ -261,7 +283,7 @@ fn check_totals(
             "{case}"
         );
     } else {
-        assert_eq!(lists, expected, "{case}");
+        assert_eq!(lists, &expected, "{case}");
     }
 }
 
@@ -429,5 +451,38 @@ fn copies_in_transcripts() {
             if mark == "original-day" { "" } else { mark },
             "{case}"
         );
+    }
+}
+
+#[tokio::test]
+async fn known_miscounts_keep_their_per_session_totals_across_deliveries() {
+    for known in MISCOUNTED {
+        let harness = known.harness;
+        for seed in 0..3 {
+            let history = History::invent(harness, known.troubles, seed);
+            let mixed = [Mixed {
+                harness,
+                seed,
+                history,
+            }];
+            let mut random = Random::new(seed);
+            for import in [
+                in_another_order(&mixed, &mut random).await,
+                in_pieces(&mixed, &mut random).await,
+                twice(&mixed).await,
+            ] {
+                let history = &mixed[0].history;
+                let current = table(&import.records);
+                let original = (known.troubles == [Trouble::InteractiveForkWithoutRequester])
+                    .then(|| session_id(harness, &history.calls[0].session));
+                check_totals(
+                    &current,
+                    &totals(&current),
+                    expected(harness, history),
+                    original,
+                    &format!("{harness:?} {:?} seed {seed}", known.troubles),
+                );
+            }
+        }
     }
 }
