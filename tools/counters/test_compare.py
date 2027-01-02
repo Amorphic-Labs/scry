@@ -12,6 +12,43 @@ from run import changes
 
 
 class Comparison(unittest.TestCase):
+    def test_cchv_reports_each_cache_lifetime_and_codex_gross_input(self):
+        tokens = dict(input=4, read=5, write5m=2, write1h=1, output=7, reasoning=3, nanoUSD=500)
+        for codex in (True, False):
+            split = dict(cache_creation_tokens_5m=0 if codex else 2, cache_creation_tokens_1h=0 if codex else 1)
+            stats = dict(input_tokens=7 if codex else 4, cache_read_tokens=5, output_tokens=7,
+                         context_breakdown=[split])
+            report = {"sessions": [{"sessionId": "one", "models": [{"stats": stats}]}]}
+            counts = sessions("cchv", report, codex)["one"]
+            self.assertEqual(counts, projected("cchv", tokens, codex))
+            stats["output_tokens"] += 1
+            self.assertNotEqual(counts, sessions("cchv", report, codex)["one"])
+
+    @patch("builtins.print")
+    @patch("run.subprocess.check_output", return_value="abc123\n")
+    @patch("run.compare")
+    def test_the_report_records_the_revision_and_verdict_without_hiding_changes(self, compare_counts, _, output):
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "TARGET", Path(directory)), \
+                patch.object(run, "HERE", Path(directory)):
+            group = Path(directory) / "groups" / "case"
+            group.mkdir(parents=True)
+            (group / "manifest.json").write_text('{"known": "call 1 input 5/4"}')
+            (group / "independent.json").write_text('{"version": "1"}')
+            (run.HERE / "differences.txt").write_text("cchv@2 case call 1 input 5/3 | One reply missing.")
+            compare_counts.side_effect = ["call 1 input 5/4", "", "call 1 input 5/3"]
+            self.assertFalse(run.check(group.parent, {"cchv": ["2", "digest"]}))
+            output.assert_called_once()
+            report = json.loads((run.TARGET / "differences.json").read_text())
+            self.assertEqual(report["revision"], "abc123")
+            self.assertEqual([(d["counter"], d["correct"], d["manifest/counter"]) for d in report["differences"]],
+                             [("scry@abc123", "manifest", "call 1 input 5/4"),
+                              ("cchv@2", "manifest", "call 1 input 5/3")])
+            compare_counts.side_effect = ["call 1 input 5/4", "", "call 1 input 5/2"]
+            self.assertTrue(run.check(group.parent, {"cchv": ["2", "digest"]}))
+            output.assert_any_call("+ cchv@2 case call 1 input 5/2")
+            report = json.loads((run.TARGET / "differences.json").read_text())
+            self.assertEqual(report["differences"][-1]["correct"], "unreviewed")
+
     def test_tokscale_compares_only_the_buckets_each_harness_reports(self):
         counts = dict(input=4, read=5, write5m=2, write1h=1, output=7, reasoning=3, nanoUSD=500)
         claude = dict(sessionId="one", input=4, cacheRead=5, cacheWrite=3, output=7, messageCount=1)
