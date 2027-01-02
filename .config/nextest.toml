@@ -4,6 +4,11 @@
 retries = 0
 default-filter = "not (test(/real_(rollouts|transcripts|state)/) | binary(request_digest_real) | test(a_new_recording_is_read_in_full))"
 
+# It times `scry hook` a hundred times over, so no other test takes the processors meanwhile.
+[[profile.default.overrides]]
+filter = "test(/^a_hundred_hooks_/)"
+threads-required = "num-test-threads"
+
 # CI: run every test, not stopping at the first failure.
 [profile.ci]
 fail-fast = false

@@ -28,7 +28,7 @@ mod up;
 mod upkeep;
 mod verify;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -298,23 +298,20 @@ enum ServiceAction {
 }
 
 fn main() -> ExitCode {
+    // A harness waits for its hooks, so one runs before anything it doesn't need is set up, and
+    // also when the global options or the environment (a bad `SCRY_WORKTREE`) don't parse.
+    let hook = hook_args(std::env::args_os().skip(1));
+    if let Some(Ok(hook)) = &hook {
+        return run_hook(hook);
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| logs::filter());
     logs::subscriber(filter, io::stderr).init();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(error) => {
-            // Clap ends a failed parse with exit code 2, which blocks the harness, so a hook whose
-            // global options or environment (a bad `SCRY_WORKTREE`) don't parse still runs, and a
-            // hook whose own arguments don't parse exits 0 without running.
-            if error.use_stderr()
-                && let Some(parsed) = hook_args(std::env::args_os().skip(1))
-            {
-                return parsed.map_or(ExitCode::SUCCESS, |HookArgs { kind, port }| {
-                    run_hook(&kind, port)
-                });
-            }
-            error.exit()
-        }
+        // Clap ends a failed parse with exit code 2, which blocks the harness, so a hook whose own
+        // arguments don't parse exits 0 without running. One that asks for help still gets it.
+        Err(error) if error.use_stderr() && hook.is_some() => return ExitCode::SUCCESS,
+        Err(error) => error.exit(),
     };
     if let Command::Report(args) = &cli.command
         && let Err(error) = args.set_zone()
@@ -341,11 +338,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs `scry hook` for `kind` on `port`, spooling into scry's state folder when the state home
-/// is known.
-fn run_hook(kind: &OsStr, port: u16) -> ExitCode {
+/// Runs `scry hook`, spooling into scry's state folder when the state home is known.
+fn run_hook(hook: &HookArgs) -> ExitCode {
     let state_dir = state_home().ok().map(|home| scry_state_dir(&home));
-    hook::hook(kind, port, state_dir.as_deref())
+    hook::hook(&hook.kind, hook.port, state_dir.as_deref())
 }
 
 /// The XDG state home, which holds scry's state folder.
@@ -383,8 +379,8 @@ async fn run(cli: Cli, kept: Vec<up::KeptListener>) -> anyhow::Result<ExitCode> 
         command,
     } = cli;
     // A hook reads no config and never fails, so a broken install can't block the harness.
-    if let Command::Hook(HookArgs { kind, port }) = &command {
-        return Ok(run_hook(kind, *port));
+    if let Command::Hook(hook) = &command {
+        return Ok(run_hook(hook));
     }
     let state_home = state_home()?;
     if let Command::Report(args) = command {

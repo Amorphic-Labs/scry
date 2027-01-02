@@ -17,11 +17,13 @@
 //! collector acknowledges it, so a restart sends every file still there again: a record is sent
 //! at least once and never lost while it is on disk. OTLP requests wait while the resender's
 //! queue is full and hook and live records go on past them, so an OTLP backlog delays no hook.
-//! A write syncs its file and then the folder before it returns, as the cursor file's save does,
-//! and creating the spool syncs the entries of the folders it creates, so a record the agent or
-//! `scry hook` acknowledged survives a host crash once the state folder itself is on disk, as the
+//! The agent's write syncs its file and then the folder before it returns, as the cursor file's
+//! save does, and its start syncs the entries that name the spool's folders, so a record the agent
+//! acknowledged survives a host crash once the state folder itself is on disk, as the
 //! cursor file does. A folder sync that fails after the rename is logged at warn and keeps the
-//! record, since the reader may already be sending it. Before writing any bytes the writer
+//! record, since the reader may already be sending it. `scry hook` syncs nothing, because a sync
+//! can take longer than a harness may wait for it: a host crash can lose what it wrote in the last
+//! seconds, as it can the harness's own transcript. Before writing any bytes the writer
 //! adds the complete file's hash to its temporary name. If the writer exits before publication,
 //! the reader can send a verified file in place and keep it until acknowledgement.
 //!
@@ -179,7 +181,7 @@ pub fn spool_hook(
             observed_unix_nanos: received_unix_nanos,
             origin: Origin::Hook { kind, hook_id },
         };
-        write_record(dir, &header, payload)
+        publish(dir, &header, payload, |_| Ok(()))
     };
     if let Err(reason) = written {
         mark(dir, reason);
@@ -253,20 +255,10 @@ impl Origin {
 /// Creates `dir` and the folders above it, readable by the owner only: spooled records hold
 /// prompts and tool output.
 fn create_dir(dir: &Path) -> io::Result<()> {
-    let created: Vec<&Path> = dir
-        .ancestors()
-        .take_while(|folder| !folder.exists())
-        .collect();
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(dir)?;
-    // Sync the entry naming each folder this call created, so a record synced into `dir` is still
-    // reachable after a crash.
-    for parent in created.iter().filter_map(|folder| folder.parent()) {
-        sync_folder(parent);
-    }
-    Ok(())
+        .create(dir)
 }
 
 /// Syncs `folder`, so the entries just written in it survive a host crash. A failure is logged at
@@ -293,16 +285,43 @@ fn file_name(extension: &str) -> String {
     format!("{:0TIMESTAMP_WIDTH$}-{id}.{extension}", unix_nanos_now())
 }
 
+/// The name of the record file for `header`. A hook record's is made of its receive time and id, so
+/// when the agent answers too late and `scry hook` spools the payload as well, both write one file.
+fn record_name(header: &Header) -> String {
+    match &header.origin {
+        Origin::Hook { hook_id, .. } if let Ok(id) = Uuid::parse_str(hook_id.as_str()) => format!(
+            "{:0TIMESTAMP_WIDTH$}-{id}.{RECORD_EXTENSION}",
+            header.observed_unix_nanos
+        ),
+        Origin::Hook { .. } | Origin::Live { .. } | Origin::Otlp { .. } => {
+            file_name(RECORD_EXTENSION)
+        }
+    }
+}
+
 /// Publishes a record in `dir` only after syncing the checksummed temporary file described
 /// in the module documentation. A write failure returns the reason to count.
 ///
 /// The final rename publishes the record, which the reader may send at once. A failed
 /// folder sync then warns but leaves the published file in place.
 fn write_record(dir: &Path, header: &Header, body: &[u8]) -> Result<(), DropReason> {
-    let name = file_name(RECORD_EXTENSION);
+    publish(dir, header, body, fs::File::sync_all)?;
+    sync_folder(dir);
+    Ok(())
+}
+
+/// Publishes a record in `dir` once `sync` ran on its complete temporary file. A write failure
+/// returns the reason to count.
+fn publish(
+    dir: &Path,
+    header: &Header,
+    body: &[u8],
+    sync: impl FnOnce(&fs::File) -> io::Result<()>,
+) -> Result<(), DropReason> {
+    let name = record_name(header);
     let mut line = serde_json::to_vec(header).map_err(|_| DropReason::SpoolWriteFailed)?;
     line.push(b'\n');
-    if let Err(error) = write_file(dir, &name, [&line, body]) {
+    if let Err(error) = write_file(dir, &name, [&line, body], sync) {
         debug!(
             error = &error as &dyn std::error::Error,
             dir = %dir.display(),
@@ -310,7 +329,6 @@ fn write_record(dir: &Path, header: &Header, body: &[u8]) -> Result<(), DropReas
         );
         return Err(write_failure(error.kind()));
     }
-    sync_folder(dir);
     Ok(())
 }
 
@@ -429,7 +447,12 @@ fn checksummed_path(dir: &Path, name: &str, writer: Writer, parts: [&[u8]; 2]) -
     temporary_path(dir, name, writer, &URL_SAFE_NO_PAD.encode(hash.finalize()))
 }
 
-fn write_file(dir: &Path, name: &str, parts: [&[u8]; 2]) -> io::Result<()> {
+fn write_file(
+    dir: &Path,
+    name: &str,
+    parts: [&[u8]; 2],
+    sync: impl FnOnce(&fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     // If the hook's deadline interrupts hashing, the empty file still counts as a drop.
     let writer = Writer::current();
     let mut temporary = pending_path(dir, name, writer);
@@ -444,7 +467,7 @@ fn write_file(dir: &Path, name: &str, parts: [&[u8]; 2]) -> io::Result<()> {
             file.write_all(line)
         })
         .and_then(|()| file.write_all(body))
-        .and_then(|()| file.sync_all())
+        .and_then(|()| sync(&file))
         .and_then(|()| fs::rename(&temporary, published));
     if written.is_err() {
         let _ = fs::remove_file(temporary);
@@ -482,9 +505,15 @@ impl Spool {
     /// write. A folder that can't be created is logged, and every write fails until it exists.
     pub(crate) async fn create(&self) {
         let dir = Arc::clone(&self.dir);
-        let created = tokio::task::spawn_blocking(move || create_dir(&dir))
-            .await
-            .expect("creating a folder doesn't panic");
+        let created = tokio::task::spawn_blocking(move || {
+            create_dir(&dir)?;
+            // The entries that name the spool and the folder of every spool, which `scry hook` may
+            // have created unsynced, so a record synced into `dir` is reachable after a crash.
+            dir.ancestors().skip(1).take(2).for_each(sync_folder);
+            io::Result::Ok(())
+        })
+        .await
+        .expect("creating a folder doesn't panic");
         if let Err(error) = created {
             error!(
                 error = &error as &dyn std::error::Error,
@@ -565,13 +594,20 @@ impl Spool {
                 origin,
             };
             let dir = Arc::clone(&self.dir);
-            tokio::task::spawn_blocking(move || write_record(&dir, &header, &body))
-                .await
-                .expect("a spool write doesn't panic")
+            let reader = Arc::clone(&self.written);
+            tokio::task::spawn_blocking(move || {
+                let written = write_record(&dir, &header, &body);
+                // Here, since a hook that stops waiting for the answer ends the call around this.
+                if written.is_ok() {
+                    reader.notify_one();
+                }
+                written
+            })
+            .await
+            .expect("a spool write doesn't panic")
         };
-        match written {
-            Ok(()) => self.written.notify_one(),
-            Err(reason) => self.counts.count_drops(reason, records),
+        if let Err(reason) = written {
+            self.counts.count_drops(reason, records);
         }
         written
     }
@@ -1311,6 +1347,31 @@ mod tests {
         };
         assert!(file.exists(), "kept until the collector acknowledges it");
         assert!(queue.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_hook_both_the_agent_and_scry_hook_spool_is_one_record() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path();
+        let id = hook_id("0b6e1111-2222-4333-8444-555566667777");
+        let agent = Spool::new(dir.to_owned(), None, Arc::default());
+
+        // The agent's answer came too late for the hook, which spooled the payload itself.
+        spool_hook(dir, kind(), id.clone(), 7, b"{}");
+        let body = Bytes::from_static(b"{}");
+        let written = agent.write_hook(kind(), id.clone(), 7, body).await;
+
+        assert_eq!(written, Ok(()));
+        assert_eq!(names(dir).len(), 1);
+        // Another payload of the same moment is another record.
+        spool_hook(
+            dir,
+            kind(),
+            hook_id("0b6e1111-2222-4333-8444-555566668888"),
+            7,
+            b"{}",
+        );
+        assert_eq!(names(dir).len(), 2);
     }
 
     #[tokio::test]

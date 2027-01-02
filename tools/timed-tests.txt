@@ -18,6 +18,7 @@ crates/cli/src/purge.rs | simulate a slow server response for the request deadli
 crates/cli/src/status.rs | simulate the listener latency measured by the probe. | tokio::time::sleep(delay).await;
 crates/cli/tests/down.rs | verify the process stays alive while up holds its lock. | thread::sleep(Duration::from_millis(300));
 crates/cli/tests/e2e.rs | poll readiness until the two-minute deadline. | sleep(Duration::from_millis(500));
+crates/cli/tests/hook.rs | spread the payload over longer than a hook may wait for scry. | std::thread::sleep(Duration::from_millis(40));
 crates/cli/tests/support/process.rs | poll the child process within the bounded attempt count. | std::thread::sleep(Duration::from_millis(20));
 crates/connectors/t3code/src/tests.rs | poll the fake reader's log until the deadline. | tokio::time::sleep(Duration::from_millis(10)).await;
 crates/harnesses/claude-code/src/capture/quota/tests.rs | poll the fake command's request count for at most 200 attempts. | tokio::time::sleep(Duration::from_millis(50)).await;

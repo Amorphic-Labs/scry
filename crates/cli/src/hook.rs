@@ -1,7 +1,11 @@
 //! `scry hook <kind>`: reads a hook payload on stdin, mints `scry.hook_id` and the receive time
-//! once, posts it to the agent's hook receiver, and always exits 0 within a 2 s deadline that
-//! covers the spool write too, so a hook holds the harness up for about 2 s at most and
-//! never fails it (`REVIEW_RULES.md` rule 7).
+//! once, posts it to the agent's hook receiver, and always exits 0, so it never fails the harness
+//! (`REVIEW_RULES.md` rule 7).
+//!
+//! A harness waits for its hooks, so once the payload is read nothing scry does holds it up for
+//! 50 ms: the agent has [`ANSWER_WITHIN`] to answer, and the spool write that follows when it
+//! doesn't waits for no disk. The payload is read to its end first, however slowly it comes,
+//! because a harness that runs on Node or Bun drops what it hasn't written when the hook ends.
 //!
 //! It retries, with the same id, only when the agent took the connection but no answer came
 //! back, so the payload may have arrived; a refused connection (the agent is down) and any
@@ -23,8 +27,14 @@ use scry_agent::HOOK_PAYLOAD_LIMIT_BYTES;
 use scry_schema::{HarnessKind, HookId};
 use uuid::Uuid;
 
-/// The whole hook's budget, reading stdin and the spool write included.
+/// How long the harness has to write the payload; one that never closes the hook's stdin is given
+/// up then.
 const DEADLINE: Duration = Duration::from_secs(2);
+
+/// How long the agent has to answer once the payload is read. With the process's own start and a
+/// spool write, the hook stays well under the 50 ms it may take. A late answer loses nothing: the
+/// agent's copy and the spooled one are one file.
+const ANSWER_WITHIN: Duration = Duration::from_millis(10);
 
 /// The part of the budget the post leaves for a spool write.
 const SPOOL_RESERVE: Duration = Duration::from_millis(300);
@@ -44,28 +54,36 @@ pub(crate) fn hook(kind: &OsStr, port: u16, scry_state_dir: Option<&Path>) -> Ex
     };
     #[expect(
         clippy::disallowed_methods,
-        reason = "the hook's deadline runs from its start"
+        reason = "the harness's time to write runs from the hook's start"
     )]
-    let deadline = Instant::now() + DEADLINE;
+    let read_by = Instant::now() + DEADLINE;
+    let Some(payload) = read_payload(io::stdin(), read_by) else {
+        return ExitCode::SUCCESS;
+    };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the harness waits for scry from here on"
+    )]
+    let deadline = Instant::now() + ANSWER_WITHIN + SPOOL_RESERVE;
     let agent = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     // Without a state folder there is no spool, and the payload is lost uncounted.
     let spool_dir = scry_state_dir.map(|dir| scry_agent::spool_dir(dir, port));
-    hand_off(kind, agent, spool_dir, io::stdin(), deadline);
+    hand_over(kind, agent, spool_dir, payload, deadline);
     ExitCode::SUCCESS
 }
 
-/// Reads `input` to its end and posts it to the hook receiver at `agent` under one newly minted
-/// id, spooling it into `spool_dir` when the agent didn't answer, or leaves a marker there instead
-/// when it is over the limit, all by `deadline`; how the hand-off ended, or `None` when `input`
-/// was empty, unreadable or neither ended nor passed the limit in time, so nothing was posted.
-fn hand_off(
+/// Posts `payload` to the hook receiver at `agent` under one newly minted id, spooling it into
+/// `spool_dir` when the agent didn't answer, or leaves a marker there instead when it is over the
+/// limit, all by `deadline`; how that ended, or `None` when the payload was empty, so nothing was
+/// posted.
+fn hand_over(
     kind: HarnessKind,
     agent: SocketAddr,
     spool_dir: Option<PathBuf>,
-    input: impl Read + Send + 'static,
+    payload: Payload,
     deadline: Instant,
 ) -> Option<HandOff> {
-    let payload = match read_payload(input, deadline)? {
+    let payload = match payload {
         Payload::Within(payload) if payload.is_empty() => return None,
         Payload::Within(payload) => payload,
         Payload::OverLimit { mut rest } => {
@@ -119,7 +137,7 @@ fn hand_off(
     Some(HandOff::Posted(delivery))
 }
 
-/// How a hand-off ended.
+/// How handing a payload over ended.
 #[derive(Debug, PartialEq, Eq)]
 enum HandOff {
     /// The payload was posted and, when the agent didn't answer, spooled, provided scry's state
@@ -293,6 +311,18 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+
+    /// Reads `input` and hands it over as the hook does, both by `deadline`.
+    fn hand_off(
+        kind: HarnessKind,
+        agent: SocketAddr,
+        spool_dir: Option<PathBuf>,
+        input: impl Read + Send + 'static,
+        deadline: Instant,
+    ) -> Option<HandOff> {
+        let payload = read_payload(input, deadline)?;
+        hand_over(kind, agent, spool_dir, payload, deadline)
+    }
 
     fn id(text: &str) -> HookId {
         text.parse().expect("a valid id")
