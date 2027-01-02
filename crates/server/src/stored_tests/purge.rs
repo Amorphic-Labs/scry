@@ -1234,6 +1234,84 @@ async fn a_session_purge_that_fails_partway_retries_to_a_whole_purge_with_its_fi
     assert_eq!(deleted, before);
 }
 
+/// Deletes the first log in an unmerged part, leaving its purge's rewrite for the next pass.
+async fn delete_first_log(r: &Replaying, harness: &Arc<dyn Harness>, secret: &str) {
+    client_on(&r.database)
+        .query("SYSTEM STOP TTL MERGES raw_otel_logs")
+        .execute()
+        .await
+        .expect("keeps the old test day from merging before the purge");
+    r.insert_tagged(
+        &[
+            "a:1:first".to_owned(),
+            format!("b:1:{secret}"),
+            format!("c:1:{}", "k".repeat(secret.len())),
+        ],
+        secret,
+    )
+    .await;
+    r.normalize(harness).await;
+    r.stores
+        .postgres
+        .start_session_purge(
+            TenantId::from_uuid(r.tenant),
+            &EventsHarness::kind(),
+            EventsHarness::session("a"),
+            "local",
+        )
+        .await
+        .expect("starts the purge");
+    let progress = runner(harness).pass(&r.stores).await.expect("deletes");
+    assert_eq!(progress, Progress::Advanced);
+}
+
+/// Every log on disk, including deleted rows and unmasked text under patches.
+async fn physical_logs(r: &Replaying) -> Vec<(u64, u64, String)> {
+    client_on(&r.database)
+        .query(
+            "SELECT _block_number, _block_offset, Body FROM raw_otel_logs \
+             WHERE tenant_id = {tenant:UUID} ORDER BY _block_number, _block_offset \
+             SETTINGS apply_patch_parts = 0, apply_deleted_mask = 0",
+        )
+        .param("tenant", r.tenant.to_string())
+        .fetch_all()
+        .await
+        .expect("reads every log")
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_purge_keeps_the_raw_position_of_each_surviving_log() {
+    let r = Replaying::new("purge-positions").await;
+    let v1 = events_harness(1);
+    delete_first_log(&r, &v1, &fake_secret()).await;
+    let before = physical_logs(&r).await;
+    assert_eq!(before.len(), 3);
+    assert_eq!(before[0].2, "a:1:first");
+    r.replay(&runner(&v1)).await;
+    assert_eq!(physical_logs(&r).await, before[1..]);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_secret_purge_masks_only_the_log_it_found_before_a_rewrite() {
+    let r = Replaying::new("purge-before-rewrite").await;
+    let v1 = events_harness(1);
+    let secret = fake_secret();
+    delete_first_log(&r, &v1, &secret).await;
+    let api = app(&r, &[&v1]);
+    let body = serde_json::json!({ "rule": RULE, "value": secret }).to_string();
+    let (status, _, _) = send(&api, "POST", "/api/v0/purges/secrets", Some(&body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // The next pass rewrites the session purge's partition before it masks the saved matches.
+    r.replay(&runner(&v1)).await;
+    let logs = physical_logs(&r).await;
+    assert_eq!(logs.len(), 2);
+    assert_eq!(logs[0].2, format!("b:1:{}", "*".repeat(secret.len())));
+    assert_eq!(logs[1].2, format!("c:1:{}", "k".repeat(secret.len())));
+}
+
 #[tokio::test]
 #[ignore = "needs the services"]
 async fn a_secret_purge_waits_for_a_pending_rewrite_before_masking_raw() {
