@@ -21,7 +21,10 @@ use std::path::PathBuf;
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
 
-pub use count::{Comparison, CountedCall, CountedFiles, ParseStoredCallError, Parting, StoredCall};
+pub use count::{
+    Comparison, CountedCall, CountedFiles, ParseStoredCallError, Parting, Source, StoredCall,
+    Unlisted,
+};
 pub use price::Model;
 
 /// A harness whose files the crate writes.
