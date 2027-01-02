@@ -27,6 +27,7 @@ use super::*;
 use crate::envelope::{AgentAttributes, Envelope};
 
 mod counters;
+mod damage;
 mod lists;
 mod odd_files;
 mod orders;
@@ -559,11 +560,8 @@ async fn twice(histories: &[Mixed]) -> Import {
     import
 }
 
-/// How many damaged files of one harness a run reads, unless [`DAMAGE_TIME`] is over first.
-const DAMAGED_FILES: u64 = 5_000;
-
-/// How long a run reads them at most, on a slow machine.
-const DAMAGE_TIME: Duration = Duration::from_secs(30);
+/// The minimum number of changed files that must reach each reader.
+const DAMAGED_FILES: usize = 5_000;
 
 /// How many histories are damaged and read at once.
 const BATCH: u64 = 100;
@@ -595,18 +593,13 @@ fn first_seed(variable: &str) -> u64 {
     clippy::print_stdout,
     reason = "the seed a failed run is repeated from"
 )]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the run ends at a wall-clock deadline"
-)]
 async fn read_damaged(harness: HarnessName) {
     let first_seed = first_seed(DAMAGE_SEED);
     println!("damaged files from {DAMAGE_SEED}={first_seed}");
-    let deadline = std::time::Instant::now() + DAMAGE_TIME;
     let normalizers = normalizers();
     let mut read_files = 0;
     let mut seed = first_seed;
-    while read_files < DAMAGED_FILES && std::time::Instant::now() < deadline {
+    while read_files < DAMAGED_FILES {
         let mut import = Import::new();
         let mut histories = mixed_histories(harness, seed..seed + BATCH);
         let mut originals = Vec::new();
@@ -622,20 +615,45 @@ async fn read_damaged(harness: HarnessName) {
                 damage(&mut file.bytes, &mut random);
             }
             import.write_history(*harness, history);
-            read_files += history.files.len() as u64;
         }
         import.read().await;
+        let before = read_files;
+        let root = import.home.path().join(folder(harness));
+        let mut seen = HashSet::new();
         for record in &import.records {
+            if let RawSignal::Log(log) = &record.signal {
+                seen.insert(Path::new(&log.attributes[envelope::FILE]));
+            }
             assert_no_row_from_half_a_line(&normalizers, record, seed);
         }
         let listed = lists::damaged(&import);
         let counted = import.calls();
         for (damaged, originals) in histories.iter().zip(&originals) {
-            assert_intact_calls_count_once(damaged, originals, &listed);
-            assert_intact_calls_count_once(damaged, originals, &counted);
+            for (file, original) in damaged.history.files.iter().zip(originals) {
+                if file != original && seen.contains(root.join(&file.path).as_path()) {
+                    read_files += 1;
+                }
+            }
+            damage::check(
+                damaged.harness,
+                damaged.seed,
+                &damaged.history.files,
+                || {
+                    assert_intact_calls_count_once(damaged, originals, &listed);
+                    assert_intact_calls_count_once(damaged, originals, &counted);
+                },
+            );
         }
+        assert!(
+            read_files > before,
+            "no damaged files reached the reader, {DAMAGE_SEED}={seed}"
+        );
         seed += BATCH;
     }
+    assert!(
+        read_files >= 5_000,
+        "{harness:?}, {DAMAGE_SEED}={first_seed}"
+    );
     println!("read {read_files} damaged files of {harness:?}");
 }
 
@@ -707,6 +725,7 @@ fn assert_no_row_from_half_a_line(
             lists::read(&record).is_empty(),
             "{DAMAGE_SEED}={seed}: call list from half a line"
         );
+        damage::check_malformed(normalizers, &record, seed);
         let rows = test_util::rows(normalizers, &record);
         assert!(
             rows.is_empty(),
