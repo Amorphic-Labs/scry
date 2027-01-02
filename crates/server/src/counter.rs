@@ -43,11 +43,52 @@ pub(crate) struct Counters {
     enabled: bool,
 }
 
+/// The selected count outlives aggregation. Check its lifetime again once the
+/// complete answer is ready, including any encoding for the caller.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UsageRead {
+    tenant: TenantId,
+    pub(crate) number: u64,
+    pinned: bool,
+}
+
+impl UsageRead {
+    pub(crate) fn start(
+        app: &crate::App,
+        tenant: TenantId,
+        table: Option<u64>,
+    ) -> Result<(Arc<Counted>, Self), Problem> {
+        let counter = app
+            .counters
+            .get(tenant)
+            .ok_or_else(|| Problem::busy("Usage is loading.".into(), Duration::from_secs(1)))?;
+        let counted = counter.at(table)?;
+        let read = Self {
+            tenant,
+            number: counted.number,
+            pinned: table.is_some(),
+        };
+        Ok((counted, read))
+    }
+
+    pub(crate) async fn check(self, app: &crate::App) -> Result<bool, Problem> {
+        let state = app
+            .stores
+            .postgres
+            .usage_state(self.tenant)
+            .await
+            .map_err(Problem::internal)?;
+        let counter = app.counters.get(self.tenant).ok_or_else(table_gone)?;
+        Ok(counter.check_read(self.number, self.pinned, state.as_ref())? || counter.is_pending())
+    }
+}
+
 /// A count and the dimensions in force when it was made.
 #[derive(Debug)]
 pub(crate) struct Counted {
     pub(crate) number: u64,
     pub(crate) table: CallTable,
+    pub(crate) aborted: Arc<Vec<(i64, String)>>,
     pub(crate) classes: BTreeMap<ClassId, CallClass>,
     pub(crate) harnesses: Arc<BTreeMap<SessionId, Box<str>>>,
     pub(crate) repositories: Arc<BTreeMap<SessionId, String>>,
@@ -91,6 +132,12 @@ pub(crate) struct Counter {
     // Only blocking workers lock the batch. No store operation runs under either lock.
     batch: Mutex<Batch>,
     tables: Mutex<Tables>,
+}
+
+#[derive(Default)]
+pub(crate) struct ScanInput {
+    pub(crate) copies: Vec<CallCopyRow>,
+    aborted: BTreeSet<(TenantId, SessionId)>,
 }
 
 impl Counters {
@@ -194,12 +241,23 @@ impl Counters {
         });
     }
 
-    /// Set aside only the copies on the scan's mapping worker, before the insert takes the rows.
-    pub(crate) fn copies(&self, tables: &[TableRows]) -> Vec<CallCopyRow> {
+    /// Save the count's inputs before the insert takes the rows.
+    pub(crate) fn input(&self, tables: &[TableRows]) -> ScanInput {
         if !self.enabled {
-            return Vec::new();
+            return ScanInput::default();
         }
-        tables
+        let aborted = tables
+            .iter()
+            .filter(|rows| rows.table() == CoreTable::Error)
+            .flat_map(TableRows::rows)
+            .filter_map(|row| match row {
+                CoreRow::Error(error) if error.is_cost_unknown => {
+                    Some((error.header.tenant_id, error.session_id))
+                }
+                _ => None,
+            })
+            .collect();
+        let copies = tables
             .iter()
             .filter(|rows| rows.table() == CoreTable::CallCopy)
             .flat_map(TableRows::rows)
@@ -207,22 +265,26 @@ impl Counters {
                 CoreRow::CallCopy(copy) => Some((**copy).clone()),
                 _ => None,
             })
-            .collect()
+            .collect();
+        ScanInput { copies, aborted }
     }
 
     /// Join everything the pass stored, including rows that landed on a failed first try.
     pub(crate) async fn join(
         &self,
         postgres: &Postgres,
-        mut copies: Vec<CallCopyRow>,
+        ScanInput {
+            mut copies,
+            aborted,
+        }: ScanInput,
         replaying: BTreeSet<(TenantId, SessionId)>,
     ) -> Result<(), CopyError> {
-        if copies.is_empty() {
+        if copies.is_empty() && aborted.is_empty() {
             return Ok(());
         }
         let counters = self.clone();
         let changed = run_off_workers(move || {
-            let mut changed = Vec::new();
+            let mut changed = BTreeMap::new();
             copies.sort_unstable_by_key(|row| {
                 (
                     row.header.tenant_id,
@@ -236,7 +298,7 @@ impl Counters {
                 let tenant = first.header.tenant_id;
                 let Some(counter) = counters.get(tenant) else {
                     while rows.next_if(|row| row.header.tenant_id == tenant).is_some() {}
-                    changed.push((tenant, None));
+                    changed.insert(tenant, None);
                     continue;
                 };
                 let mut joined = Vec::new();
@@ -257,7 +319,16 @@ impl Counters {
                 if !joined.is_empty() {
                     counter.facts_changed(joined.into_iter());
                     drop(batch);
-                    changed.push((tenant, Some(counter)));
+                    changed.insert(tenant, Some(counter));
+                }
+            }
+            // An aborted request has no copy. Its coverage still changes on every server.
+            for &(tenant, session) in aborted.difference(&replaying) {
+                let local = changed
+                    .entry(tenant)
+                    .or_insert_with(|| counters.get(tenant));
+                if let Some(counter) = local {
+                    counter.reload(&[session]);
                 }
             }
             Ok::<_, CopyError>(changed)
@@ -499,10 +570,7 @@ impl Counter {
             inputs.update(stores, tenant, batch, changes).await?;
         }
         reading.release().await?;
-        let mut table = scry_count::count(
-            &inputs.lists.values().cloned().collect::<Vec<_>>(),
-            inputs.prices.as_ref().expect("prices loaded"),
-        );
+        let mut table = inputs.count();
         if let Some(previous) = &previous {
             table.reuse(&previous.table);
         }
@@ -511,6 +579,7 @@ impl Counter {
         let counted = Arc::new(Counted {
             number,
             table,
+            aborted: Arc::clone(&inputs.aborted),
             classes: inputs
                 .classes
                 .iter()
@@ -590,6 +659,7 @@ enum CountError {
 #[derive(Default)]
 pub(crate) struct Inputs {
     prices: Option<PriceBook>,
+    aborted: Arc<Vec<(i64, String)>>,
     lists: BTreeMap<SessionId, Arc<CallList>>,
     classes: BTreeMap<CallClass, ClassId>,
     harnesses: Arc<BTreeMap<SessionId, Box<str>>>,
@@ -597,6 +667,28 @@ pub(crate) struct Inputs {
 }
 
 impl Inputs {
+    fn count(&self) -> CallTable {
+        let links = self
+            .classes
+            .iter()
+            .map(|(class, &id)| {
+                (
+                    id,
+                    scry_count::LinkedModel {
+                        model: class.call_model.clone(),
+                        speed: class.speed,
+                        service_tier: class.service_tier.clone(),
+                    },
+                )
+            })
+            .collect();
+        scry_count::count_with_links(
+            &self.lists.values().cloned().collect::<Vec<_>>(),
+            self.prices.as_ref().expect("prices loaded"),
+            &links,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) async fn tick(&mut self, app: &crate::App, tenant: TenantId) -> Arc<Counted> {
         let counter = app.counters.get(tenant).expect("configured tenant");
@@ -609,6 +701,7 @@ impl Inputs {
 
     async fn load(stores: &Stores, tenant: TenantId) -> Result<Self, CountError> {
         let mut inputs = Self {
+            aborted: Arc::new(stores.clickhouse.aborted_requests(tenant).await?),
             prices: Some(load_prices(stores, tenant).await?),
             repositories: Arc::new(stores.clickhouse.read_call_repositories(tenant).await?),
             ..Self::default()
@@ -639,6 +732,8 @@ impl Inputs {
             }
         }
         if !changes.reload.is_empty() {
+            self.aborted = Arc::new(stores.clickhouse.aborted_requests(tenant).await?);
+
             let sessions: Vec<_> = changes.reload.into_iter().collect();
             for chunk in sessions.chunks(IDS_PER_QUERY) {
                 self.replace(stores, tenant, Holders::Sessions(chunk))
@@ -796,6 +891,7 @@ mod tests {
         Arc::new(Counted {
             number,
             table: CallTable::default(),
+            aborted: Arc::default(),
             classes: BTreeMap::new(),
             harnesses: Arc::default(),
             repositories: Arc::default(),

@@ -103,6 +103,9 @@ pub(super) enum QueryError {
     /// The metric refused the monitor's query, as a change of its definition can.
     #[error("the monitor's metric refuses its query")]
     Compile(#[source] CompileError),
+    /// The count has not loaded or was revoked during the read.
+    #[error("cannot read the counted metric")]
+    Count(Problem),
     /// Reading the metric failed.
     #[error("cannot read the monitor's metric")]
     Metric(#[source] ClickHouseQueryError),
@@ -140,7 +143,8 @@ impl QueryError {
     fn refusal_message(&self) -> Option<String> {
         match self {
             Self::Sql(err) => sql_refusal_message(err),
-            Self::Compile(_)
+            Self::Count(_)
+            | Self::Compile(_)
             | Self::Metric(_)
             | Self::MetricTimedOut(_)
             | Self::ReaderTenant(_)
@@ -152,6 +156,9 @@ impl QueryError {
     /// setting the read-only reader refused has its own; any other refusal is about the caller's
     /// own SQL, so it goes back to them as the query's field error; anything else is the server's.
     pub(super) fn problem(self) -> Problem {
+        if let Self::Count(problem) = self {
+            return problem;
+        }
         if scry_store::is_busy(&self) {
             return Problem::internal(self);
         }
@@ -363,12 +370,43 @@ pub(super) async fn query_answer(
     match source {
         Source::Metric(source) => {
             let query = source.query(range);
-            let compiled = source.metric.compile(&query).map_err(QueryError::Compile)?;
             app.stores
                 .clickhouse
                 .check_reader_tenant(tenant)
                 .await
                 .map_err(QueryError::ReaderTenant)?;
+            if matches!(source.metric.source, scry_query::MetricSource::Counted(_)) {
+                let limit = source
+                    .metric
+                    .series_limit(&query)
+                    .map_err(QueryError::Compile)?;
+                let read = crate::metrics::counted::metric(
+                    app,
+                    tenant,
+                    source.usage.get().map(|read| read.number),
+                    source.metric,
+                    &query,
+                    limit,
+                );
+                let (scry_store::PageRead { mut page, read }, usage) =
+                    tokio::time::timeout(limits.timeout, read)
+                        .await
+                        .map_err(|_| QueryError::MetricTimedOut(limits.timeout))?
+                        .map_err(QueryError::Count)?;
+                source.usage.get_or_init(|| usage);
+                let is_truncated = page.next.is_some() || page.rows.len() > limits.rows;
+                page.rows.truncate(limits.rows);
+                return Ok(metric_answer(
+                    source,
+                    &query,
+                    MetricAnswer {
+                        rows: page.rows,
+                        is_truncated,
+                        read,
+                    },
+                ));
+            }
+            let compiled = source.metric.compile(&query).map_err(QueryError::Compile)?;
             let mut answer = app
                 .stores
                 .clickhouse
@@ -1043,7 +1081,11 @@ impl MonitorPass<'_> {
     /// is recorded in `core_monitor_run`, after a certified match monitor's run keeps its rows.
     async fn run(&self, source: &Source<'_>, due_at: DateTime<Utc>, open: Vec<StoredAlert>) {
         let range = self.range();
-        if !self.claim(due_at).await {
+        // A first load or a deletion can leave a counted monitor without a table. Keep
+        // its run due for the next pass instead of skipping a whole alerting period.
+        let counted = matches!(source, Source::Metric(metric)
+            if matches!(metric.metric.source, scry_query::MetricSource::Counted(_)));
+        if !counted && !self.claim(due_at).await {
             return;
         }
         // Taken before the query begins, so a purge that ends after it withholds the rows.
@@ -1054,7 +1096,18 @@ impl MonitorPass<'_> {
                 .map(|generation| (certificate, generation)),
             None => None,
         };
-        let Readings { answer, earlier } = match self.read(source, range).await {
+        let result = self.read(source, range).await;
+        if counted {
+            if matches!(&result, Err(QueryError::Count(problem))
+                if problem.is(ProblemKind::Busy) || problem.is(ProblemKind::TableGone))
+            {
+                return;
+            }
+            if !self.claim(due_at).await {
+                return;
+            }
+        }
+        let Readings { answer, earlier } = match result {
             Ok(readings) => readings,
             Err(err) => {
                 debug!(monitor_id = %self.monitor.id, error = &err as &dyn Error, "monitor's query failed");
@@ -1156,10 +1209,11 @@ impl MonitorPass<'_> {
     async fn read(&self, source: &Source<'_>, range: TimeRange) -> Result<Readings, QueryError> {
         while_unswapped(self.app, self.monitor.id, async {
             let answer = query_answer(self.app, source, self.tenant, range, RUN_LIMITS).await?;
-            Ok(Readings {
-                answer,
-                earlier: self.earlier_runs().await,
-            })
+            let earlier = self.earlier_runs().await;
+            if let Some(usage) = source.usage() {
+                usage.check(self.app).await.map_err(QueryError::Count)?;
+            }
+            Ok(Readings { answer, earlier })
         })
         .await
     }

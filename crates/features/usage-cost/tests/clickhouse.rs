@@ -501,6 +501,7 @@ static FIXTURES: LazyLock<[Fixture; 13]> = LazyLock::new(|| {
 /// Each metric the feature defines with its fixture.
 fn fixtures() -> Vec<(MetricDef, &'static Fixture)> {
     scry_feature_usage_cost::metrics()
+        .map(metric_defs::sql_metric)
         .map(|def| {
             let fixture = FIXTURES
                 .iter()
@@ -528,7 +529,7 @@ fn every_metric_has_one_fixture_and_every_fixture_a_metric() {
 #[ignore = "needs the services"]
 fn every_metric_outputs_the_types_its_definition_declares() {
     let ch = connect();
-    for def in scry_feature_usage_cost::metrics() {
+    for def in scry_feature_usage_cost::metrics().map(metric_defs::sql_metric) {
         assert_column_types(&ch, &def);
     }
 }
@@ -1043,10 +1044,115 @@ fn figures_query(compared: Option<TimeRange>) -> FiguresQuery {
     }
 }
 
+// Feed the same fixtures to the count and the independent SQL queries.
+// No copies here, so each group of stored lines describes one winner.
+#[derive(serde::Deserialize)]
+struct FixtureRequest {
+    session: scry_schema::SessionId,
+    call: String,
+    ts: chrono::DateTime<chrono::Utc>,
+    harness: String,
+    billing_kind: String,
+    source: scry_schema::UsageSource,
+    speed: Option<scry_schema::Speed>,
+    model: Option<scry_schema::ModelId>,
+    lines: Vec<(Option<scry_schema::ModelId>, [Option<u64>; 6])>,
+}
+
 /// The one read's answer to `query`, as `tenant`'s reader reads it.
 fn read_figures(ch: &ClickHouse, tenant: TenantId, query: &FiguresQuery) -> FiguresAnswer {
-    let compiled = query.compile().expect("compiles");
-    compiled.answer(ch.reading(tenant).fetch_rows(&compiled.query))
+    use scry_count::{
+        CallKey, CallLine, CallList, Held, LineOrigin, ModelCallLine, PriceBook, Tokens,
+    };
+    use scry_feature_usage_cost::{Attribution, Usage, calendar};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    query.compile().expect("compiles");
+    let reader = ch.reading(tenant);
+    let requests = reader.fetch_rows(&CompiledQuery::<FixtureRequest>::over(
+        span("2025-01-01T00:00:00Z","2027-01-01T00:00:00Z"),
+        "SELECT lower(hex(session_id)) AS session, lower(hex(llm_call_id)) AS call, ts, \
+         harness, billing_kind, source, nullIf(speed, '') AS speed, nullIf(model, '') AS model, \
+         groupArray(tuple(nullIf(line_model, ''), [input_uncached, cache_read, cache_write_5m, \
+         cache_write_1h, output, cache_write_unspecified])) AS lines FROM llm_usage_lines GROUP BY ALL",
+        vec![],
+    ));
+    let mut lists = BTreeMap::new();
+    let mut classes = BTreeMap::new();
+    for request in &requests {
+        let session = request.session;
+        classes.insert(
+            session,
+            Attribution {
+                harness: &request.harness,
+                billing_kind: &request.billing_kind,
+                ..Attribution::default()
+            },
+        );
+        let mut parts = request
+            .lines
+            .iter()
+            .map(|(model, counts)| {
+                (
+                    model.clone(),
+                    Tokens::from_readings(*counts)
+                        .expect("small counts")
+                        .expect("tokens"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let (model, tokens) = if parts.len() == 1 {
+            let (model, tokens) = parts.pop().expect("one line");
+            (model, Some(tokens))
+        } else {
+            (request.model.clone(), None)
+        };
+        lists
+            .entry(session)
+            .or_insert_with(|| CallList::new(session))
+            .join([CallLine {
+                session,
+                at: request.ts,
+                holds: Held::Model(ModelCallLine {
+                    position: None,
+                    id: CallKey::Request {
+                        call: request.call.parse().expect("call id"),
+                        message: 0,
+                    },
+                    model,
+                    tokens,
+                    parts: parts.into(),
+                    reasoning: 0,
+                    is_finished: true,
+                    origin: LineOrigin::Own,
+                    source: request.source,
+                    speed: request.speed,
+                    service_tier: None,
+                    region: None,
+                }),
+            }])
+            .expect("a call");
+    }
+    let catalog = PriceCatalog::parse(PRICE_OF_M_A, "[]").expect("prices");
+    let table = scry_count::count(
+        &lists.into_values().map(Arc::new).collect::<Vec<_>>(),
+        &PriceBook::from(&catalog),
+    );
+    let read = |range| {
+        let series = query.series_query(range);
+        let grid = reader
+            .fetch_rows(&calendar(&series).expect("series"))
+            .into_iter()
+            .map(|row| row.start)
+            .collect();
+        Usage::read(&table, &series, grid, &[], |cell| classes[&cell.session])
+    };
+    query.answer(
+        &read(query.range),
+        query.compared.map(read).as_ref(),
+        table.first_line_at(),
+    )
 }
 
 /// Each answer of `figure` over each period read, its groupings' included, with its period and
@@ -1096,16 +1202,61 @@ fn every_page(reader: &ClickHouse, def: &MetricDef, query: &MetricQuery) -> Vec<
     }
 }
 
+/// These histories contain recorded calls and unlisted balances. The old
+/// query supplies all the groups and their order, even groups with no dated
+/// readings. Read the two parts independently to check every value.
+fn figure_rows(reader: &ClickHouse, def: &MetricDef, answer: &QueryAnswer) -> Vec<MetricRow> {
+    use scry_query::{EmptyBucket, MetricSource, QueryShape};
+    let mut rows = every_page(reader, def, &answer.query);
+    if !matches!(answer.query.shape, QueryShape::Series { .. }) {
+        assert_eq!(answer.undated, Vec::<MetricRow>::new());
+        return rows;
+    }
+    let by_source = |source: &str| {
+        let mut filtered = def.clone();
+        let MetricSource::Sql(sql) = &mut filtered.source else {
+            unreachable!("SQL reference")
+        };
+        *sql = sql
+            .replace(
+                "FROM llm_usage_lines",
+                &format!("FROM (SELECT * FROM llm_usage_lines WHERE source = '{source}')"),
+            )
+            .into();
+        filtered
+    };
+    let mut totals = answer.query.clone();
+    totals.shape = QueryShape::Totals;
+    assert_eq!(
+        answer.undated,
+        every_page(reader, &by_source("unlisted"), &totals)
+    );
+    let dated = every_page(reader, &by_source("recorded"), &answer.query);
+    let mut dated = dated.into_iter().peekable();
+    for row in &mut rows {
+        if let Some(point) =
+            dated.next_if(|r| r.dimensions == row.dimensions && r.start == row.start)
+        {
+            *row = point;
+        } else {
+            row.samples = 0;
+            row.values[0] = (def.values[0].empty_bucket == EmptyBucket::Zero).then_some(0.0);
+        }
+    }
+    assert_eq!(dated.next(), None);
+    rows
+}
+
 /// Asserts each answer holds exactly the rows of every page its figure's own metric query
 /// returns.
 fn assert_each_answer_is_its_metrics(ch: &ClickHouse, tenant: TenantId, figures: &[FigureAnswer]) {
     let reader = ch.reading(tenant);
     for figure in figures {
-        let def = figure.figure.def();
+        let def = metric_defs::sql_metric(figure.figure.def());
         for (part, answer) in query_answers(figure) {
             assert_eq!(
                 answer.rows,
-                every_page(&reader, &def, &answer.query),
+                figure_rows(&reader, &def, answer),
                 "{:?} {part}",
                 figure.figure
             );

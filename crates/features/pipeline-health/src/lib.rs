@@ -6,8 +6,8 @@ mod uncounted;
 
 use scry_pipeline::SetupFlag;
 use scry_query::{
-    Dimension, EmptyBucket, HARNESS_SQL, MetricDef, MetricUnit, MetricValue, RANGE_END_SQL,
-    RANGE_START_SQL, Records, TENANT_SQL, calls_without_otel_facet_sql,
+    Dimension, EmptyBucket, HARNESS_SQL, MetricDef, MetricSource, MetricUnit, MetricValue,
+    RANGE_END_SQL, RANGE_START_SQL, TENANT_SQL, calls_without_otel_facet_sql,
     raw_line_read_fallbacks_sql, tenant_and_range_sql, ts_in_range_sql, unlinked_rows_sql,
     unresolved_tail_hashes_sql,
 };
@@ -105,8 +105,8 @@ const RECORD_ID_SQL: &str = "concat(event_id, toString(record))";
 
 /// Records of the records of `flag`'s [`flagged_kinds`], each flagged when its number is below
 /// its range row's count of the flag: a flag's count says how many, never which.
-fn flagged_records(flag: SetupFlag) -> Records {
-    Records(
+fn flagged_records(flag: SetupFlag) -> MetricSource {
+    MetricSource::Sql(
         counted_records(
             flagged_kinds(flag),
             RECORD_ID_SQL,
@@ -201,7 +201,7 @@ impl Outcome {
 /// with a count above 0, its count as `records`, of the outcomes `outcomes` keeps.
 ///
 /// The sample is that (range row, outcome, rule), so a metric's samples count them, not records.
-fn outcome_records(outcomes: &[Outcome]) -> Records {
+fn outcome_records(outcomes: &[Outcome]) -> MetricSource {
     let counted = Outcome::ALL
         .iter()
         .filter_map(|outcome| {
@@ -217,7 +217,7 @@ fn outcome_records(outcomes: &[Outcome]) -> Records {
         .join(", ");
     // The inner read renames the columns a dimension takes the name of: an alias shadows its
     // column for every expression of its scope, and the harness reads `stream`.
-    Records(
+    MetricSource::Sql(
         format!(
             "SELECT tenant_id, ts, concat(event_id, counted.1, counted.2) AS sample, harness, \
                 nullIf(stream_name, '') AS stream, nullIf(version_name, '') AS harness_version, \
@@ -302,7 +302,7 @@ fn record_outcomes() -> MetricDef {
                  outcome.",
             ),
         ]),
-        records: outcome_records(&Outcome::ALL),
+        source: outcome_records(&Outcome::ALL),
         values: Box::new([record_count_value("The count of records.")]),
     }
 }
@@ -335,7 +335,7 @@ fn outcome_metric(outcome: Outcome, description: &str) -> MetricDef {
         description: description.into(),
         class: DataClass::Meta,
         dimensions: Box::new(record_dimensions()),
-        records: outcome_records(&[outcome]),
+        source: outcome_records(&[outcome]),
         values: Box::new([record_count_value(&format!(
             "The count of {} records.",
             outcome.as_str()
@@ -358,7 +358,7 @@ fn orphan_forks() -> MetricDef {
         dimensions: Box::new([harness_dimension()]),
         // A parent can start any time before its fork, so it is looked up by key, not by the
         // range; a join rather than `NOT IN`, so the plan shows that read.
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT fork.tenant_id AS tenant_id, fork.ts AS ts, fork.event_id AS sample, \
                     nullIf({HARNESS_SQL}, '') AS harness \
@@ -404,7 +404,7 @@ fn calls_without_otel_facet() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([harness_dimension(), harness_version_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, nullIf({HARNESS_SQL}, '') AS harness, \
                     nullIf(CAST(harness_version, 'String'), '') AS harness_version \
@@ -444,7 +444,7 @@ fn unlinked_rows() -> MetricDef {
             "kind",
             "The link kind the row lacks, such as `attempt_of`.",
         )]),
-        records: Records(unlinked_rows_sql().into()),
+        source: MetricSource::Sql(unlinked_rows_sql().into()),
         values: Box::new([MetricValue {
             name: "rows".parse().expect("a plain identifier"),
             description: "The count of rows with no current link.".into(),
@@ -476,7 +476,7 @@ fn unresolved_tail_hashes() -> MetricDef {
             "reason",
             "Why no stored row resolves the message: `pending`, `over_bound` or `not_found`.",
         )]),
-        records: Records(unresolved_tail_hashes_sql().into()),
+        source: MetricSource::Sql(unresolved_tail_hashes_sql().into()),
         values: Box::new([MetricValue {
             name: "hashes".parse().expect("a plain identifier"),
             description: "The count of tail hashes no stored row resolves.".into(),
@@ -519,7 +519,7 @@ fn unrecorded_requests() -> MetricDef {
         // the range, and a record counts only in its own session, as the request read finds it;
         // a join rather than `NOT IN`, so the plan shows the records' read, and a call that names
         // no record matches none. A compaction's call, from the OTel stream, names none.
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "WITH calls AS (SELECT tenant_id, event_id, ts, session_id, harness_version, \
                     claude_code_api_request_id FROM core_llm_call \
@@ -575,7 +575,7 @@ fn raw_line_read_fallbacks() -> MetricDef {
             "Why the window's lines didn't stand: `not_contiguous`, `length_unknown` or \
              `record_mismatch`.",
         )]),
-        records: Records(raw_line_read_fallbacks_sql().into()),
+        source: MetricSource::Sql(raw_line_read_fallbacks_sql().into()),
         values: Box::new([MetricValue {
             name: "reads".parse().expect("a plain identifier"),
             description: "The count of reads taken again without the window.".into(),
@@ -613,7 +613,7 @@ fn compactions_without_otel_call() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([harness_dimension(), harness_version_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT compaction.tenant_id AS tenant_id, compaction.ts AS ts, \
                     compaction.event_id AS sample, toNullable('claude-code') AS harness, \
@@ -671,7 +671,7 @@ fn redacted_tool_details() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([harness_dimension()]),
-        records: flagged_records(SetupFlag::RedactedToolDetails),
+        source: flagged_records(SetupFlag::RedactedToolDetails),
         values: flagged_count_values("The count of tool results without the tool's details."),
     }
 }
@@ -692,7 +692,7 @@ fn redacted_prompts() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([harness_dimension()]),
-        records: flagged_records(SetupFlag::RedactedPrompts),
+        source: flagged_records(SetupFlag::RedactedPrompts),
         values: flagged_count_values("The count of prompts with their text redacted."),
     }
 }
@@ -711,7 +711,7 @@ fn missing_request_bodies() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([harness_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             counted_records(
                 &[
                     (CLAUDE_CODE_OTEL, "api_request"),
@@ -789,7 +789,7 @@ fn requests_without_body_logging() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([harness_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             counted_records(
                 &[(CLAUDE_CODE_OTEL, "api_request")],
                 RECORD_ID_SQL,
@@ -917,7 +917,7 @@ fn disk_free_bytes(id: &str, gauge: &str, description: &str) -> MetricDef {
         description: description.into(),
         class: DataClass::Meta,
         dimensions: Box::new([host_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, value FROM ({})",
                 points_in_range(PointMetrics::One(gauge))
@@ -1033,7 +1033,7 @@ fn agent_dropped_records() -> MetricDef {
             ),
             host_dimension(),
         ]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{AGENT_DROP_REASON}'], '') AS reason, records \
@@ -1062,7 +1062,7 @@ fn agent_held_records() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([host_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, records \
                  FROM ({}) WHERE is_in_range",
@@ -1098,7 +1098,7 @@ fn agent_values(id: &str, metric: &str, description: &str, value_description: &s
         description: description.into(),
         class: DataClass::Meta,
         dimensions: Box::new([rule_dimension(), host_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{AGENT_RULE}'], '') AS rule, records \
@@ -1142,7 +1142,7 @@ fn agent_distinct_tagged_values() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([rule_dimension(), host_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{AGENT_RULE}'], '') AS rule, value FROM ({})",
@@ -1193,7 +1193,7 @@ fn agent_refusals() -> MetricDef {
             ),
             host_dimension(),
         ]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{AGENT_SIGNAL}'], '') AS signal, records \
@@ -1227,7 +1227,7 @@ fn collector_queue_size() -> MetricDef {
             ),
             host_dimension(),
         ]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{COLLECTOR_DATA_TYPE}'], '') AS data_type, value \
@@ -1268,7 +1268,7 @@ fn loop_failures() -> MetricDef {
             ),
             host_dimension(),
         ]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{SERVER_LOOP}'], '') AS loop, value \
@@ -1289,7 +1289,7 @@ fn loop_failures() -> MetricDef {
 
 /// Records of each report of the server's that read both the gauge `used` and its cap, the gauge
 /// `limit`, with the share of the cap used as each one's value.
-fn cap_shares(used: &str, limit: &str) -> Records {
+fn cap_shares(used: &str, limit: &str) -> MetricSource {
     // One report's two points share their host and time.
     let reports = format!(
         "SELECT tenant_id, ts, any(event_id) AS event_id, host, \
@@ -1301,7 +1301,7 @@ fn cap_shares(used: &str, limit: &str) -> Records {
          GROUP BY tenant_id, host, ts HAVING countIf(metric = '{limit}') > 0",
         in_range = ts_in_range_sql(),
     );
-    Records(
+    MetricSource::Sql(
         format!("SELECT tenant_id, ts, event_id AS sample, host, value FROM ({reports})").into(),
     )
 }
@@ -1323,7 +1323,7 @@ fn clickhouse_memory_share() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([host_dimension()]),
-        records: cap_shares(USED, LIMIT),
+        source: cap_shares(USED, LIMIT),
         values: Box::new([reading_value(
             "share",
             "The largest share of the cap used.",
@@ -1353,7 +1353,7 @@ fn clickhouse_patch_share() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([host_dimension()]),
-        records: cap_shares(USED, LIMIT),
+        source: cap_shares(USED, LIMIT),
         values: Box::new([reading_value(
             "share",
             "The largest share of the cap used.",
@@ -1385,7 +1385,7 @@ fn part_cpu() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([part_dimension(), host_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{SERVER_PART}'], '') AS part, value \
@@ -1419,7 +1419,7 @@ fn part_memory() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([part_dimension(), host_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{SERVER_PART}'], '') AS part, \
@@ -1464,7 +1464,7 @@ fn part_unread() -> MetricDef {
             dimension("reason", "Why the part went unread, such as `no_cgroup`."),
             host_dimension(),
         ]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{SERVER_PART}'], '') AS part, \
@@ -1507,7 +1507,7 @@ fn store_disk() -> MetricDef {
             ),
             host_dimension(),
         ]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     CAST(if(metric = '{POSTGRES}', 'postgres', 'clickhouse') AS Nullable(String)) \
@@ -1545,7 +1545,7 @@ fn clickhouse_parts() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([host_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, metric = '{MERGES}' AS is_merges, \
                     value \
@@ -1587,7 +1587,7 @@ fn postgres_pool() -> MetricDef {
             .into(),
         class: DataClass::Meta,
         dimensions: Box::new([host_dimension()]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, metric = '{MAX}' AS is_max, value \
                  FROM ({})",
@@ -1651,7 +1651,7 @@ fn collector_export_failures() -> MetricDef {
             ),
             host_dimension(),
         ]),
-        records: Records(records.into()),
+        source: MetricSource::Sql(records.into()),
         values: Box::new([records_value("The count of records that failed to export.")]),
     }
 }
@@ -1681,7 +1681,7 @@ fn ingest_lag() -> MetricDef {
             ),
             host_dimension(),
         ]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT tenant_id, ts, event_id AS sample, host, \
                     nullIf(metric_attributes['{SERVER_INGEST_STREAM}'], '') AS stream, \

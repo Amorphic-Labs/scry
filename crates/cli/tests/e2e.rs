@@ -125,6 +125,17 @@ impl Site {
             http(self.port(5), "GET", "/api/v0/health", &[], "")
                 .is_some_and(|(status, _)| status == 200)
         });
+        // The HTTP listener can be healthy while the first count is still loading.
+        self.wait_for("the first usage count is available", || {
+            http(
+                self.port(5),
+                "GET",
+                "/api/v0/usage/total?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
+                &[("Authorization", self.authorization())],
+                "",
+            )
+            .is_some_and(|(status, _)| status == 200)
+        });
     }
 
     /// Kills `scry up` with SIGKILL, mid-stream, as a crash would.

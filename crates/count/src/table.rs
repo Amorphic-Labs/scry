@@ -117,6 +117,16 @@ pub struct CountedCall<'a> {
     pub at: DateTime<Utc>,
     /// Grouping dimensions.
     pub cell: &'a CellView,
+    /// Last line of the owning request, for the next request's idle gap.
+    pub last_at: DateTime<Utc>,
+    /// Whether each bucket was reported, including explicit zeros.
+    pub known: [bool; 6],
+    /// Session-local request number shared by its iterations. None for a single line.
+    pub iteration_of: Option<usize>,
+    /// Original request model before the iterations were expanded.
+    pub call_model: Option<&'a ModelId>,
+    /// Cost of just the two cache-write buckets, when the whole line was priced.
+    pub cache_write_cost: Option<Cost>,
     /// This line's contribution to the total.
     pub sum: Sum,
 }
@@ -151,6 +161,7 @@ struct Session {
 #[derive(Debug, PartialEq, Eq)]
 struct Cell {
     view: CellView,
+    call_model: Option<ModelId>,
     total: Sum,
     rates: Prices,
     rows: Vec<usize>,
@@ -167,6 +178,8 @@ struct Prices {
 struct Usage {
     id: CallKey,
     at: i64,
+    last: i64,
+    iteration_of: Option<usize>,
     tokens: Option<Tokens>,
     reasoning: u32,
     first: bool,
@@ -207,12 +220,11 @@ impl Prices {
         }
     }
 
-    fn cost(&self, tokens: Tokens) -> Option<Cost> {
-        let prices = match self.long {
+    fn for_prompt(&self, tokens: Tokens) -> [Option<u64>; 5] {
+        match self.long {
             Some((limit, prices)) if tokens.prompt() > limit => prices,
             _ => self.base,
-        };
-        tokens.cost(prices)
+        }
     }
 }
 
@@ -221,6 +233,8 @@ impl Usage {
         Self {
             id: row.id(detail),
             at: row.at(detail),
+            last: row.at(detail),
+            iteration_of: None,
             tokens: row.tokens(detail),
             reasoning: row.reasoning(detail),
             // A running total can include several replies without naming any of them.
@@ -231,7 +245,7 @@ impl Usage {
 
 impl Cell {
     fn contribution(&self, usage: Usage) -> Sum {
-        let cost = usage.tokens.and_then(|t| self.rates.cost(t));
+        let cost = usage.tokens.and_then(|t| t.cost(self.rates.for_prompt(t)));
         Sum {
             calls: u64::from(usage.first && self.view.source.is_call()),
             unpriced: u64::from(cost.is_none()),
@@ -252,40 +266,75 @@ impl Cell {
     }
 
     fn lines<'a>(&'a self, list: &'a CallList) -> impl Iterator<Item = CountedCall<'a>> {
-        self.usages(list).map(|line| CountedCall {
-            id: line.id,
-            at: DateTime::from_timestamp_nanos(line.at),
-            cell: &self.view,
-            sum: self.contribution(line),
+        self.usages(list).map(|line| {
+            let sum = self.contribution(line);
+            CountedCall {
+                id: line.id,
+                at: DateTime::from_timestamp_nanos(line.at),
+                cell: &self.view,
+                last_at: DateTime::from_timestamp_nanos(line.last),
+                known: line.tokens.map_or([false; 6], |t| t.1),
+                iteration_of: line.iteration_of,
+                call_model: self.call_model.as_ref(),
+                cache_write_cost: line
+                    .tokens
+                    .filter(|_| sum.unpriced == 0)
+                    .and_then(|tokens| {
+                        let [_, _, short, long, _, _] = tokens.0;
+                        Tokens::from([0, 0, short, long, 0, 0]).cost(self.rates.for_prompt(tokens))
+                    }),
+                sum,
+            }
         })
     }
 }
 
+/// The effective model and pricing attributes supplied by linked records.
+pub struct LinkedModel {
+    /// The served model, else the requested one.
+    pub model: Option<ModelId>,
+    /// The served or requested speed.
+    pub speed: Option<Speed>,
+    /// The provider's service tier.
+    pub service_tier: Option<ServiceTier>,
+}
+
 struct Builder<'a> {
     prices: &'a PriceBook,
+    links: &'a BTreeMap<ClassId, LinkedModel>,
     session: SessionId,
     cells: Vec<Cell>,
     readings: BTreeMap<(Option<EventId>, u64), i64>,
+    iterations: usize,
 }
 
 impl Builder<'_> {
-    fn push(&mut self, row: &Row, detail: &Detail, class: ClassId, at: i64, slot: Option<usize>) {
+    fn push(
+        &mut self,
+        row: &Row,
+        detail: &Detail,
+        class: ClassId,
+        times: (i64, i64),
+        slot: Option<usize>,
+    ) {
         let usage = Usage {
-            at,
+            at: times.0,
+            last: times.1,
             ..Usage::new(row, detail)
         };
         if detail.parts.is_empty() {
-            self.line(usage, detail, detail.model.as_ref(), class, slot);
+            self.line(usage, detail, None, class, slot);
         } else {
+            self.iterations += 1;
             for (i, (model, tokens)) in detail.parts.iter().enumerate() {
-                let model = model.as_ref().or(detail.model.as_ref());
                 let part = Usage {
                     tokens: Some(*tokens),
+                    iteration_of: Some(self.iterations),
                     first: i == 0,
                     reasoning: if i == 0 { usage.reasoning } else { 0 },
                     ..usage
                 };
-                self.line(part, detail, model, class, None);
+                self.line(part, detail, model.as_ref(), class, None);
             }
         }
     }
@@ -310,15 +359,25 @@ impl Builder<'_> {
         } else {
             None
         };
+        // A completion can supply the served model or tier after the transcript.
+        // Iterations still name the model of their own tokens.
+        let linked = self.links.get(&class);
+        let call_model = linked
+            .and_then(|l| l.model.as_ref())
+            .or(detail.model.as_ref());
+        let model = model.or(call_model);
+        let speed = linked.map_or(detail.speed, |l| l.speed);
+        let service_tier = linked.map_or(&detail.service_tier, |l| &l.service_tier);
         let matches = |cell: &Cell| {
             let view = &cell.view;
             view.quarter == quarter
                 && view.since == since
+                && cell.call_model.as_ref() == call_model
                 && view.class == class
                 && view.source == detail.source
-                && view.speed == detail.speed
+                && view.speed == speed
                 && view.model.as_ref() == model
-                && view.service_tier == detail.service_tier
+                && &view.service_tier == service_tier
                 && view.region == detail.region
         };
         let index = self.cells.iter().rposition(matches).unwrap_or_else(|| {
@@ -329,13 +388,14 @@ impl Builder<'_> {
                 model: model.cloned(),
                 class,
                 source: detail.source,
-                speed: detail.speed,
-                service_tier: detail.service_tier.clone(),
+                speed,
+                service_tier: service_tier.clone(),
                 region: detail.region.clone(),
             };
             let rates = Prices::new(self.prices, &view, usage.at);
             self.cells.push(Cell {
                 view,
+                call_model: call_model.cloned(),
                 total: Sum::default(),
                 rates,
                 rows: Vec::new(),
@@ -353,7 +413,12 @@ impl Builder<'_> {
     }
 }
 
-fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -> Session {
+fn session(
+    list: &Arc<CallList>,
+    decisions: Decisions<'_>,
+    prices: &PriceBook,
+    links: &BTreeMap<ClassId, LinkedModel>,
+) -> Session {
     let mut readings = BTreeMap::new();
     if list
         .details
@@ -374,11 +439,13 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
     }
     let mut builder = Builder {
         prices,
+        links,
         session: list.session,
         // Most short sessions fit in one quarter. The default first allocation
         // reserves four full sets of prices and counters for each of them.
         cells: Vec::with_capacity(1),
         readings,
+        iterations: 0,
     };
     let mut marks = decisions.marks;
     for (i, row) in list.calls.iter().enumerate() {
@@ -395,11 +462,23 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
             }
             let attribution = list.attribution(row);
             marks.disagree += u64::from(attribution.disagree);
-            builder.push(row, detail, attribution.class, row.at(detail), Some(i));
+            builder.push(
+                row,
+                detail,
+                attribution.class,
+                (row.at(detail), row.at(detail)),
+                Some(i),
+            );
         }
     }
     for winner in decisions.winners {
-        builder.push(winner.row, winner.detail, winner.class, winner.at, None);
+        builder.push(
+            winner.row,
+            winner.detail,
+            winner.class,
+            (winner.at, winner.last),
+            None,
+        );
     }
     Session {
         list: Arc::clone(list),
@@ -413,6 +492,16 @@ fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -
 
 /// Count one tenant's lists, combining independent batches of the same session.
 pub fn count(lists: &[Arc<CallList>], prices: &PriceBook) -> CallTable {
+    count_with_links(lists, prices, &BTreeMap::new())
+}
+
+/// Count with the models and pricing attributes resolved by the call linker.
+/// A call with no linked facts still uses its own readings.
+pub fn count_with_links(
+    lists: &[Arc<CallList>],
+    prices: &PriceBook,
+    links: &BTreeMap<ClassId, LinkedModel>,
+) -> CallTable {
     let mut sorted = lists.to_vec();
     sorted.sort_unstable_by_key(|l| l.session);
     sorted.dedup_by(|later, earlier| {
@@ -432,7 +521,12 @@ pub fn count(lists: &[Arc<CallList>], prices: &PriceBook) -> CallTable {
         lists
             .iter()
             .zip(decisions)
-            .map(|(list, decision)| (list.session, Arc::new(session(list, decision, prices))))
+            .map(|(list, decision)| {
+                (
+                    list.session,
+                    Arc::new(session(list, decision, prices, links)),
+                )
+            })
             .collect::<BTreeMap<_, _>>()
     };
     if sorted.len() < 2 {
@@ -493,8 +587,46 @@ impl CallTable {
             .into_iter()
             .flat_map(|s| s.cells.iter().flat_map(|c| c.lines(&s.list)))
             .collect();
-        calls.sort_by_key(|line| (line.at, line.id));
+        calls.sort_by_key(|line| (line.at, line.id, line.iteration_of));
         calls
+    }
+
+    /// Cells touching the range, grouped by owning session. The lines in each
+    /// cell may extend outside the requested interval at either edge.
+    pub fn cells_in(
+        &self,
+        range: Range<DateTime<Utc>>,
+    ) -> impl Iterator<Item = impl Iterator<Item = CountedCall<'_>>> {
+        let quarters =
+            range.start.timestamp().div_euclid(900)..=range.end.timestamp().div_euclid(900);
+        self.0.values().flat_map(move |session| {
+            let quarters = quarters.clone();
+            session
+                .cells
+                .iter()
+                .filter(move |cell| quarters.contains(&cell.view.quarter))
+                .map(|cell| cell.lines(&session.list))
+        })
+    }
+
+    /// Earliest owned usage line, including lines without a price.
+    pub fn first_line_at(&self) -> Option<DateTime<Utc>> {
+        let first = self
+            .0
+            .values()
+            .flat_map(|s| &s.cells)
+            .map(|c| c.view.quarter)
+            .min()?;
+        self.0
+            .values()
+            .flat_map(|s| {
+                s.cells
+                    .iter()
+                    .filter(|c| c.view.quarter == first)
+                    .flat_map(|c| c.lines(&s.list))
+            })
+            .map(|l| l.at)
+            .min()
     }
 
     /// Individual lines whose time falls in the half-open range.

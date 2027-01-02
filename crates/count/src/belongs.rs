@@ -23,6 +23,7 @@ pub(crate) struct Decisions<'a> {
 pub(crate) struct Winner<'a> {
     pub class: ClassId,
     pub at: i64,
+    pub last: i64,
     pub row: &'a Row,
     pub detail: &'a Detail,
 }
@@ -690,11 +691,10 @@ impl Histories<'_> {
             self.record_disagreement(versions, winner, decision);
         }
         let original = |v: &&Version<'_>| !v.retimed();
-        let at = versions
-            .iter()
-            .filter(|v| v.holder.index == owner)
-            .filter(original)
-            .map(|v| v.row.at(v.detail))
+        let own = versions.iter().filter(|v| v.holder.index == owner);
+        let times = own.clone().filter(original).map(|v| v.row.at(v.detail));
+        let at = times
+            .clone()
             .min()
             .or_else(|| {
                 versions
@@ -705,16 +705,14 @@ impl Histories<'_> {
             })
             .unwrap_or_else(|| {
                 decision.marks.day_uncertain += 1;
-                versions
-                    .iter()
-                    .filter(|v| v.holder.index == owner)
-                    .map(|v| v.row.at(v.detail))
+                own.map(|v| v.row.at(v.detail))
                     .min()
                     .expect("an owner holds a line")
             });
         decision.winners.push(Winner {
             class: billing.class,
             at,
+            last: times.max().unwrap_or(at),
             row: winner.row,
             detail: winner.detail,
         });

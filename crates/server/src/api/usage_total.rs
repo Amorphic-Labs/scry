@@ -18,7 +18,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::{ListRange, Params, RangeParams};
 use crate::caller::Caller;
-use crate::counter::Counted;
+use crate::counter::{Counted, UsageRead};
 use crate::metrics::{
     Interface, compile_problem, invalid, parse_filter, parse_time_zone, set_once,
 };
@@ -36,6 +36,9 @@ pub(crate) struct UsageTotal {
     total: UsageSum,
     /// Nonempty local days in order, empty unless daily totals were requested.
     days: Vec<UsageDay>,
+    /// Usage in the total without a known local day, when a daily breakdown was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    undated: Option<UsageSum>,
     /// Current import progress, even when reading an older table.
     unread: Unread,
 }
@@ -129,12 +132,10 @@ impl UsageTotalParams {
         for (name, value) in pairs {
             match name.as_str() {
                 "from" | "to" => (), // Parsed by ListRange.
-                "table" if value.bytes().all(|byte| byte.is_ascii_digit()) => set_once(
+                "table" => set_once(
                     &mut params.table,
                     &name,
-                    value
-                        .parse()
-                        .map_err(|_| invalid("invalid table number".into()))?,
+                    crate::metrics::parse_table(&value)?,
                 )?,
                 "bucket" if value == "1d" => set_once(&mut params.bucket, &name, value)?,
                 "time_zone" => set_once(
@@ -208,7 +209,7 @@ impl UsageTotalParams {
         counted: &Counted,
         range: TimeRange,
         dates: &[String],
-    ) -> (UsageSum, Vec<UsageDay>) {
+    ) -> (UsageSum, Vec<UsageDay>, Option<UsageSum>) {
         let last = (range.end_ns() - 1).div_euclid(900_000_000_000);
         let first = last + 1 - i64::try_from(dates.len()).expect("a calendar fits in memory");
         let sums = counted.table.sum_by(range.start()..range.end(), |cell| {
@@ -219,6 +220,7 @@ impl UsageTotalParams {
         });
         let mut total = Sum::default();
         let mut days = Vec::new();
+        let mut undated = None;
         for (day, sum) in sums {
             total += sum;
             if let Some(day) = day {
@@ -226,9 +228,11 @@ impl UsageTotalParams {
                     day: day.to_owned(),
                     total: sum.into(),
                 });
+            } else if !dates.is_empty() {
+                undated = Some(sum.into());
             }
         }
-        (total.into(), days)
+        (total.into(), days, undated)
     }
 }
 
@@ -316,13 +320,7 @@ pub(crate) async fn usage_total(
             .map_err(|error| compile_problem(&error, &shape, Interface::Api, RangeNames::RANGE))?;
     }
     let tenant = app.reader_tenant(caller).await?;
-    let counter = app
-        .counters
-        .get(tenant)
-        .ok_or_else(|| Problem::busy("Usage is loading.".into(), Duration::from_secs(1)))?;
-    let pinned = params.table.is_some();
-    let counted = counter.at(params.table)?;
-    let number = counted.number;
+    let (counted, read) = UsageRead::start(&app, tenant, params.table)?;
     let permit = Arc::clone(&app.usage_reads)
         .try_acquire_owned()
         .map_err(|_| Problem::busy("Usage readers are busy.".into(), Duration::from_secs(1)))?;
@@ -347,31 +345,23 @@ pub(crate) async fn usage_total(
         }),
         unread(&app, tenant)
     );
-    let ((total, days), permit) = sum?;
+    let ((total, days, undated), permit) = sum?;
     let mut unread = unread?;
-    let check = async || {
-        let state = app
-            .stores
-            .postgres
-            .usage_state(tenant)
-            .await
-            .map_err(Problem::internal)?;
-        counter.check_read(number, pinned, state.as_ref())
-    };
-    unread.pending = check().await? || counter.is_pending();
+    unread.pending = read.check(&app).await?;
     let response = run_off_workers(move || {
         let _permit = permit;
         let body = Json(UsageTotal {
-            table: number.to_string(),
+            table: read.number.to_string(),
             total,
             days,
+            undated,
             unread,
         });
         ([(header::CACHE_CONTROL, "no-store")], body).into_response()
     })
     .await;
     // A purge on another server can also finish while the response is encoded.
-    check().await?;
+    read.check(&app).await?;
     Ok(response)
 }
 
@@ -455,7 +445,7 @@ mod tests {
                         position: None,
                         id,
                         model: Some(model.parse().expect("model")),
-                        tokens: Some(Tokens([1_000_001, 2, 3, 4, 5, 0])),
+                        tokens: Some(Tokens::from([1_000_001, 2, 3, 4, 5, 0])),
                         reasoning: 3,
                         parts: Box::default(),
                         is_finished: true,
@@ -478,10 +468,14 @@ mod tests {
             person_id: "person".into(),
             billing_kind: "included".into(),
             started_by: "harness".into(),
+            call_model: None,
+            speed: None,
+            service_tier: None,
         };
         Counted {
             number: 1,
             table: scry_count::count(&lists, PriceBook::built_in()),
+            aborted: Arc::default(),
             classes: BTreeMap::from([(ClassId(1), class)]),
             harnesses: Arc::new(BTreeMap::from([
                 (first, "claude-code".into()),
@@ -522,7 +516,8 @@ mod tests {
                     _ => vec![("filter".into(),choice.to_owned())],
                 };
                 let params = UsageTotalParams::parse(pairs, &time_zones(&["UTC"])).expect("filter");
-                let (total, days) = params.totals(&counted, range, &dates);
+                let (total, days, undated) = params.totals(&counted, range, &dates);
+                prop_assert_eq!(undated, None);
                 let mut expected = BTreeMap::<_,Sum>::new();
                 let mut all = Sum::default();
                 for call in counted.table.calls_in(from..to) {

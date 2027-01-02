@@ -5378,7 +5378,10 @@ fn a_bad_cost_does_not_hide_usage_or_change_which_calls_the_event_can_cover() {
         let Held::Model(call) = &lines[0].holds else {
             panic!("model")
         };
-        assert_eq!(call.tokens, Some(Tokens([8, 0, 0, 0, 0, 0])));
+        assert_eq!(
+            call.tokens,
+            Tokens::from_readings([Some(8), None, None, None, None, None]).expect("readings")
+        );
         assert_eq!(call.origin, origin);
     }
 }

@@ -241,7 +241,7 @@ function MonitorEditor({ monitor, initial, monitors, metrics, nowMs }: MonitorEd
     setDraft(next);
     setErrors(new Map());
   };
-  // A metric query reads as its compiled SQL, so the monitor reads what it read.
+  // Match requires SQL. If the metric has none, keep the editable threshold.
   const switchToSql = (kind: MonitorKind) => {
     const request = compileRequestOf(draft);
     if (request === null) {
@@ -262,7 +262,10 @@ function MonitorEditor({ monitor, initial, monitors, metrics, nowMs }: MonitorEd
           setRun((current) => ({ ...current, sql: compiled.sql }));
           setPreviewAtMs(Date.now());
         },
-        onError: handleFailure,
+        onError: (error) => {
+          if (kind !== draft.kind) setDraft(draft);
+          handleFailure(error);
+        },
       },
     );
   };

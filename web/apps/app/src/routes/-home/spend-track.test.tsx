@@ -80,6 +80,7 @@ async function renderTrack(
           compared: null,
         },
       ],
+      table: "1",
       first_line_at: null,
     }),
   );

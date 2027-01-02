@@ -12,6 +12,7 @@ export const usageFiguresParamsBucketRegExp = new RegExp('^[0-9]+[mhdw]$');
 export const UsageFiguresParams = zod.object({
   "from": zod.iso.datetime({"offset":true}),
   "to": zod.iso.datetime({"offset":true}),
+  "table": zod.string().optional(),
   "compared_from": zod.iso.datetime({"offset":true}).optional(),
   "compared_to": zod.iso.datetime({"offset":true}).optional(),
   "bucket": zod.string().regex(usageFiguresParamsBucketRegExp),

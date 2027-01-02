@@ -211,7 +211,7 @@ fn balances<'a>(
     }
     rises
         .into_iter()
-        .filter(|r| r.tokens != Tokens::default())
+        .filter(|r| r.tokens.0 != [0; 6])
         .map(|r| r.cell(list.session, prices))
         .collect()
 }
@@ -233,7 +233,7 @@ fn increases<'a>(session: &'a Session, listed: &[(Usage, Option<&ModelId>)]) -> 
     let mut first_series = None;
     for reading in &list.totals {
         // A restored reading at byte zero takes precedence over an implicit zero.
-        if reading.offset == 0 && reading.tokens == Tokens::default() {
+        if reading.offset == 0 && reading.tokens.0 == [0; 6] {
             previous.entry(reading.series).or_insert(reading);
             continue;
         }
@@ -283,7 +283,7 @@ fn increases<'a>(session: &'a Session, listed: &[(Usage, Option<&ModelId>)]) -> 
                     && usage.at <= reading.at
                     && model.is_some_and(|m| !same_model(m, &reading.model))
             });
-        if tokens != Tokens::default() {
+        if tokens.0 != [0; 6] {
             rises.push(Rise {
                 reading,
                 tokens,
@@ -319,12 +319,15 @@ impl Rise<'_> {
                 offset: self.reading.offset,
             },
             at,
+            last: at,
+            iteration_of: None,
             tokens: Some(self.tokens),
             reasoning: 0,
             first: false,
         };
         let mut cell = Cell {
             rates: Prices::new(prices, &view, at),
+            call_model: None,
             view,
             total: Sum::default(),
             rows: Vec::new(),

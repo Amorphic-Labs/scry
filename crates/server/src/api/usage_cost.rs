@@ -30,7 +30,9 @@ use super::{
     DEFAULT_PAGE_LIMIT, JsonBody, ListRange, PageParams, Params, PathParams, RangeParams, next_page,
 };
 use crate::caller::Caller;
+use crate::counter::UsageRead;
 use crate::metrics::{self, Interface, MetricResponse};
+use crate::normalize::run_off_workers;
 use crate::problem::{FieldError, RangeNames};
 use crate::{App, Problem, ProblemKind, Stores};
 
@@ -1690,6 +1692,8 @@ impl WorkCost {
 #[derive(Clone, Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct UsageFiguresParams {
+    /// Pin both periods to this decimal table identifier.
+    table: Option<String>,
     /// The compared range's start, RFC 3339 with an offset; included. Given with `compared_to`,
     /// or neither when the page compares nothing.
     compared_from: Option<DateTime<FixedOffset>>,
@@ -1708,6 +1712,8 @@ pub(crate) struct UsageFiguresParams {
 /// answers its metric with every dimension kept, every series on one page.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 pub(crate) struct UsageFigures {
+    /// The numbered table used for every figure and period.
+    table: String,
     /// One per figure, in the page's order: `usage.cost_estimated`, `scry.tokens`,
     /// `usage.calls`, `usage.sessions` and `usage.cache_read_share`; then `usage.unpriced_tokens`,
     /// the tokens by model that the first leaves out, which has no series when it leaves out none.
@@ -1774,13 +1780,14 @@ pub(crate) struct UsageFigureGrouping {
 
 impl UsageFigurePeriod {
     /// The metric route's answers of the metric `def` from `period`'s rows.
-    fn new(def: &MetricDef, period: usage_cost::PeriodAnswer) -> Self {
+    fn new(def: &MetricDef, period: usage_cost::PeriodAnswer, table: u64) -> Self {
         let response = |answer: usage_cost::QueryAnswer| {
             let page = MetricPage {
                 rows: answer.rows,
+                undated: answer.undated,
                 next: None,
             };
-            MetricResponse::new(def, &answer.query, page)
+            MetricResponse::new(def, &answer.query, page, Some(table))
         };
         let grouping = |usage_cost::GroupedAnswer { total, buckets }| UsageFigureGrouping {
             total: response(total),
@@ -1832,7 +1839,7 @@ fn figures_problem(err: &usage_cost::CompileFiguresError) -> Problem {
 }
 
 /// Answers the Usage page's headline figures over `[from, to)`, and over
-/// `[compared_from, compared_to)` when given, in one read of their priced lines.
+/// `[compared_from, compared_to)` when given, from one numbered count.
 #[utoipa::path(
     get,
     path = "/api/v0/usage/figures",
@@ -1841,8 +1848,9 @@ fn figures_problem(err: &usage_cost::CompileFiguresError) -> Problem {
     responses(
         (status = 200, description = "The figures", body = UsageFigures),
         (status = 400, description = "A parameter doesn't parse", body = Problem, content_type = "application/problem+json"),
+        (status = 410, description = "This count is gone. Read the latest and refresh the view.", body = Problem, content_type = "application/problem+json"),
         (status = 500, description = "The query failed", body = Problem, content_type = "application/problem+json"),
-        (status = 503, description = "ClickHouse is busy: send the request again after its `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
+        (status = 503, description = "The count is loading or readers are busy. Retry after `retry_after` seconds", body = Problem, content_type = "application/problem+json"),
     )
 )]
 pub(crate) async fn usage_figures(
@@ -1850,8 +1858,19 @@ pub(crate) async fn usage_figures(
     caller: Caller,
     Params(params): Params<UsageFiguresParams>,
     ListRange(range): ListRange,
-) -> Result<Json<UsageFigures>, Problem> {
+) -> Result<axum::response::Response, Problem> {
+    let (figures, read) = read_figures(&app, caller, params, range).await?;
+    metrics::counted::json(&app, Some(read), figures).await
+}
+
+pub(crate) async fn read_figures(
+    app: &App,
+    caller: Caller,
+    params: UsageFiguresParams,
+    range: TimeRange,
+) -> Result<(UsageFigures, UsageRead), Problem> {
     let UsageFiguresParams {
+        table,
         compared_from,
         compared_to,
         bucket,
@@ -1881,38 +1900,42 @@ pub(crate) async fn usage_figures(
         bucket,
         time_zone,
     };
-    let compiled = query.compile().map_err(|err| figures_problem(&err))?;
-    app.reader_tenant(caller).await?;
-    let rows = app
-        .stores
-        .clickhouse
-        .fetch(&compiled.query)
-        .await
-        .map_err(Problem::internal)?;
-    let usage_cost::FiguresAnswer {
-        figures,
-        first_line_at,
-    } = compiled.answer(rows);
-    let figures = figures
-        .into_iter()
-        .map(|answer| {
-            let usage_cost::FigureAnswer {
-                figure,
-                current,
-                compared,
-            } = answer;
-            let def = figure.def();
-            UsageFigure {
-                metric: def.id.to_string(),
-                current: UsageFigurePeriod::new(&def, current),
-                compared: compared.map(|period| UsageFigurePeriod::new(&def, period)),
-            }
-        })
-        .collect();
-    Ok(Json(UsageFigures {
-        figures,
-        first_line_at,
-    }))
+    query.compile().map_err(|err| figures_problem(&err))?;
+    let table = table.as_deref().map(metrics::parse_table).transpose()?;
+    let tenant = app.reader_tenant(caller).await?;
+    let (
+        usage_cost::FiguresAnswer {
+            figures,
+            first_line_at,
+        },
+        read,
+    ) = metrics::counted::figures(app, tenant, table, query).await?;
+    let response = run_off_workers(move || {
+        let table = read.number;
+        let figures = figures
+            .into_iter()
+            .map(|answer| {
+                let usage_cost::FigureAnswer {
+                    figure,
+                    current,
+                    compared,
+                } = answer;
+                let def = figure.def();
+                UsageFigure {
+                    metric: def.id.to_string(),
+                    current: UsageFigurePeriod::new(&def, current, table),
+                    compared: compared.map(|period| UsageFigurePeriod::new(&def, period, table)),
+                }
+            })
+            .collect();
+        UsageFigures {
+            table: table.to_string(),
+            figures,
+            first_line_at,
+        }
+    })
+    .await;
+    Ok((response, read))
 }
 
 #[cfg(test)]

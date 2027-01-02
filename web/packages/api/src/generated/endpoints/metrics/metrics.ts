@@ -189,6 +189,11 @@ export type metricResponse404 = {
   status: 404
 }
 
+export type metricResponse410 = {
+  data: Problem
+  status: 410
+}
+
 export type metricResponse500 = {
   data: Problem
   status: 500
@@ -202,7 +207,7 @@ export type metricResponse503 = {
 export type metricResponseSuccess = (metricResponse200) & {
   headers: Headers;
 };
-export type metricResponseError = (metricResponse400 | metricResponse404 | metricResponse500 | metricResponse503) & {
+export type metricResponseError = (metricResponse400 | metricResponse404 | metricResponse410 | metricResponse500 | metricResponse503) & {
   headers: Headers;
 };
 

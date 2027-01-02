@@ -99,7 +99,7 @@ pub(crate) async fn backtest_monitor(
     caller: Caller,
     Params(params): Params<BacktestParams>,
     body: Result<Json<NewMonitor>, JsonRejection>,
-) -> Result<Json<MonitorBacktest>, Problem> {
+) -> Result<axum::response::Response, Problem> {
     let started = monotonic_now();
     let monitor = parsed_new_monitor(Uuid::nil(), body, &app.registry, now())?;
     let span_seconds = params.span_seconds.unwrap_or(monitor.every_seconds);
@@ -141,7 +141,7 @@ pub(crate) async fn backtest_monitor(
         BacktestError::SpanUnfit(unfit) => span_refused(unfit.to_string()),
         BacktestError::SwapWaitTimedOut => Problem::busy(err.to_string(), BACKTEST_SWAP_WAIT_MAX),
     })?;
-    Ok(Json(MonitorBacktest {
+    let answer = MonitorBacktest {
         span_seconds: run_count * monitor.every_seconds,
         runs,
         alerts,
@@ -152,7 +152,8 @@ pub(crate) async fn backtest_monitor(
         time_budget_ms: u64::try_from(BACKTEST_START_DEADLINE.as_millis())
             .expect("a minute's milliseconds fit a u64"),
         read_budget_bytes: BACKTEST_BYTES_MAX,
-    }))
+    };
+    crate::metrics::counted::json(&app, source.usage(), answer).await
 }
 
 /// A refusal of the span, saying why.

@@ -46,9 +46,36 @@ impl Serialize for Cost {
 /// Counts in [`TokenBucket::ALL`] order, then writes whose lifetime is unknown.
 /// A missing reading is distinct from a reading of six zeros.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Tokens(pub [u32; 6]);
+pub struct Tokens(pub [u32; 6], pub(crate) [bool; 6]);
+
+impl From<[u32; 6]> for Tokens {
+    fn from(counts: [u32; 6]) -> Self {
+        Self(counts, [true; 6])
+    }
+}
 
 impl Tokens {
+    /// Retain the difference between an absent bucket and a reported zero. Only
+    /// the latter contributes a sample when grouping tokens by kind.
+    pub fn from_readings(
+        counts: [Option<u64>; 6],
+    ) -> Result<Option<Self>, std::num::TryFromIntError> {
+        if counts.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let mut tokens = Self::default();
+        for (bucket, n) in tokens.0.iter_mut().zip(counts) {
+            *bucket = n.unwrap_or_default().try_into()?;
+        }
+        tokens.1 = counts.map(|n| n.is_some());
+        Ok(Some(tokens))
+    }
+
+    /// The reported counts, with unknown buckets left empty.
+    pub fn readings(self) -> [Option<u64>; 6] {
+        std::array::from_fn(|i| self.1[i].then_some(u64::from(self.0[i])))
+    }
+
     /// All input, including cache hits and writes.
     pub fn prompt(self) -> u64 {
         let [input, read, short, long, _, other] = self.0;
@@ -437,13 +464,15 @@ mod tests {
             Some(4_000_000_000)
         );
         let rates = book.rates(key("route"), day).expect("mapped");
-        let cost = rates.cost(Tokens([1, 0, 0, 0, 0, 0])).expect("priced");
+        let cost = rates
+            .cost(Tokens::from([1, 0, 0, 0, 0, 0]))
+            .expect("priced");
         assert_eq!(cost, Cost(1));
         assert_eq!(
             serde_json::to_string(&cost).expect("json"),
             r#""0.000000000000001""#
         );
-        assert_eq!(rates.cost(Tokens([0, 0, 0, 0, 0, 1])), None);
+        assert_eq!(rates.cost(Tokens::from([0, 0, 0, 0, 0, 1])), None);
     }
 
     #[test]
@@ -485,7 +514,7 @@ mod tests {
             book.rates(call, day).expect("priced").tier,
             PromptTier::Base
         );
-        let tokens = Tokens([272_000, 1, 0, 0, 1, 0]);
+        let tokens = Tokens::from([272_000, 1, 0, 0, 1, 0]);
         call.prompt_tokens = tokens.prompt();
         let rates = book.rates(call, day).expect("priced");
         assert_eq!(rates.tier, PromptTier::Long);

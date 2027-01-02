@@ -98,6 +98,7 @@ test.each([
             compared: null,
           },
         ],
+        table: "1",
         first_line_at: null,
       }),
       getMetricMockHandler(
@@ -158,6 +159,7 @@ test("a range of plan usage alone reads that nothing was spent, under Spent", as
           compared: null,
         },
       ],
+      table: "1",
       first_line_at: null,
     }),
     getMetricMockHandler(
@@ -192,6 +194,7 @@ test("a failed subagent refresh keeps both ribbons on the same total until retry
           compared: null,
         },
       ],
+      table: "1",
       first_line_at: null,
     });
   }
@@ -252,6 +255,7 @@ test("formats raw subagent tags for display while folding extra types into Other
           compared: null,
         },
       ],
+      table: "1",
       first_line_at: null,
     }),
     getMetricMockHandler(

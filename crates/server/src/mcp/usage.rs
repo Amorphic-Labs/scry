@@ -3,8 +3,6 @@
 
 use std::sync::Arc;
 
-use axum::Json;
-use axum::extract::State;
 use rmcp::model::{JsonObject, Tool};
 use scry_query::{Registry, TimeRange, TimeZones};
 
@@ -12,7 +10,6 @@ use super::answer::{ANSWER_BYTES_MAX, Answer, Listed, range_param};
 use super::tools::{
     known_arguments, list_range, output_schema, parameters_schema, read_only_hints, tool,
 };
-use crate::api::Params;
 use crate::api::usage_cost::{
     self, CostliestSessions, CostliestSessionsParams, UsageFigures, UsageFiguresParams,
 };
@@ -57,9 +54,11 @@ pub(super) async fn get_usage_figures(
     let params: UsageFiguresParams = known_arguments(&arguments_object, &schema)?;
     let range = list_range(&arguments_object, &schema)?;
     let app_path = usage_path(range.0);
-    let Json(figures) =
-        usage_cost::usage_figures(State(Arc::clone(app)), caller, Params(params), range).await?;
-    Ok(Answer::new(&figures, figures_list()).with_app_path(app_path))
+    let (figures, read) = usage_cost::read_figures(app, caller, params, range.0).await?;
+    let mut answer =
+        crate::normalize::run_off_workers(move || Answer::new(&figures, figures_list())).await;
+    answer.usage = Some(read);
+    Ok(answer.with_app_path(app_path))
 }
 
 /// The list a cut of `get_usage_figures`' answer shortens, dropping the last figures first: their
@@ -218,6 +217,7 @@ mod tests {
         let tenant = TenantId::from_uuid(Uuid::from_u128(random()));
         let app = app_reading((*database).clone(), tenant).await;
         write_ranked_sessions(&app, &client_on(&database), tenant).await;
+        crate::stored_tests::count_calls(&app, &client_on(&database), tenant).await;
         let client = connect(Arc::clone(&app)).await;
         let (from, to) = ("2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z");
         let usage = format!("/usage?range={from}/{to}");

@@ -135,12 +135,5 @@ fn tokens(row: &CallCopyRow) -> Result<Option<Tokens>, TryFromIntError> {
         row.output,
         row.cache_write_unspecified,
     ];
-    if counts.iter().all(Option::is_none) {
-        return Ok(None);
-    }
-    let mut tokens = Tokens::default();
-    for (bucket, count) in tokens.0.iter_mut().zip(counts) {
-        *bucket = count.unwrap_or_default().try_into()?;
-    }
-    Ok(Some(tokens))
+    Tokens::from_readings(counts)
 }

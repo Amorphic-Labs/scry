@@ -4940,6 +4940,7 @@ async fn a_late_parent_relinks_its_child_and_a_late_grandparent_both() {
 #[ignore = "needs the services"]
 async fn the_metric_route_answers_404_for_an_unknown_metric_and_400_for_a_query_it_refuses() {
     let app = app(site_tenant()).await;
+    count_usage(&app, site_tenant()).await;
     let answer = |query: &'static str| {
         let app = Arc::clone(&app);
         async move {
@@ -5882,6 +5883,47 @@ async fn the_usage_work_route_ranks_each_kind_of_group_and_refuses_a_bad_query()
     );
 }
 
+/// Seed the test tenant's copies from the same rows as an upgrade, without
+/// replacing any other tenant's table in a shared database.
+pub(crate) async fn count_calls(app: &App, client: &clickhouse::Client, tenant: TenantId) {
+    let (_, seed) =
+        include_str!("../../store/migrations/clickhouse/20270101230356_call_copies.sql")
+            .split_once("AS WITH name")
+            .expect("the copy seed");
+    // Synthetic rows inserted directly into core have no raw record.
+    let seed = seed
+        .trim()
+        .trim_end_matches(';')
+        .replace(
+            "SELECT * REPLACE (",
+            "SELECT * REPLACE (tuple('raw_otel_logs', toUInt64(1), toUInt64(0)) AS raw_ref,",
+        )
+        .replace(
+            "\nSETTINGS join_algorithm",
+            "\nWHERE tenant_id = {tenant:UUID}\nSETTINGS join_algorithm",
+        );
+    client
+        .query(&format!("INSERT INTO core_call_copy WITH name{seed}"))
+        .param("tenant", tenant.to_string())
+        .execute()
+        .await
+        .expect("seed copies");
+    count_usage(app, tenant).await;
+}
+
+/// A real read also checks the tenant's lifetime and purge generation in Postgres.
+pub(crate) async fn count_usage(app: &App, tenant: TenantId) {
+    assert_eq!(
+        app.stores
+            .postgres
+            .install_tenant(tenant)
+            .await
+            .expect("installs"),
+        tenant
+    );
+    crate::counter::Inputs::default().tick(app, tenant).await;
+}
+
 /// Writes the newest facts of `tenant`'s root session 21 ([`write_ranked_sessions`]), on `main` of
 /// `Org/Repo`, and its link to #7 at 10:20, so its tree's calls count toward #7.
 async fn write_linked_pull_request(client: &clickhouse::Client, tenant: TenantId) {
@@ -6213,6 +6255,7 @@ async fn the_usage_figures_route_answers_each_figure_as_the_metric_route_does() 
     Arc::get_mut(&mut app).expect("one owner").time_zones =
         Arc::new(time_zones(&["America/Los_Angeles", "Asia/Kathmandu"]));
     write_figure_calls(&client_on(&database), tenant).await;
+    count_calls(&app, &client_on(&database), tenant).await;
 
     // Each figure's six answers are the metric route's, byte for byte, on one page; a headline
     // keeps only the metric's required dimensions, spend's billing kind.
@@ -6226,6 +6269,7 @@ async fn the_usage_figures_route_answers_each_figure_as_the_metric_route_does() 
     );
     let (status, _, answer) = send(&app, "GET", &uri, None).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    let table = answer["table"].as_str().expect("count number");
     // Call 1, the tenant's first line, as the feature reader reads it.
     assert_eq!(answer["first_line_at"], "2026-11-01T08:10:00Z", "{answer}");
     let figures = answer["figures"].as_array().expect("figures");
@@ -6258,7 +6302,7 @@ async fn the_usage_figures_route_answers_each_figure_as_the_metric_route_does() 
             ("compared", "buckets", format!("{compared}&{shape}")),
             ("compared", "headline", format!("{compared}&{headline}")),
         ] {
-            let uri = format!("/api/v0/metrics/{metric}?{query}&limit=1000");
+            let uri = format!("/api/v0/metrics/{metric}?{query}&limit=1000&table={table}");
             let (status, _, expected) = send(&app, "GET", &uri, None).await;
             assert_eq!(status, StatusCode::OK, "{uri}: {expected}");
             assert_eq!(figure[period][part], expected, "{metric} {period} {part}");

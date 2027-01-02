@@ -1,4 +1,7 @@
-import { getListMetricsMockHandler } from "@scry/api/endpoints/metrics/metrics.msw";
+import {
+  getListMetricsMockHandler,
+  getMetricMockHandler,
+} from "@scry/api/endpoints/metrics/metrics.msw";
 import { getInboxMockHandler } from "@scry/api/endpoints/attention/attention.msw";
 import {
   getCompileMetricUrl,
@@ -10,6 +13,7 @@ import {
   getDescribeSchemaMockHandler,
   getListActivityMockHandler,
   getListAlertsMockHandler,
+  getListChangesMockHandler,
   getListMonitorsMockHandler,
   getListRunsMockHandler,
   getRunQueryMockHandler,
@@ -78,6 +82,20 @@ function serve(monitors: MonitorOutput[], reads: QueryRequest[]) {
     getListMonitorsMockHandler(() => ({ monitors })),
     getListAlertsMockHandler(() => ({ alerts: monitors.map((m) => stateFixture(m, "ok")) })),
     getListActivityMockHandler({ monitors: [] }),
+    getListChangesMockHandler({ changes: [], next_page_token: null }),
+    getMetricMockHandler(({ params, request }) => {
+      const search = new URL(request.url).searchParams;
+      return {
+        metric: params.metricId,
+        from: search.get("from") ?? "",
+        to: search.get("to") ?? "",
+        bucket: null,
+        dimensions: [],
+        values: [],
+        series: [],
+        next_page_token: null,
+      };
+    }),
     getListRunsMockHandler({ runs: [], next_page_token: null, next_run_at: null }),
     getDescribeSchemaMockHandler({ tables: [] }),
     getRunQueryMockHandler(async ({ request }) => {
@@ -200,6 +218,43 @@ test(
     fireEvent.click(await screen.findByRole("link", { name: "Open in Query" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Query SQL" })).toBeNull();
+    expect(reads).toEqual([]);
+  },
+);
+
+test(
+  "a metric without SQL shows the request for the selected window instead of retrying",
+  RENDER_TIMEOUT,
+  async () => {
+    const monitor = metricMonitor();
+    const reads: QueryRequest[] = [];
+    serve([monitor], reads);
+    const message = "This metric has no SQL.";
+    server.use(
+      http.post(`*${getCompileMetricUrl()}`, () =>
+        HttpResponse.json(
+          {
+            type: "/problems/validation",
+            title: "Validation failed",
+            detail: null,
+            status: 422,
+            errors: [{ field: "/query/metric_id", message }],
+          },
+          { status: 422 },
+        ),
+      ),
+    );
+    renderAt();
+    fireEvent.click(await screen.findByRole("button", { name: "Open in Query" }));
+    await screen.findByText(message);
+    const code = screen.getByRole("region", { name: "Code" });
+    expect(QueryRequest.parse(JSON.parse(code.textContent))).toEqual({
+      query: monitor.query,
+      group_by: monitor.group_by,
+      range_start: new Date(NOW - 7 * DAY_MS).toISOString(),
+      range_end: new Date(NOW).toISOString(),
+    });
+    expect(screen.queryByRole("button", { name: "Retry Query" })).toBeNull();
     expect(reads).toEqual([]);
   },
 );

@@ -314,6 +314,34 @@ async fn in_flight_reads_lose_their_numbers_during_deletion() {
     assert!(gone > 0);
 }
 
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_count_revoked_while_encoding_is_never_sent() {
+    use crate::counter::{Counter, UsageRead};
+    use axum::response::IntoResponse as _;
+
+    struct Revoke(Arc<Counter>);
+    impl serde::Serialize for Revoke {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            // This also fails if encoding runs on an async worker.
+            tokio::runtime::Handle::current().block_on(self.0.invalidate());
+            serializer.serialize_str("revoked")
+        }
+    }
+
+    let tenant = site_tenant();
+    let r = Replaying::new("revoked-encoding").await;
+    scry_store::test_util::add_tenant(&r.stores.postgres, tenant).await;
+    let app = app_on(Arc::clone(&r.stores), tenant);
+    let count = Inputs::default().tick(&app, tenant).await;
+    let (_, read) = UsageRead::start(&app, tenant, Some(count.number)).expect("live");
+    let body = Revoke(app.counters.get(tenant).expect("tenant"));
+    let error = crate::metrics::counted::json(&app, Some(read), body)
+        .await
+        .expect_err("revoked during encoding");
+    assert_eq!(error.into_response().status(), StatusCode::GONE);
+}
+
 async fn assert_gone(app: &Arc<App>, pinned: &str) {
     let (status, _, gone) = send(app, "GET", pinned, None).await;
     assert_eq!(status, StatusCode::GONE);

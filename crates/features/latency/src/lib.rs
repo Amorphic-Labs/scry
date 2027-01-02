@@ -512,7 +512,7 @@ mod tests {
         for def in metrics() {
             for layer in ["core_", "feat_", "raw_"] {
                 assert!(
-                    !def.records.0.contains(layer),
+                    !def.source.sql().expect("SQL metric").contains(layer),
                     "{} reads a {layer} table",
                     def.id
                 );

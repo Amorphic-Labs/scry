@@ -29,7 +29,10 @@ mod table;
 pub use calls::{CallKey, CallLine, Held, LineOrigin, ModelCallLine};
 pub use list::{CallFacts, CallList, ClassId, JoinError};
 pub use shown::rounding;
-pub use table::{CallTable, CellView, CountedCall, Marks, Sum, UsageVersion, count};
+pub use table::{
+    CallTable, CellView, CountedCall, LinkedModel, Marks, Sum, UsageVersion, count,
+    count_with_links,
+};
 
 mod catalog;
 #[cfg(test)]

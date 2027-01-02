@@ -2,7 +2,7 @@
 //! each includes this file with `#[path]`.
 
 use chrono::{DateTime, Utc};
-use scry_count::{PriceCatalog, price_catalog};
+use scry_count::{PriceCatalog, TokenBucket, price_catalog};
 use scry_feature_usage_cost::{model_rule_statement, seed_statements};
 use scry_query::{
     CompiledQuery, MetricDef, TenantCondition, TimeRange, priced_call_lines_sql,
@@ -97,6 +97,7 @@ pub(crate) fn metric_def(id: &str) -> MetricDef {
     let id = id.parse().expect("a valid metric id");
     scry_feature_usage_cost::metrics()
         .find(|def| def.id == id)
+        .map(sql_metric)
         .expect("usage-cost defines it")
 }
 
@@ -175,7 +176,7 @@ pub(crate) fn store_checked(ch: &HttpClickHouse, tenant: TenantId) {
     );
     let book = stored_prices(ch);
     for line in ch.reading(tenant).fetch_rows(&query) {
-        let tokens = Tokens(line.counts.map(Option::unwrap_or_default));
+        let tokens = Tokens::from(line.counts.map(Option::unwrap_or_default));
         let key = PricedCallKey {
             model: &line.line_model,
             speed: line.speed,
@@ -293,4 +294,189 @@ fn stored_prices(ch: &HttpClickHouse) -> scry_count::PriceBook {
     }
     PriceBook::from_rules(rules.iter().map(|r| (r.pattern.as_str(), r.model.as_str())))
         .with(entries)
+}
+
+// Keep the line-based definitions as an independent reference for the
+// fixtures, including the ClickHouse pushdown and type checks.
+pub(crate) fn sql_metric(mut def: MetricDef) -> MetricDef {
+    use scry_query::{CountedMetric as Measure, MetricSource, is_call_sql};
+    let MetricSource::Counted(measure) = def.source else {
+        return def;
+    };
+    let dimensions = def
+        .dimensions
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect::<Vec<_>>();
+    let lines = |measures: &str| line_sql(&dimensions, measures);
+    let (records, value) = match measure {
+        Measure::Tokens => token_sql(&dimensions),
+        Measure::Calls => (
+            format!("{} WHERE {}", lines("llm_call_id"), is_call_sql("source")),
+            "toFloat64(uniqExact(llm_call_id))".to_owned(),
+        ),
+        Measure::Sessions => (
+            lines("session_id"),
+            "toFloat64(uniqExact(session_id))".to_owned(),
+        ),
+        Measure::Cost => (
+            format!("{} WHERE {IS_PRICED_SQL}", lines("cost_estimated_nano_usd")),
+            sum_sql(COST_ESTIMATED_SQL),
+        ),
+        Measure::Coverage => {
+            let records = format!(
+                "SELECT tenant_id, ts, sample, \
+        CAST(if(is_unpriced, 'unpriced', 'priced') AS Nullable(String)) AS status, \
+            nullIf(if(is_unpriced, unpriced_models, call_model), '') AS model, \
+            nullIf(call_harness, '') AS harness \
+         FROM (SELECT any(tenant_id) AS tenant_id, min(ts) AS ts, llm_call_id AS sample, \
+                countIf(cost_estimated_nano_usd IS NULL) > 0 AS is_unpriced, \
+                arrayStringConcat(arraySort(groupUniqArrayIf(line_model, \
+                    cost_estimated_nano_usd IS NULL)), ', ') AS unpriced_models, \
+                any(model) AS call_model, any(harness) AS call_harness \
+               FROM llm_usage_lines WHERE {is_call} GROUP BY llm_call_id) \
+         UNION ALL \
+         SELECT tenant_id, ts, error_id, 'aborted', NULL, nullIf(harness, '') \
+         FROM errors WHERE is_cost_unknown",
+                is_call = is_call_sql("source"),
+            );
+            (records, "toFloat64(count())".to_owned())
+        }
+        Measure::UnpricedTokens => {
+            let tokens = TokenBucket::usage_columns()
+                .map(bucket_tokens_sql)
+                .collect::<Vec<_>>()
+                .join(" + ");
+            (
+                format!(
+                    "{} WHERE NOT ({IS_PRICED_SQL}) AND tokens > 0",
+                    lines(&format!("{tokens} AS tokens"))
+                ),
+                sum_sql("tokens"),
+            )
+        }
+        Measure::CacheReadShare => (
+            lines(&format!(
+                "{} AS cache_read, prompt_tokens",
+                bucket_tokens_sql("cache_read")
+            )),
+            cache_read_share_sql("cache_read", "prompt_tokens"),
+        ),
+        Measure::CacheMisses => {
+            let records =
+                "SELECT tenant_id, ts, llm_call_id AS sample, nullIf(model, '') AS model, \
+        nullIf(harness, '') AS harness, is_idle_past_cache_ttl AS is_idle FROM llm_call_idle_gaps"
+                    .to_owned();
+            (records, "toFloat64(countIf(is_idle))".to_owned())
+        }
+        Measure::CacheRebuildCost => (
+            format!(
+                "{} WHERE {IS_PRICED_SQL} AND {IS_CACHE_REBUILD_SQL}",
+                lines(&format!(
+                    "{} AS cache_rebuild_nano_usd",
+                    cache_write_cost_sql()
+                ),)
+            ),
+            sum_sql("cache_rebuild_nano_usd"),
+        ),
+    };
+    def.source = MetricSource::Sql(records.into());
+    def.values[0].sql = value.into();
+    def
+}
+
+/// Whether a priced line has an estimate.
+const IS_PRICED_SQL: &str = "cost_estimated_nano_usd IS NOT NULL";
+
+/// A line's estimated cost, or zero when the estimate is unavailable.
+const COST_ESTIMATED_SQL: &str = "ifNull(cost_estimated_nano_usd, 0)";
+
+/// Whether a line knows its tokens in the token bucket `column`.
+fn has_tokens_sql(column: &str) -> String {
+    format!("{column} IS NOT NULL")
+}
+
+/// A line's tokens in the token bucket `column`, 0 where the line doesn't know them.
+fn bucket_tokens_sql(column: &str) -> String {
+    format!("ifNull({column}, 0)")
+}
+
+/// The sum of `column` over a group's records, as a `Float64`.
+fn sum_sql(column: &str) -> String {
+    format!("toFloat64(sum({column}))")
+}
+
+/// The share of `prompt_tokens` read from cache, `cache_read`, summed over a group's records;
+/// null where they hold no prompt tokens.
+fn cache_read_share_sql(cache_read: &str, prompt_tokens: &str) -> String {
+    format!("sum({cache_read}) / nullIf(toFloat64(sum({prompt_tokens})), 0)")
+}
+
+/// A line's cache-write cost, in nano-dollars, rounded once per line: its five-minute and
+/// one-hour cache-write tokens at their prices in force. Read it only on a line with an estimate
+/// ([`IS_PRICED_SQL`]), where every bucket with tokens has a price.
+fn cache_write_cost_sql() -> String {
+    let costs = [TokenBucket::CacheWrite5m, TokenBucket::CacheWrite1h]
+        .map(|bucket| {
+            format!(
+                "toUInt128(ifNull({}, 0)) * toUInt128(ifNull({}, 0))",
+                bucket.as_str(),
+                bucket.price_column()
+            )
+        })
+        .join(" + ");
+    format!("toUInt64(intDiv({costs} + 500000, 1000000))")
+}
+
+/// Whether a line's call is a Claude Code call that `llm_call_idle_gaps` marks idle past its
+/// prompt cache's lifetime, so its cache writes rebuilt the prompt. Codex has no cache-write
+/// bucket, so its rebuilds can't be told from new input.
+const IS_CACHE_REBUILD_SQL: &str = "harness = 'claude-code' AND llm_call_id IN \
+    (SELECT llm_call_id FROM llm_call_idle_gaps WHERE is_idle_past_cache_ttl)";
+
+fn line_sql(dimensions: &[&str], measures: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut columns = String::new();
+    for &name in dimensions.iter().filter(|&&name| name != "kind") {
+        let column = match name {
+            "model" => "line_model",
+            "session_id" => "lower(hex(session_id))",
+            other => other,
+        };
+        write!(
+            columns,
+            "CAST(nullIf({column}, '') AS Nullable(String)) AS {name}, "
+        )
+        .expect("writes to string");
+    }
+    format!("SELECT tenant_id, ts, llm_call_id AS sample, {columns}{measures} FROM llm_usage_lines")
+}
+fn token_sql(dimensions: &[&str]) -> (String, String) {
+    let counts = TokenBucket::usage_columns().collect::<Vec<_>>();
+    let pairs = counts
+        .iter()
+        .map(|kind| format!("('{kind}', {kind})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // `kind` comes from the bucket each record unrolls; every other dimension is its line's.
+    let columns = dimensions
+        .iter()
+        .map(|&name| {
+            if name == "kind" {
+                "CAST(token_bucket.1 AS Nullable(String)) AS kind"
+            } else {
+                name
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let records = format!(
+        "SELECT tenant_id, ts, sample, {columns}, assumeNotNull(token_bucket.2) AS tokens \
+         FROM ({lines}) ARRAY JOIN [{pairs}] AS token_bucket \
+         WHERE {has_tokens}",
+        has_tokens = has_tokens_sql("token_bucket.2"),
+        lines = line_sql(dimensions, &counts.join(", ")),
+    );
+    (records, sum_sql("tokens"))
 }

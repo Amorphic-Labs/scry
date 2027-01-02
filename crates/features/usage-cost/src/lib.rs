@@ -2,18 +2,17 @@
 //! context window use. Its metric definitions, logic and SQL live here; the server's `features.rs`
 //! collects them and serves its endpoints.
 //!
-//! Every metric reads a records view: core's `llm_usage_lines`, which every metric over priced
-//! lines reads, so a call's attribution, billing kind and estimated cost are computed in one place,
-//! or one of the feature's own (`migrations/20261228105811_records_views.sql`). No metric sums
-//! money across billing kinds: each one that carries money has `billing_kind` as a dimension.
-
+//! The counted metrics share one table of winning lines. Reported cost and
+//! context still read the records views.
 use scry_count::TokenBucket;
 use scry_query::{
-    Dimension, EmptyBucket, MetricDef, MetricUnit, MetricValue, Records, is_call_sql,
+    CountedMetric, Dimension, EmptyBucket, MetricDef, MetricSource, MetricUnit, MetricValue,
 };
 use scry_schema::{DataClass, Migration, MigrationSet};
 
 mod costliest_sessions;
+mod counted;
+pub use counted::{Attribution, BucketStart, Usage, calendar};
 mod figures;
 mod people;
 mod prices;
@@ -22,8 +21,8 @@ mod work_costs;
 
 pub use costliest_sessions::{SessionCostRow, TreeCostRow, costliest_sessions, costliest_trees};
 pub use figures::{
-    CompileFiguresError, CompiledFigures, Figure, FigureAnswer, FigureRow, FiguresAnswer,
-    FiguresQuery, GroupedAnswer, Groupings, Period, PeriodAnswer, QueryAnswer,
+    CompileFiguresError, Figure, FigureAnswer, FiguresAnswer, FiguresQuery, GroupedAnswer,
+    Groupings, Period, PeriodAnswer, QueryAnswer,
 };
 pub use people::{
     HostMapping, Identity, PersonRow, SharedAccountRow, add_person, delete_person, get_person,
@@ -222,9 +221,7 @@ fn line_column(dimension: UsageDimension) -> &'static str {
     }
 }
 
-/// A metric as the records query it reads and the one value it takes over them: the records hold
-/// one row per sample (`tenant_id`, `ts`, `sample`, one `Nullable(String)` column per dimension
-/// with null for unknown, and the columns the value reads), selected from a records view.
+/// One usage measure and its dimensions.
 struct UsageMetric {
     id: &'static str,
     description: &'static str,
@@ -232,7 +229,7 @@ struct UsageMetric {
     /// The dimensions every query must keep: spend never sums across billing kinds, nor reported
     /// cost across harnesses.
     required: &'static [UsageDimension],
-    records: String,
+    source: MetricSource,
     value: UsageValue,
 }
 
@@ -259,7 +256,7 @@ impl UsageMetric {
             description,
             dimensions,
             required,
-            records,
+            source,
             value,
         } = self;
         MetricDef {
@@ -270,7 +267,7 @@ impl UsageMetric {
                 .iter()
                 .map(|&dimension| dimension.dimension(required.contains(&dimension)))
                 .collect(),
-            records: Records(records.into()),
+            source,
             values: Box::new([MetricValue {
                 name: value.name.parse().expect("a plain identifier"),
                 description: value.description.into(),
@@ -298,42 +295,6 @@ fn line_records(dimensions: &[UsageDimension], measures: &str) -> String {
         .collect::<Vec<_>>()
         .concat();
     format!("SELECT tenant_id, ts, llm_call_id AS sample, {columns}{measures} FROM llm_usage_lines")
-}
-
-/// Records of the lines that have an estimate. A model whose lines all lack counts or a
-/// required rate has no cost samples. `usage.coverage` counts the gaps.
-fn priced_line_records(dimensions: &[UsageDimension]) -> String {
-    format!(
-        "{} WHERE {IS_PRICED_SQL}",
-        line_records(dimensions, "cost_estimated_nano_usd")
-    )
-}
-
-/// Whether a priced line has an estimate.
-const IS_PRICED_SQL: &str = "cost_estimated_nano_usd IS NOT NULL";
-
-/// A line's estimated cost, or zero when the estimate is unavailable.
-const COST_ESTIMATED_SQL: &str = "ifNull(cost_estimated_nano_usd, 0)";
-
-/// Whether a line knows its tokens in the token bucket `column`.
-fn has_tokens_sql(column: &str) -> String {
-    format!("{column} IS NOT NULL")
-}
-
-/// A line's tokens in the token bucket `column`, 0 where the line doesn't know them.
-fn bucket_tokens_sql(column: &str) -> String {
-    format!("ifNull({column}, 0)")
-}
-
-/// The sum of `column` over a group's records, as a `Float64`.
-fn sum_sql(column: &str) -> String {
-    format!("toFloat64(sum({column}))")
-}
-
-/// The share of `prompt_tokens` read from cache, `cache_read`, summed over a group's records;
-/// null where they hold no prompt tokens.
-fn cache_read_share_sql(cache_read: &str, prompt_tokens: &str) -> String {
-    format!("sum({cache_read}) / nullIf(toFloat64(sum({prompt_tokens})), 0)")
 }
 
 /// The dimensions every metric of money and tokens over calls carries.
@@ -365,41 +326,18 @@ const TOKEN_DIMENSIONS: [UsageDimension; 10] = [
 /// `scry.tokens`: the tokens of every call line, one record per known token bucket (`kind`). A
 /// bucket that is null on a line is unknown and adds no record.
 fn tokens() -> MetricDef {
-    let counts = TokenBucket::usage_columns().collect::<Vec<_>>();
-    let pairs = counts
-        .iter()
-        .map(|kind| format!("('{kind}', {kind})"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    // `kind` comes from the bucket each record unrolls; every other dimension is its line's.
-    let columns = TOKEN_DIMENSIONS
-        .map(|dimension| {
-            if dimension == UsageDimension::Kind {
-                "CAST(token_bucket.1 AS Nullable(String)) AS kind"
-            } else {
-                dimension.name()
-            }
-        })
-        .join(", ");
-    let records = format!(
-        "SELECT tenant_id, ts, sample, {columns}, assumeNotNull(token_bucket.2) AS tokens \
-         FROM ({lines}) ARRAY JOIN [{pairs}] AS token_bucket \
-         WHERE {has_tokens}",
-        has_tokens = has_tokens_sql("token_bucket.2"),
-        lines = line_records(&CALL_DIMENSIONS, &counts.join(", ")),
-    );
     UsageMetric {
         id: "scry.tokens",
         description: "Model tokens per token bucket, counting each Claude Code iteration at its \
                       own model.",
         dimensions: &TOKEN_DIMENSIONS,
         required: &[],
-        records,
+        source: MetricSource::Counted(CountedMetric::Tokens),
         value: UsageValue {
             name: "tokens",
             description: "The sum of the tokens over the call lines.",
             unit: MetricUnit::Tokens,
-            sql: sum_sql("tokens"),
+            sql: String::new(),
             is_additive: true,
             empty_bucket: EmptyBucket::Zero,
         },
@@ -415,16 +353,12 @@ fn calls() -> MetricDef {
                       under each.",
         dimensions: &CALL_DIMENSIONS,
         required: &[],
-        records: format!(
-            "{} WHERE {}",
-            line_records(&CALL_DIMENSIONS, "llm_call_id"),
-            is_call_sql("source")
-        ),
+        source: MetricSource::Counted(CountedMetric::Calls),
         value: UsageValue {
             name: "calls",
             description: "The count of distinct calls.",
             unit: MetricUnit::Count,
-            sql: "toFloat64(uniqExact(llm_call_id))".to_owned(),
+            sql: String::new(),
             is_additive: false,
             empty_bucket: EmptyBucket::Zero,
         },
@@ -448,12 +382,12 @@ fn sessions() -> MetricDef {
         description: "Sessions that made at least one model call.",
         dimensions: &SESSION_COUNT_DIMENSIONS,
         required: &[],
-        records: line_records(&SESSION_COUNT_DIMENSIONS, "session_id"),
+        source: MetricSource::Counted(CountedMetric::Sessions),
         value: UsageValue {
             name: "sessions",
             description: "The count of distinct sessions.",
             unit: MetricUnit::Count,
-            sql: "toFloat64(uniqExact(session_id))".to_owned(),
+            sql: String::new(),
             is_additive: false,
             empty_bucket: EmptyBucket::Zero,
         },
@@ -472,12 +406,12 @@ fn cost_estimated() -> MetricDef {
                       `usage.unpriced_tokens` names with its tokens.",
         dimensions: &CALL_DIMENSIONS,
         required: &[UsageDimension::BillingKind],
-        records: priced_line_records(&CALL_DIMENSIONS),
+        source: MetricSource::Counted(CountedMetric::Cost),
         value: UsageValue {
             name: "cost_estimated",
             description: "The sum of the lines' estimated cost.",
             unit: MetricUnit::NanoUsd,
-            sql: sum_sql(COST_ESTIMATED_SQL),
+            sql: String::new(),
             is_additive: true,
             empty_bucket: EmptyBucket::Zero,
         },
@@ -498,12 +432,12 @@ fn session_cost_estimated() -> MetricDef {
                       `usage.unpriced_tokens` names with its tokens.",
         dimensions: &SESSION_COST_DIMENSIONS,
         required: &[UsageDimension::BillingKind],
-        records: priced_line_records(&SESSION_COST_DIMENSIONS),
+        source: MetricSource::Counted(CountedMetric::Cost),
         value: UsageValue {
             name: "cost_estimated",
             description: "The sum of the lines' estimated cost.",
             unit: MetricUnit::NanoUsd,
-            sql: sum_sql(COST_ESTIMATED_SQL),
+            sql: String::new(),
             is_additive: true,
             empty_bucket: EmptyBucket::Zero,
         },
@@ -525,7 +459,7 @@ fn cost_reported() -> MetricDef {
                       Codex's per turn. Never summed across harnesses.",
         dimensions: &[UsageDimension::Harness, UsageDimension::CallModel],
         required: &[UsageDimension::Harness],
-        records,
+        source: MetricSource::Sql(records.into()),
         value: UsageValue {
             name: "cost_reported",
             description: "The sum of the reported cost.",
@@ -541,22 +475,6 @@ fn cost_reported() -> MetricDef {
 /// `usage.coverage`: calls by whether their estimate is whole, and requests that failed for
 /// good with a cost no surface reports, so a gap shows as a count, never as $0.
 fn coverage() -> MetricDef {
-    let records = format!(
-        "SELECT tenant_id, ts, sample, \
-        CAST(if(is_unpriced, 'unpriced', 'priced') AS Nullable(String)) AS status, \
-            nullIf(if(is_unpriced, unpriced_models, call_model), '') AS model, \
-            nullIf(call_harness, '') AS harness \
-         FROM (SELECT any(tenant_id) AS tenant_id, min(ts) AS ts, llm_call_id AS sample, \
-                countIf(cost_estimated_nano_usd IS NULL) > 0 AS is_unpriced, \
-                arrayStringConcat(arraySort(groupUniqArrayIf(line_model, \
-                    cost_estimated_nano_usd IS NULL)), ', ') AS unpriced_models, \
-                any(model) AS call_model, any(harness) AS call_harness \
-               FROM llm_usage_lines WHERE {is_call} GROUP BY llm_call_id) \
-         UNION ALL \
-         SELECT tenant_id, ts, error_id, 'aborted', NULL, nullIf(harness, '') \
-         FROM errors WHERE is_cost_unknown",
-        is_call = is_call_sql("source"),
-    );
     UsageMetric {
         id: "usage.coverage",
         description: "Calls with an estimate for every line (`priced`) or a missing estimate \
@@ -569,12 +487,12 @@ fn coverage() -> MetricDef {
             UsageDimension::Harness,
         ],
         required: &[],
-        records,
+        source: MetricSource::Counted(CountedMetric::Coverage),
         value: UsageValue {
             name: "calls",
             description: "The count of calls and aborted requests.",
             unit: MetricUnit::Count,
-            sql: "toFloat64(count())".to_owned(),
+            sql: String::new(),
             is_additive: true,
             empty_bucket: EmptyBucket::Zero,
         },
@@ -589,25 +507,18 @@ const MODEL_HARNESS_DIMENSIONS: [UsageDimension; 2] =
 /// out, so a cost can name the models it lacks and how much they used. A line that knows none of its
 /// counts has no estimate either, and no tokens to name.
 fn unpriced_tokens() -> MetricDef {
-    let tokens = TokenBucket::usage_columns()
-        .map(bucket_tokens_sql)
-        .collect::<Vec<_>>()
-        .join(" + ");
     UsageMetric {
         id: "usage.unpriced_tokens",
         description: "The tokens no cost includes: those of the call lines whose model has no \
                       price for them, as `usage.coverage` counts their calls.",
         dimensions: &MODEL_HARNESS_DIMENSIONS,
         required: &[],
-        records: format!(
-            "{} WHERE NOT ({IS_PRICED_SQL}) AND tokens > 0",
-            line_records(&MODEL_HARNESS_DIMENSIONS, &format!("{tokens} AS tokens"))
-        ),
+        source: MetricSource::Counted(CountedMetric::UnpricedTokens),
         value: UsageValue {
             name: "tokens",
             description: "The sum of the tokens over the call lines without an estimate.",
             unit: MetricUnit::Tokens,
-            sql: sum_sql("tokens"),
+            sql: String::new(),
             is_additive: true,
             empty_bucket: EmptyBucket::Zero,
         },
@@ -624,18 +535,12 @@ fn cache_read_share() -> MetricDef {
                       from cache.",
         dimensions: &MODEL_HARNESS_DIMENSIONS,
         required: &[],
-        records: line_records(
-            &MODEL_HARNESS_DIMENSIONS,
-            &format!(
-                "{} AS cache_read, prompt_tokens",
-                bucket_tokens_sql("cache_read")
-            ),
-        ),
+        source: MetricSource::Counted(CountedMetric::CacheReadShare),
         value: UsageValue {
             name: "cache_read_share",
             description: "The sum of cache reads over the sum of input-side tokens.",
             unit: MetricUnit::Ratio,
-            sql: cache_read_share_sql("cache_read", "prompt_tokens"),
+            sql: String::new(),
             is_additive: false,
             empty_bucket: EmptyBucket::Gap,
         },
@@ -652,9 +557,6 @@ const CALL_MODEL_HARNESS_DIMENSIONS: [UsageDimension; 2] =
 /// A call's previous call comes from the whole history of its session, never only the range,
 /// so a call whose previous call ran before the range still counts.
 fn cache_misses_after_idle() -> MetricDef {
-    let records = "SELECT tenant_id, ts, llm_call_id AS sample, nullIf(model, '') AS model, \
-        nullIf(harness, '') AS harness, is_idle_past_cache_ttl AS is_idle FROM llm_call_idle_gaps"
-        .to_owned();
     UsageMetric {
         id: "usage.cache_misses_after_idle",
         description: "Calls that started after their session sat idle past the prompt cache's \
@@ -662,18 +564,21 @@ fn cache_misses_after_idle() -> MetricDef {
                       prompt was written again.",
         dimensions: &CALL_MODEL_HARNESS_DIMENSIONS,
         required: &[],
-        records,
+        source: MetricSource::Counted(CountedMetric::CacheMisses),
         value: UsageValue {
             name: "misses",
             description: "The count of calls after an idle gap.",
             unit: MetricUnit::Count,
-            sql: "toFloat64(countIf(is_idle))".to_owned(),
+            sql: String::new(),
             is_additive: true,
             empty_bucket: EmptyBucket::Zero,
         },
     }
     .into_def()
 }
+
+/// Whether a priced line has an estimate.
+const IS_PRICED_SQL: &str = "cost_estimated_nano_usd IS NOT NULL";
 
 /// A line's cache-write cost, in nano-dollars, rounded once per line: its five-minute and
 /// one-hour cache-write tokens at their prices in force. Read it only on a line with an estimate
@@ -716,18 +621,12 @@ fn cache_rebuild_cost() -> MetricDef {
                       (`usage.cache_misses_after_idle`), its new content included.",
         dimensions: &CACHE_REBUILD_DIMENSIONS,
         required: &[UsageDimension::BillingKind],
-        records: format!(
-            "{} WHERE {IS_PRICED_SQL} AND {IS_CACHE_REBUILD_SQL}",
-            line_records(
-                &CACHE_REBUILD_DIMENSIONS,
-                &format!("{} AS cache_rebuild_nano_usd", cache_write_cost_sql()),
-            )
-        ),
+        source: MetricSource::Counted(CountedMetric::CacheRebuildCost),
         value: UsageValue {
             name: "cache_rebuild_cost",
             description: "The sum of the calls' cache-write cost.",
             unit: MetricUnit::NanoUsd,
-            sql: sum_sql("cache_rebuild_nano_usd"),
+            sql: String::new(),
             is_additive: true,
             empty_bucket: EmptyBucket::Zero,
         },
@@ -750,7 +649,9 @@ fn context_growth() -> MetricDef {
                       counts it).",
         dimensions: &SESSION_CONTEXT_DIMENSIONS,
         required: &[],
-        records: line_records(&SESSION_CONTEXT_DIMENSIONS, "call_prompt_tokens"),
+        source: MetricSource::Sql(
+            line_records(&SESSION_CONTEXT_DIMENSIONS, "call_prompt_tokens").into(),
+        ),
         value: UsageValue {
             name: "prompt_tokens",
             description: "The maximum of the calls' input-side tokens.",
@@ -770,9 +671,12 @@ fn context_window_share() -> MetricDef {
         description: "The largest share of its model's context window a call's prompt filled.",
         dimensions: &SESSION_CONTEXT_DIMENSIONS,
         required: &[],
-        records: line_records(
-            &SESSION_CONTEXT_DIMENSIONS,
-            "call_prompt_tokens / context_window_tokens AS window_share",
+        source: MetricSource::Sql(
+            line_records(
+                &SESSION_CONTEXT_DIMENSIONS,
+                "call_prompt_tokens / context_window_tokens AS window_share",
+            )
+            .into(),
         ),
         value: UsageValue {
             name: "window_share",
@@ -808,9 +712,16 @@ mod tests {
     }
 
     #[test]
-    fn every_metric_compiles_to_parameterized_sql() {
+    fn only_sql_metrics_compile_to_parameterized_sql() {
         for def in metrics() {
             for (name, query) in snapshot_queries(&def) {
+                if matches!(def.source, MetricSource::Counted(_)) {
+                    assert_eq!(
+                        def.compile(&query).unwrap_err(),
+                        scry_query::CompileError::NoSql
+                    );
+                    continue;
+                }
                 let snapshot = format!("{}_{name}", def.id);
                 insta::assert_debug_snapshot!(snapshot, def.compile(&query));
             }
@@ -829,10 +740,10 @@ mod tests {
     // Records select from records views, which bound each read themselves, never from a table.
     #[test]
     fn every_metric_reads_only_records_views() {
-        for def in metrics() {
+        for def in metrics().filter(|def| matches!(def.source, MetricSource::Sql(_))) {
             for layer in ["core_", "feat_", "raw_"] {
                 assert!(
-                    !def.records.0.contains(layer),
+                    !def.source.sql().expect("SQL metric").contains(layer),
                     "{} reads a {layer} table",
                     def.id
                 );
@@ -924,7 +835,7 @@ mod tests {
             Form::Totals => totals,
             Form::Table => MetricQuery {
                 shape: QueryShape::Table(TableOrder {
-                    value: "tokens".parse().expect("a plain identifier"),
+                    value: "prompt_tokens".parse().expect("a plain identifier"),
                     direction: SortDirection::Ascending,
                 }),
                 ..totals
@@ -955,10 +866,10 @@ mod tests {
                 Form::Totals | Form::Table => 1,
             };
             let page = Page { offset, size: PageSize::new(size).expect("a valid size") };
-            let compiled = tokens()
+            let compiled = context_growth()
                 .compile(&query(form, (from, from + len), &value, count, zone, page))
                 .expect("compiles");
-            let baseline = tokens()
+            let baseline = context_growth()
                 .compile(&query(form, (500 * DAY, 501 * DAY), "", 1, "UTC", Page::default()))
                 .expect("compiles");
             prop_assert_eq!(compiled.query.sql(), baseline.query.sql());

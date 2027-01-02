@@ -8,8 +8,8 @@ use chrono::{DateTime, Datelike as _, TimeDelta, Utc, Weekday};
 use scry_query::test_util::{column, metric_query, series_in};
 use scry_query::{
     ColumnName, CompileError, CompiledQuery, Dimension, EmptyBucket, MetricDef, MetricQuery,
-    MetricRow, MetricUnit, MetricValue, POINTS_MAX, Page, PageSize, Param, ParamValue, Records,
-    TENANT_SQL, TenantCondition, TimeRange, relinked_units_query, tenant_and_range_sql,
+    MetricRow, MetricSource, MetricUnit, MetricValue, POINTS_MAX, Page, PageSize, Param,
+    ParamValue, TENANT_SQL, TenantCondition, TimeRange, relinked_units_query, tenant_and_range_sql,
     ts_in_range_sql, unlinked_rows_sql,
 };
 use scry_schema::{ClaudeCodeSpanKind, DataClass, TenantId};
@@ -973,7 +973,7 @@ const LATENCY_COLUMNS: &str = "tenant_id, ts, event_id AS sample, \
 
 /// A test metric by model and account: the p95 of call durations, the call count, and the
 /// count of distinct models, which is 0 in an empty bucket but doesn't add up.
-fn latency(records: Records) -> MetricDef {
+fn latency(records: MetricSource) -> MetricDef {
     let dimension = |name: &str| Dimension {
         name: name.parse().expect("an identifier"),
         description: "d".into(),
@@ -993,7 +993,7 @@ fn latency(records: Records) -> MetricDef {
         description: "Call latency".into(),
         class: DataClass::Meta,
         dimensions: Box::new([dimension("model"), dimension("account")]),
-        records,
+        source: records,
         values: Box::new([
             value(
                 "p95_ms",
@@ -1021,7 +1021,7 @@ fn latency(records: Records) -> MetricDef {
 }
 
 fn latency_select() -> MetricDef {
-    latency(Records(
+    latency(MetricSource::Sql(
         format!(
             "SELECT {LATENCY_COLUMNS} FROM core_llm_call WHERE {}",
             tenant_and_range_sql()
@@ -1587,7 +1587,7 @@ fn labels(tenant: TenantId, count: u32) -> MetricDef {
         description: "Labels".into(),
         class: DataClass::Meta,
         dimensions: Box::new([dimension("start"), dimension("samples")]),
-        records: Records(
+        source: MetricSource::Sql(
             format!(
                 "SELECT toUUID('{tenant}') AS tenant_id, \
                  toDateTime64('2026-01-01 00:00:00', 9, 'UTC') AS ts, number AS sample, \
@@ -1675,7 +1675,7 @@ fn a_series_page_cut_by_the_points_reads_one_group_more_within_bounded_memory() 
 /// A metric of eight records for `tenant` at 2026-01-01T00:00Z, by `model` (`a`, `b`, `c` and
 /// null, in turn) and `account` (`x` for the first four, else `y`).
 fn models_by_account(tenant: TenantId) -> MetricDef {
-    latency(Records(
+    latency(MetricSource::Sql(
         format!(
             "SELECT toUUID('{tenant}') AS tenant_id, \
              toDateTime64('2026-01-01 00:00:00', 9, 'UTC') AS ts, number AS sample, \
@@ -1775,7 +1775,7 @@ fn a_metric_keeps_its_conditions_in_its_read_and_reads_only_its_tenant_as_the_re
 fn latency_by_parent_session(sessions: &str) -> MetricDef {
     // The calls' side names `model` itself: ClickHouse pushes a filter on a cast over a joined
     // column down as the cast of its source column, which the check can't tie to the dimension.
-    latency(Records(
+    latency(MetricSource::Sql(
         format!(
             "SELECT call.tenant_id AS tenant_id, call.ts AS ts, call.event_id AS sample, \
              call.model AS model, \

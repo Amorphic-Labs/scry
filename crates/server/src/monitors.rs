@@ -12,7 +12,7 @@ mod stored_tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
@@ -38,7 +38,8 @@ pub(crate) use runner::spawn as spawn_runner;
 
 use crate::api::{InvalidPageTokenError, PageParams, Params, next_page};
 use crate::caller::Caller;
-use crate::metrics::MetricUnit;
+use crate::counter::UsageRead;
+use crate::metrics::{MetricUnit, counted};
 use crate::problem::FieldError;
 use crate::{App, Problem, ProblemKind};
 
@@ -1731,10 +1732,10 @@ pub(crate) async fn run_query(
     State(app): State<Arc<App>>,
     caller: Caller,
     body: Result<Json<QueryRequest>, JsonRejection>,
-) -> Result<Json<QueryAnswerBody>, Problem> {
+) -> Result<axum::response::Response, Problem> {
     let request = parse_body(body)?;
-    let answer = answer_query(&app, caller, request, runner::PREVIEW_LIMITS).await?;
-    Ok(Json(answer))
+    let (answer, usage) = answer_query(&app, caller, request, runner::PREVIEW_LIMITS).await?;
+    counted::json(&app, usage, answer).await
 }
 
 /// The rows `request`'s query returns for `caller`, within `limits`, and what ClickHouse read
@@ -1744,7 +1745,7 @@ pub(crate) async fn answer_query(
     caller: Caller,
     request: QueryRequest,
     limits: SqlLimits,
-) -> Result<QueryAnswerBody, Problem> {
+) -> Result<(QueryAnswerBody, Option<UsageRead>), Problem> {
     let mut errors = query_errors(&request.query);
     errors.extend(group_by_errors(&request.group_by));
     refuse_errors(errors)?;
@@ -1765,7 +1766,7 @@ pub(crate) async fn answer_query(
     let answer = runner::query_answer(app, &source, tenant, range, limits)
         .await
         .map_err(runner::QueryError::problem)?;
-    Ok(answer.into())
+    Ok((answer.into(), source.usage()))
 }
 
 /// The metric query to compile to the SQL monitor query that reads the same rows.
@@ -2274,6 +2275,13 @@ enum Source<'a> {
 }
 
 impl Source<'_> {
+    fn usage(&self) -> Option<UsageRead> {
+        match self {
+            Self::Metric(metric) => metric.usage.get().copied(),
+            Self::Sql { .. } => None,
+        }
+    }
+
     /// What its values count; `None` for SQL, whose unit scry doesn't know.
     fn unit(&self) -> Option<MetricUnit> {
         match self {
@@ -2286,6 +2294,8 @@ impl Source<'_> {
 /// A monitor's metric query, its names found in its registered metric.
 #[derive(Debug)]
 struct MetricSource<'a> {
+    /// All windows of a backtest use the same count, including the initial probe.
+    usage: OnceLock<UsageRead>,
     metric: &'a MetricDef,
     /// The value it reads.
     value: &'a MetricValue,
@@ -2423,6 +2433,7 @@ fn metric_source<'r>(
         return Err(errors);
     }
     Ok(MetricSource {
+        usage: OnceLock::new(),
         metric,
         value,
         filters: found_filters.into(),
@@ -2918,7 +2929,7 @@ fn compile_error(
     range: TimeRange,
     range_field: impl FnOnce(&CompileError) -> &'static str,
 ) -> Option<FieldError> {
-    let err = source.metric.compile(&source.query(range)).err()?;
+    let err = source.metric.series_limit(&source.query(range)).err()?;
     Some(compile_field_error(&err, range_field))
 }
 
@@ -2935,6 +2946,7 @@ fn compile_field_error(
         CompileError::UnknownGroupByDimension { .. }
         | CompileError::RequiredDimensionDropped { .. } => "/group_by",
         CompileError::UnknownValue { .. } => "/query/value_name",
+        CompileError::NoSql => "/query/metric_id",
     };
     FieldError {
         field: field.to_owned(),
@@ -3469,7 +3481,7 @@ fn text(name: &str, value: String) -> Param {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use scry_query::{Dimension, EmptyBucket, MetricValue, Records};
+    use scry_query::{Dimension, EmptyBucket, MetricSource, MetricValue};
     use scry_schema::DataClass;
 
     use super::*;
@@ -3489,7 +3501,9 @@ pub(crate) mod tests {
                     is_required: false,
                 })
                 .collect(),
-            records: Records("SELECT tenant_id, ts, event_id AS sample FROM core_llm_call".into()),
+            source: MetricSource::Sql(
+                "SELECT tenant_id, ts, event_id AS sample FROM core_llm_call".into(),
+            ),
             values: Box::new([MetricValue {
                 name: "count".parse().expect("an identifier"),
                 description: "A test value.".into(),

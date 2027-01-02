@@ -131,7 +131,7 @@ pub(super) async fn query_sql(
         range_start: from,
         range_end: to,
     };
-    let answer = monitors::answer_query(app, caller, request, LIMITS)
+    let (answer, _) = monitors::answer_query(app, caller, request, LIMITS)
         .await
         .map_err(|problem| problem.rename_fields(argument_field))?;
     let read = answer.read;
