@@ -4,7 +4,7 @@
 
 use scry_schema::{
     CLAUDE_CODE_ATTACHMENT_TYPE, CLAUDE_CODE_RUN_HASH_LINKER, EdgeKind, HashKind, LinkerId,
-    MarkKind, TenantId,
+    MarkKind, Relation, TenantId,
 };
 
 use crate::metric::{TENANT_SQL, tenant_and_range_sql};
@@ -337,10 +337,12 @@ fn expected_children_sql(kind: EdgeKind) -> Option<String> {
     let columns = "tenant_id, ts, event_id";
     let in_range = tenant_and_range_sql();
     let expected = match kind {
-        // A session whose record didn't carry its root, below a parent.
+        // A session whose record didn't carry its root, below a parent. A fork is its own root.
         EdgeKind::RootSession => format!(
             "SELECT {columns} FROM core_session WHERE {in_range} \
-             AND parent_session_id IS NOT NULL AND root_session_id IS NULL"
+             AND parent_session_id IS NOT NULL AND root_session_id IS NULL \
+             AND ifNull(relation, '') != '{fork}'",
+            fork = Relation::Fork.as_str()
         ),
         // A Claude Code attempt that no call names as its own: a failed attempt. An attempt and its
         // call are lines of one transcript, so calls are read by session.
