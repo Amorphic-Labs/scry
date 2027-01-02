@@ -497,5 +497,82 @@ fn the_total_agrees_with_the_histories_even_when_only_a_fork_survives() {
     let next = check_total(&written.site, expected);
     assert!(next > number);
     check_metrics(&written, expected, next);
+    // A running total rises across midnight by 1,005 tokens that no reply lists.
+    let model = "claude-haiku-5-5";
+    let total = |input: u32| {
+        json!({"type": "cost-state", "sessionId": "rise", "startTime": 1_787_227_200_000_u64,
+            "modelUsage": {(model): {"inputTokens": input, "outputTokens": 100}}})
+    };
+    let lines = [
+        json!({"type": "assistant", "sessionId": "rise", "timestamp": "2026-08-20T12:00:00Z",
+            "uuid": "one", "requestId": "one", "message": {"id": "one", "model": model,
+            "stop_reason": "end_turn", "content": [],
+            "usage": {"input_tokens": 1000, "output_tokens": 100}}}),
+        total(1000),
+        json!({"type": "system", "sessionId": "rise", "timestamp": "2026-08-21T12:00:00Z"}),
+        total(2005),
+    ]
+    .map(|line| line.to_string());
+    let lines = lines.join("\n") + "\n";
+    let path = Path::new("projects/-work-demo/rise.jsonl");
+    written.append(harness, path, lines.as_bytes(), lines.as_bytes());
+    expected += Totals {
+        calls: 1,
+        tokens: Tokens {
+            input_uncached: 2005,
+            output: 100,
+            ..Tokens::default()
+        },
+        reasoning: 0,
+        cost_nano_usd: 2005 * 100 + 100 * 500,
+    };
+    written.wait_until_read();
+    assert!(check_total(&written.site, expected) > next);
+    check_report(&written.site, expected, 1005);
     assert!(written.site.stop().success());
+}
+
+/// `scry report` reads the same files to the same total and days as the server, and both leave
+/// `undated` tokens out of every day.
+fn check_report(site: &Site, expected: Totals, undated: u64) {
+    let output = site
+        .scry(&["report", "--all", "--json", "--time-zone", "UTC"])
+        .output()
+        .expect("runs the report");
+    assert!(output.status.success(), "{}", text(&output));
+    let report: Value = serde_json::from_slice(&output.stdout).expect("report JSON");
+    let tokens = expected.tokens.prompt() + expected.tokens.output;
+    assert_eq!(report["total"]["calls"], expected.calls);
+    assert_eq!(report["total"]["tokens"], tokens);
+    assert_eq!(report["undated"]["calls"], 0);
+    assert_eq!(report["undated"]["tokens"], undated);
+    let server = site.api(&format!(
+        "/api/v0/usage/total?{MONTH}&bucket=1d&time_zone=UTC"
+    ));
+    assert_eq!(report["total"]["cost_usd"], server["total"]["cost_usd"]);
+    let days: BTreeMap<_, u64> = server["days"]
+        .as_array()
+        .expect("days")
+        .iter()
+        .map(|day| {
+            let count = |name: &str| day["total"][name].as_u64().expect("a count");
+            let sum = count("input_uncached")
+                + count("cache_read")
+                + count("cache_write_5m")
+                + count("cache_write_1h")
+                + count("output");
+            (day["day"].as_str().expect("a day").to_owned(), sum)
+        })
+        .collect();
+    assert_eq!(days.values().sum::<u64>() + undated, tokens);
+    let rows: BTreeMap<_, u64> = report["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            let day = row["name"].as_str().expect("a day").to_owned();
+            (day, row["usage"]["tokens"].as_u64().expect("a count"))
+        })
+        .collect();
+    assert_eq!(rows, days);
 }

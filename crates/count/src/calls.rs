@@ -50,6 +50,7 @@ pub enum Held {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ModelCallLine {
     /// Source file identity and byte offset. Positions order records only within one file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<(EventId, u64)>,
     /// Evidence for matching this call across sessions.
     pub id: CallKey,

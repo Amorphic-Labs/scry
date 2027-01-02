@@ -30,7 +30,7 @@ impl RowContext<'_> {
             reason,
             &content_digest(raw),
         );
-        let (file, line, written_at) = match &raw.signal {
+        let (file, line) = match &raw.signal {
             RawSignal::Log(log) => (
                 log.attributes
                     .get(envelope::FILE)
@@ -38,14 +38,13 @@ impl RowContext<'_> {
                 log.attributes
                     .get(envelope::LINE)
                     .and_then(|line| line.parse().ok()),
-                written_at(log).or_else(|| raw.preceding_time()),
             ),
-            RawSignal::Span(_) | RawSignal::Metric(_) => (None, None, None),
+            RawSignal::Span(_) | RawSignal::Metric(_) => (None, None),
         };
         CoreRow::UncountedRecord(Box::new(UncountedRecordRow {
             header: self.header(
                 event_id,
-                written_at.unwrap_or_else(|| raw.time()),
+                raw.uncounted_time().unwrap_or_else(|| raw.time()),
                 BTreeMap::new(),
             ),
             session_id,
@@ -70,6 +69,16 @@ impl RecordOutcome {
             Self::Unmapped => record.file_offset().map(|_| UncountedReason::UnknownKind),
             Self::Mapped | Self::KnownCopy(_) | Self::Skipped(_) => None,
         }
+    }
+}
+
+impl RawRecord {
+    /// When an uncounted line was written, else when the line before it was.
+    pub fn uncounted_time(&self) -> Option<DateTime<Utc>> {
+        let RawSignal::Log(log) = &self.signal else {
+            return None;
+        };
+        written_at(log).or_else(|| self.preceding_time())
     }
 }
 

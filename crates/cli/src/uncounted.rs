@@ -147,7 +147,7 @@ fn line_at(file: &Path, offset: u64) -> Option<u64> {
     (bytes == offset).then_some(newlines + 1)
 }
 
-const fn record_reason(reason: UncountedReason) -> &'static str {
+pub(crate) const fn record_reason(reason: UncountedReason) -> &'static str {
     match reason {
         UncountedReason::Damaged => "damaged",
         UncountedReason::ImplausibleTokens => "token counts its model can't have",
@@ -156,7 +156,7 @@ const fn record_reason(reason: UncountedReason) -> &'static str {
     }
 }
 
-const fn path_reason(reason: UnreadPathReason) -> &'static str {
+pub(crate) const fn path_reason(reason: UnreadPathReason) -> &'static str {
     match reason {
         UnreadPathReason::Unreadable => "can't be opened",
         UnreadPathReason::LinkOutside => "a link out of the agent's folder",

@@ -163,7 +163,7 @@ const NON_ZONE_FILES: [&str; 3] = ["posixrules", "Factory", "localtime"];
 /// `posix` or `right` folder, such as `America/Los_Angeles` from
 /// `/usr/share/zoneinfo/America/Los_Angeles` or `/usr/share/zoneinfo/posix/America/Los_Angeles`;
 /// `None` for a file that names no zone.
-fn zoneinfo_name(path: &Path) -> Option<Box<str>> {
+pub(crate) fn zoneinfo_name(path: &Path) -> Option<Box<str>> {
     let mut components = path.components().map(|c| c.as_os_str().to_str());
     components.find(|component| *component == Some("zoneinfo"))?;
     let components = components.collect::<Option<Vec<&str>>>()?;
