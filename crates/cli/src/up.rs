@@ -78,8 +78,14 @@ async fn check_formats(site: &Site, action: SpoolAction) -> anyhow::Result<()> {
     let deleted = site.deleted_sessions_path();
     tokio::task::spawn_blocking(move || {
         if let Err(error) = scry_agent::check_spool_format(&spool, action) {
-            if action == SpoolAction::Delete && matches!(error, scry_agent::StateError::NewerFormat(_)) {
-                bail!("{error}\n       To discard pending records, run `scry down`, move {spool:?} aside and retry `scry down --delete-data`.");
+            if action == SpoolAction::Delete
+                && matches!(error, scry_agent::StateError::NewerFormat(_))
+            {
+                bail!(
+                    "{error}\n       To discard pending records, stop the scry service if installed, \
+                     run `scry down`, move \"{}\" aside and retry `scry down --delete-data`.",
+                    spool.display()
+                );
             }
             return Err(error.into());
         }

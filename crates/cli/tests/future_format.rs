@@ -50,7 +50,9 @@ fn refuses(args: &[&str], relative: &str, bytes: &[u8]) {
     assert_eq!(contents(&state), before, "{stderr}");
     let discard = if args.contains(&"--delete-data") && path.starts_with(&spool) {
         format!(
-            "\n       To discard pending records, run `scry down`, move {spool:?} aside and retry `scry down --delete-data`."
+            "\n       To discard pending records, stop the scry service if installed, \
+             run `scry down`, move \"{}\" aside and retry `scry down --delete-data`.",
+            spool.display()
         )
     } else {
         String::new()
