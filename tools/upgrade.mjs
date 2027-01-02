@@ -78,10 +78,17 @@ async function run(browser, scenario) {
   }).trim();
 
   async function api(path, body, method = body ? "POST" : "GET", status) {
-    const response = await fetch(url + "/api/v0/" + path, {
+    const send = () => fetch(url + "/api/v0/" + path, {
       method, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
       headers: { "Content-Type": "application/json", ...(key && { Authorization: "Bearer " + key }) },
     });
+    let response = await send();
+    // After a start or a deletion the server asks readers to wait for its usage count.
+    for (let tries = 0; response.status === 503 && tries < 60; tries += 1) {
+      await response.body?.cancel();
+      await delay(1000 * (response.headers.get("retry-after") ?? 1));
+      response = await send();
+    }
     if (status) {
       await response.body?.cancel();
       return assert.equal(response.status, status, path);
