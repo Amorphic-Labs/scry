@@ -2710,19 +2710,27 @@ impl Postgres {
         self.exclude_settle_passes().await?.release().await
     }
 
+    /// Excludes other servers' replay passes through the last write of this pass. Otherwise a
+    /// second server could submit a rewrite after the first checked for pending mutations.
+    pub async fn lock_replay_pass(&self) -> Result<PassHold, PostgresError> {
+        Ok(PassHold {
+            lock: self.lock(&[LockKey::ReplayPass]).await?,
+        })
+    }
+
     /// Holds the settle passes' lock alone while a mutation that removes rows is submitted: waits
     /// for every statement that may delete superseded batches, and holds new ones off until
     /// released, so each delete ends before the mutation or finds it pending
     /// ([`ClickHouse::wait_for_row_removals`]).
-    pub async fn exclude_settle_passes(&self) -> Result<SettlePassesHold, PostgresError> {
-        Ok(SettlePassesHold {
+    pub async fn exclude_settle_passes(&self) -> Result<PassHold, PostgresError> {
+        Ok(PassHold {
             lock: self.lock(&[LockKey::SettlePasses]).await?,
         })
     }
 
     /// Holds the settle passes' lock shared while a statement of days settles.
-    pub async fn share_settle_passes(&self) -> Result<SettlePassesHold, PostgresError> {
-        Ok(SettlePassesHold {
+    pub async fn share_settle_passes(&self) -> Result<PassHold, PostgresError> {
+        Ok(PassHold {
             lock: self.lock_shared(LockKey::SettlePasses).await?,
         })
     }
@@ -3789,15 +3797,15 @@ impl BulkHold {
     }
 }
 
-/// A hold on the settle passes' lock, alone or shared. Dropped unreleased, it releases the lock on a
-/// task of its own.
+/// A replay or settle pass's advisory lock. Dropped unreleased, it releases the lock on a task
+/// of its own.
 #[derive(Debug)]
 #[must_use = "the lock holds until released or dropped"]
-pub struct SettlePassesHold {
+pub struct PassHold {
     lock: AdvisoryLock,
 }
 
-impl SettlePassesHold {
+impl PassHold {
     /// Releases the lock.
     pub async fn release(self) -> Result<(), PostgresError> {
         self.lock.release().await

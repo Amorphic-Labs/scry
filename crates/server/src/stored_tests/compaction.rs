@@ -59,7 +59,7 @@ async fn uncompacted_count(r: &Replaying) -> usize {
 
 /// Stops or starts (`verb`) the merges of `tables` in `r`'s database, and with them their
 /// mutations: a merge would drop dead rows without a compaction.
-async fn set_merges(r: &Replaying, verb: &str, tables: &[&str]) {
+pub(super) async fn set_merges(r: &Replaying, verb: &str, tables: &[&str]) {
     let client = client_on(&r.database);
     for table in tables {
         let sql = format!("SYSTEM {verb} MERGES {}.{table}", r.database.as_str());
@@ -645,6 +645,22 @@ async fn a_rewrite_is_submitted_once_no_batch_is_being_stored() {
     let (passed, ()) = tokio::join!(runner.pass(&r.stores), release);
     passed.expect("compacts");
     assert_eq!(patched_partitions(&r).await, []);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
+async fn a_second_server_waits_for_the_first_servers_replay_pass() {
+    let r = Replaying::new("compact-servers").await;
+    let other = stores_on((*r.database).clone()).await;
+    let held = r.stores.postgres.lock_replay_pass().await.expect("holds");
+    let runner = runner(&events_harness(1));
+    let mut pass = std::pin::pin!(runner.pass(&other));
+    tokio::select! {
+        result = &mut pass => panic!("second server passed while held: {result:?}"),
+        () = wait_for_blocked_advisory_lock(&other.postgres) => {}
+    }
+    held.release().await.expect("releases");
+    assert_eq!(pass.await.expect("passes"), Progress::Idle);
 }
 
 #[tokio::test]

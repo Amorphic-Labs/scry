@@ -971,17 +971,30 @@ impl Runner {
         Ok(progress)
     }
 
+    /// Runs one replay pass across all servers sharing the stores. The lock covers both sides of
+    /// the check for pending rewrites, including the link sweep and a purge's raw updates.
+    pub(crate) async fn pass(&self, stores: &Stores) -> Result<Progress, ReplayError> {
+        let held = stores
+            .postgres
+            .lock_replay_pass()
+            .await
+            .map_err(ReplayError::HoldReplayPass)?;
+        let progress = self.pass_held(stores).await;
+        held.release().await.map_err(ReplayError::HoldReplayPass)?;
+        progress
+    }
+
     /// Kills each failed partition rewrite and link sweep, then rewrites the partitions of each
     /// purge whose last step is done, then compacts what ended replays left once no run is
     /// unfinished, or sweeps the superseded link batches once a day, then, once per process,
-    /// rebuilds the session index of each stream not whole, then lists the steps of each run, or a
-    /// secret purge's once it has masked raw, then, once no mutation that removes rows is pending,
+    /// rebuilds the session index of each stream not whole. Once no mutation that removes rows
+    /// is pending, lists the steps of each run, a secret purge's after masking raw, then
     /// runs the next batch: a replay's, a secret purge's replay or a session purge's delete. Idle
     /// when no step is left, when ClickHouse's disk lacks the runner's disk headroom and no session
     /// purge is left, or when the next one waits for its scan. On a failure after the batch began,
     /// every step of it not done yet goes back behind every step not held and every step held
     /// before it, as a held one does, and its run records the error.
-    pub(crate) async fn pass(&self, stores: &Stores) -> Result<Progress, ReplayError> {
+    async fn pass_held(&self, stores: &Stores) -> Result<Progress, ReplayError> {
         // Whether or not a run is unfinished: a compaction's that failed after the step stopped
         // waiting for it would fail a purge's rewrite, which waits for every mutation, each pass.
         stores
@@ -992,6 +1005,16 @@ impl Runner {
         self.rewrite_purges(stores).await?;
         self.compact_replays(stores).await?;
         self.ensure_indexes(stores).await?;
+        if !has_unfinished_replay(&stores.postgres).await? {
+            return Ok(Progress::Idle);
+        }
+        // A compaction or a stopped server may have left a rewrite pending. Listing a secret
+        // purge already writes patches to raw, before any batch is marked.
+        stores
+            .clickhouse
+            .wait_for_row_removals(None)
+            .await
+            .map_err(ReplayError::WaitForRowRemovals)?;
         self.list_ready_runs(stores).await?;
         // A run may have interrupted compaction, or listing its steps may have ended it.
         // Only a run that's still open needs the headroom checks and the batch transaction.
@@ -1015,13 +1038,6 @@ impl Runner {
             self.record_low_disk_stalls(stores, disk).await?;
             BatchScope::SessionPurges
         };
-        // A rewrite the compaction stopped waiting for, or a stopped server left: waited for here,
-        // while no session is marked and no cursor is held, since the batch deletes rows.
-        stores
-            .clickhouse
-            .wait_for_row_removals(None)
-            .await
-            .map_err(ReplayError::WaitForRowRemovals)?;
         let Some(batch) = stores
             .postgres
             .begin_next_batch(self.batch_sessions, scope)
@@ -3372,6 +3388,9 @@ impl<'s> RangeReads<'s> {
 /// next pass tries the batch again.
 #[derive(Debug, Error)]
 pub(crate) enum ReplayError {
+    /// Taking or releasing the replay pass's lock failed.
+    #[error("cannot hold the replay pass lock")]
+    HoldReplayPass(#[source] PostgresError),
     #[error("cannot record the replaced usage")]
     Usage(#[source] PostgresError),
     /// Reading the sessions whose stored rows a block step replaces failed.

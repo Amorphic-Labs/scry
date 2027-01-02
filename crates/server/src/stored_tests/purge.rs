@@ -1236,6 +1236,46 @@ async fn a_session_purge_that_fails_partway_retries_to_a_whole_purge_with_its_fi
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_secret_purge_waits_for_a_pending_rewrite_before_masking_raw() {
+    let r = Replaying::new("purge-before-mask").await;
+    let v1 = events_harness(1);
+    let secret = fake_secret();
+    let log = format!("a:1:{secret}");
+    r.insert_tagged(std::slice::from_ref(&log), &secret).await;
+    r.normalize(&v1).await;
+    let api = app(&r, &[&v1]);
+    let body = serde_json::json!({ "rule": RULE, "value": secret }).to_string();
+    let (status, _, _) = send(&api, "POST", "/api/v0/purges/secrets", Some(&body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let client = client_on(&r.database);
+    let tables = ["raw_otel_logs"];
+    super::compaction::set_merges(&r, "STOP", &tables).await;
+    client
+        .query("ALTER TABLE raw_otel_logs APPLY DELETED MASK IN PARTITION ID '20260102'")
+        .execute()
+        .await
+        .expect("submits the rewrite");
+    let runner = runner(&v1);
+    let mut pass = std::pin::pin!(runner.pass(&r.stores));
+    let passed = tokio::time::timeout(Duration::from_secs(1), &mut pass).await;
+    assert!(passed.is_err(), "the purge waits: {passed:?}");
+    let read = async || {
+        client
+            .query("SELECT Body FROM raw_otel_logs WHERE tenant_id = {tenant:UUID}")
+            .param("tenant", r.tenant.to_string())
+            .fetch_one::<String>()
+            .await
+            .expect("reads the log")
+    };
+    assert_eq!(read().await, log);
+    super::compaction::set_merges(&r, "START", &tables).await;
+    pass.await.expect("masks raw");
+    assert!(!read().await.contains(&secret));
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn a_secret_purge_that_fails_partway_retries_until_no_row_holds_the_secret() {
     let r = Replaying::new("purge-secret-retry").await;
     let v1 = events_harness(1);
