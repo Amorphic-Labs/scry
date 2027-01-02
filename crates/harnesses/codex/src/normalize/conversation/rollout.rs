@@ -11,7 +11,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use scry_pipeline::{
     MapOutcome, MappedRows, Normalizer, RawInput, RawRecord, RawSignal, RowContext, RuleName,
-    SkipRule, SkippedRecord, message_template,
+    SkipRule, SkippedRecord, envelope, message_template,
 };
 use scry_schema::{
     CompactionRow, ContentMessageRow, CoreRow, CoreTable, Entrypoint, ErrorClass, ErrorRow,
@@ -28,9 +28,9 @@ use super::{
     speed_of, stamped, turn_id,
 };
 use crate::capture::{
-    COMPACTION_RESPONSE_ID, Change, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW, INHERITED_BY,
-    INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID, UNNAMED_CALL,
-    USAGE_RECORDS, difference, ids, is_past_a_call, release_of,
+    COMPACTION_RESPONSE_ID, COPIED_FROM, Change, EFFORT, HAS_USAGE_RECORDS, IN_FORWARDED_REVIEW,
+    INHERITED_BY, INHERITED_TOKENS, MODEL, PREVIOUS_TOTAL, Reading, THREAD_SERVICE_TIER, TURN_ID,
+    UNNAMED_CALL, USAGE_RECORDS, difference, ids, is_past_a_call, release_of, thread_of,
 };
 use crate::normalize::inventory::{self, COPIED_HISTORY};
 use crate::normalize::{Identity, position};
@@ -542,7 +542,7 @@ impl Normalizer for RolloutNormalizer {
     }
 
     fn version(&self) -> u32 {
-        12
+        13
     }
 
     fn inputs(&self) -> &[RawInput] {
@@ -613,6 +613,18 @@ impl Normalizer for RolloutNormalizer {
             }
             (Item::EventMsg(Event::TokenCount { info, rate_limits }), _) => {
                 return line.token_count(thread, info, rate_limits);
+            }
+            // A clock set back before a fork makes the copied turns look like its own, but their
+            // records still name the original, whose rollout may key the call on its total.
+            (Item::TokenUsageRecord(record), _)
+                if stamped(raw, &COPIED_FROM).is_some()
+                    && log
+                        .attributes
+                        .get(envelope::FILE)
+                        .and_then(|path| thread_of(path))
+                        .is_some_and(|holder| holder != record.thread_id) =>
+            {
+                return MapOutcome::Skipped(COPIED_HISTORY);
             }
             (Item::TokenUsageRecord(record), _)
                 if stamped(line.raw, &crate::capture::COUNTED_RESPONSE)
@@ -756,6 +768,13 @@ impl From<UsageRecord> for Response {
     }
 }
 
+/// Stored conversation rows use UTC. Call lists retain the interval for the selected zone.
+#[derive(Clone, Copy)]
+pub(crate) enum Calendar {
+    Utc,
+    AtQuery,
+}
+
 /// Usage that only a `token_count` holds.
 impl TokenInfo {
     pub(crate) fn is_damaged(&self, raw: &RawRecord) -> bool {
@@ -792,6 +811,7 @@ impl TokenInfo {
         self,
         raw: &RawRecord,
         timestamp: DateTime<Utc>,
+        calendar: Calendar,
     ) -> Vec<CountedUsage> {
         let (Some(total), Some(last)) = (self.total_token_usage, self.last_token_usage) else {
             return Vec::new();
@@ -802,7 +822,7 @@ impl TokenInfo {
             return Vec::new();
         }
         if let Some(previous) = stamped(raw, &PREVIOUS_TOTAL) {
-            return Self::usage_since(raw, timestamp, previous, &total, &last);
+            return Self::usage_since(raw, timestamp, previous, &total, &last, calendar);
         }
         let has_records = release_of(raw.harness_version.as_ref())
             .is_none_or(|release| release >= USAGE_RECORDS)
@@ -827,6 +847,7 @@ impl TokenInfo {
         previous: &str,
         total: &TotalUsage,
         last: &TotalUsage,
+        calendar: Calendar,
     ) -> Vec<CountedUsage> {
         let Ok(previous) = previous.parse::<Reading>() else {
             // The first total of a fork that copied none, or of a file before the model's first output
@@ -843,9 +864,12 @@ impl TokenInfo {
             source,
         };
         let model = stamped(raw, &MODEL).unwrap_or_default();
-        let is_one_model_and_day = previous.read.as_ref().is_none_or(|(read, read_of)| {
-            read.date_naive() == timestamp.date_naive() && read_of == model
-        });
+        let is_one_model_and_day = !model.is_empty()
+            && previous.read.as_ref().is_none_or(|(read, read_of)| {
+                read_of == model
+                    && (matches!(calendar, Calendar::AtQuery)
+                        || read.date_naive() == timestamp.date_naive())
+            });
         let counts = total.usage.counts();
         let (rise, source) = match previous.change_to(counts, Some(timestamp), model) {
             Change::Rise(rise) if is_one_model_and_day => (rise, UsageSource::WorkedOut),
@@ -1044,7 +1068,7 @@ impl Line<'_> {
         let damaged = info.as_ref().is_some_and(|i| i.is_damaged(self.raw));
         let usage = info
             .filter(|_| !damaged)
-            .map_or_default(|info| info.counted_usage(self.raw, self.timestamp));
+            .map_or_default(|info| info.counted_usage(self.raw, self.timestamp, Calendar::Utc));
         let is_call = damaged || !usage.is_empty();
         // An estimate counts no response, so a line records one or the other.
         let recorded = match (&thread, estimate) {

@@ -6,6 +6,9 @@ use scry_schema::{EventId, LlmCallId, SessionId, UsageSource};
 
 use super::*;
 
+mod order;
+mod readings;
+
 fn session(n: u32) -> SessionId {
     SessionId::from_bytes(u128::from(n).to_be_bytes())
 }
@@ -26,6 +29,7 @@ fn call(n: u32) -> ModelCallLine {
     // Distribute invented ids across the whole space like the hashes in files.
     let id = u128::from(n).wrapping_mul(0x9e37_79b9_7f4a_7c15_bf58_476d_1ce4_e5b9);
     ModelCallLine {
+        position: None,
         id: CallKey::Request {
             call: LlmCallId::from_bytes(id.to_be_bytes()),
             message: 1,
@@ -56,6 +60,12 @@ fn lists_bytes(lists: &[Arc<CallList>]) -> usize {
         bytes += size_of::<CallList>() + 2 * size_of::<usize>();
         bytes += size_of_val(&*list.calls)
             + size_of_val(&*list.covered)
+            + size_of_val(&*list.totals)
+            + list
+                .totals
+                .iter()
+                .map(|r| r.model.as_str().len())
+                .sum::<usize>()
             + size_of_val(&*list.own_times)
             + size_of_val(&*list.details)
             + size_of_val(&*list.tools)

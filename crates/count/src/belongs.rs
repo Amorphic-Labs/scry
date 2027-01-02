@@ -8,12 +8,13 @@ use std::sync::Arc;
 use scry_schema::{EventId, LlmCallId, SessionId, UsageSource};
 
 use crate::list::{Attribution, Detail, Row};
-use crate::{CallList, ClassId, LineOrigin, Marks};
+use crate::{CallList, ClassId, LineOrigin, Marks, UsageVersion};
 
 #[derive(Default)]
 pub(crate) struct Decisions<'a> {
     pub skip: Vec<bool>,
     pub winners: Vec<Winner<'a>>,
+    pub versions: Vec<UsageVersion>,
     pub tools: u64,
     pub marks: Marks,
     pub parent: Option<SessionId>,
@@ -40,6 +41,7 @@ struct Holder {
 
 #[derive(Clone, Copy)]
 struct Version<'a> {
+    position: Option<(EventId, u64)>,
     attribution: Attribution,
     holder: Holder,
     key: u32,
@@ -86,6 +88,24 @@ impl Version<'_> {
         )
     }
 
+    fn finished_counts(self) -> Option<[u64; 6]> {
+        if self.detail.is_finished && self.detail.source == UsageSource::Recorded {
+            self.counts()
+        } else {
+            None
+        }
+    }
+
+    fn corrects(self, earlier: Self) -> bool {
+        self.holder.index == earlier.holder.index
+            && self
+                .position
+                .zip(earlier.position)
+                .is_some_and(|((file, at), (other, before))| file == other && at > before)
+            && self.finished_counts().is_some()
+            && earlier.finished_counts().is_some()
+    }
+
     fn beats(self, other: Self) -> bool {
         let priority = |v: Self| {
             (
@@ -129,6 +149,80 @@ fn repeated<T: Copy>(
     hits
 }
 
+// Older Codex rollouts identify a reply by the cumulative buckets at its
+// end. One file can omit replies another file lists between the same two
+// totals. Replace the coarser inference only if the entire interval agrees.
+#[derive(Default)]
+struct Snapshot {
+    reply: Option<(EventId, crate::Tokens)>,
+    gap: Option<usize>,
+    tokens: [u64; 6],
+}
+
+fn skip_explained_gaps(list: &CallList, skip: &mut [bool]) {
+    if !list
+        .details
+        .iter()
+        .any(|(d, _)| d.offset_high.is_some() && d.source == UsageSource::WorkedOut)
+    {
+        return;
+    }
+    let mut files = BTreeMap::<_, BTreeMap<_, Snapshot>>::new();
+    for (slot, row) in list.calls.iter().enumerate() {
+        let detail = list.detail(row);
+        if detail.offset_high.is_none() || list.is_copied(row) {
+            continue;
+        }
+        let Some((file, offset)) = row.position(detail) else {
+            continue;
+        };
+        let reading = files.entry(file).or_default().entry(offset).or_default();
+        let Some(tokens) = row.tokens(detail) else {
+            return;
+        };
+        match detail.source {
+            UsageSource::Recorded if reading.reply.is_none() => {
+                reading.reply = Some((row.event, tokens));
+            }
+            UsageSource::WorkedOut if reading.gap.is_none() => reading.gap = Some(slot),
+            // A reset or conflicting versions at one position break the chain.
+            _ => return,
+        }
+        for (n, amount) in reading.tokens.iter_mut().zip(tokens.0) {
+            *n += u64::from(amount);
+        }
+    }
+    for (file, readings) in &files {
+        for (before, after) in readings.values().zip(readings.values().skip(1)) {
+            let (Some(start), Some(end), Some(gap)) = (before.reply, after.reply, after.gap) else {
+                continue;
+            };
+            for (other, copy) in &files {
+                if file == other {
+                    continue;
+                }
+                let interval = copy.values().skip_while(|r| r.reply != Some(start)).skip(1);
+                let mut total = [0_u64; 6];
+                let mut intermediate = false;
+                for reading in interval {
+                    let Some(reply) = reading.reply else { break };
+                    if reply == start {
+                        break;
+                    }
+                    for (n, amount) in total.iter_mut().zip(reading.tokens) {
+                        *n += amount;
+                    }
+                    if reply == end {
+                        skip[gap] |= intermediate && total == after.tokens;
+                        break;
+                    }
+                    intermediate = true;
+                }
+            }
+        }
+    }
+}
+
 fn skip_fallbacks(
     list: &CallList,
     decision: &mut Decisions<'_>,
@@ -142,6 +236,7 @@ fn skip_fallbacks(
     }) {
         return;
     }
+    skip_explained_gaps(list, &mut decision.skip);
     for (slot, row) in list.calls.iter().enumerate() {
         let detail = list.detail(row);
         let same_model = match detail.origin {
@@ -151,7 +246,7 @@ fn skip_fallbacks(
             // A fork can keep either or both of those lines.
             LineOrigin::Own | LineOrigin::Copied { .. } => {
                 if let crate::CallKey::RunningTotal { call, .. } = row.id(detail) {
-                    decision.skip[slot] = covered(&call);
+                    decision.skip[slot] |= covered(&call);
                 }
                 continue;
             }
@@ -238,6 +333,7 @@ pub(crate) fn owners(lists: &[Arc<CallList>]) -> Vec<Decisions<'_>> {
             let list = &lists[i];
             let row = &list.calls[slot];
             versions.push(Version {
+                position: row.position(list.detail(row)),
                 attribution: list.attribution(row),
                 key: row.key,
                 holder: Holder {
@@ -443,7 +539,7 @@ impl Histories<'_> {
                     v.holder.index,
                     v.holder.copied,
                     v.row.total_offset(v.detail),
-                    v.row.at(),
+                    v.row.at(v.detail),
                     v.row,
                 )
             });
@@ -543,21 +639,31 @@ impl Histories<'_> {
         let (owner, uncertain) = self.owner(&holders, &named);
         let decision = &mut output[owner];
         decision.marks.owner_uncertain += u64::from(uncertain);
-        let mut best = versions
+        // A later finished line in the same file can correct even a larger
+        // reading. Remove superseded lines before comparing across files.
+        let latest: Vec<_> = versions
             .iter()
             .copied()
-            .filter(|&v| !versions.iter().any(|other| other.beats(v)));
+            .filter(|&v| !versions.iter().any(|other| other.corrects(v)))
+            .collect();
+        let mut best = latest
+            .iter()
+            .copied()
+            .filter(|&v| !latest.iter().any(|other| other.beats(v)));
         let rank = |v: &Version<'a>| {
             let counts = v.counts().unwrap_or_default();
+            // Clocks in different files cannot establish a last writer. Prefer
+            // more output, then more tokens overall, and retain both readings.
             (
                 v.detail.model.is_some(),
                 !v.retimed(),
-                v.row.at(),
+                counts[4],
                 counts.into_iter().sum::<u64>(),
                 counts,
                 v.row.reasoning(v.detail),
                 v.detail,
                 v.row.key,
+                v.holder.index,
             )
         };
         let winner = best
@@ -565,6 +671,13 @@ impl Histories<'_> {
             .max_by_key(rank)
             .expect("a finite set has a maximal version");
         if billing.disagree
+            || winner.finished_counts().is_some_and(|chosen| {
+                versions
+                    .iter()
+                    .filter(|v| v.holder.index != winner.holder.index || v.position.is_some())
+                    .filter_map(|v| v.finished_counts())
+                    .any(|n| n != chosen)
+            })
             || winner.detail.is_finished
                 && best.any(|v| {
                     v.counts() != winner.counts()
@@ -574,22 +687,28 @@ impl Histories<'_> {
                         || v.detail.region != winner.detail.region
                 })
         {
-            decision.marks.disagree += 1;
+            self.record_disagreement(versions, winner, decision);
         }
         let original = |v: &&Version<'_>| !v.retimed();
         let at = versions
             .iter()
             .filter(|v| v.holder.index == owner)
             .filter(original)
-            .map(|v| v.row.at())
+            .map(|v| v.row.at(v.detail))
             .min()
-            .or_else(|| versions.iter().filter(original).map(|v| v.row.at()).min())
+            .or_else(|| {
+                versions
+                    .iter()
+                    .filter(original)
+                    .map(|v| v.row.at(v.detail))
+                    .min()
+            })
             .unwrap_or_else(|| {
                 decision.marks.day_uncertain += 1;
                 versions
                     .iter()
                     .filter(|v| v.holder.index == owner)
-                    .map(|v| v.row.at())
+                    .map(|v| v.row.at(v.detail))
                     .min()
                     .expect("an owner holds a line")
             });
@@ -599,6 +718,25 @@ impl Histories<'_> {
             row: winner.row,
             detail: winner.detail,
         });
+    }
+
+    fn record_disagreement(
+        &self,
+        versions: &[Version<'_>],
+        winner: Version<'_>,
+        decision: &mut Decisions<'_>,
+    ) {
+        decision.marks.disagree += 1;
+        let start = decision.versions.len();
+        decision.versions.extend(versions.iter().filter_map(|v| {
+            Some(UsageVersion {
+                id: winner.row.id(winner.detail),
+                holder: self.lists[v.holder.index].session,
+                tokens: v.finished_counts()?,
+                selected: std::ptr::eq(v.row, winner.row),
+            })
+        }));
+        decision.versions[start..].sort_unstable();
     }
 }
 

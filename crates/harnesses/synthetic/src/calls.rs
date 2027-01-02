@@ -62,6 +62,7 @@ fn read(raw: &RawRecord) -> CallReading {
             speed,
             tokens,
         } => Held::Model(ModelCallLine {
+            position: None,
             id: CallKey::Request {
                 call: LlmCallId::derive(owner, &[&call_id]),
                 message: 0,
