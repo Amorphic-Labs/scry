@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use chrono::NaiveDate;
 use scry_schema::{Speed, UsageSource};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::catalog::{model_name, rule_name};
 use crate::{CatalogPrice, PriceCatalog, PriceSpeed, PromptTier, TokenBucket, price_catalog};
@@ -45,7 +45,7 @@ impl Serialize for Cost {
 
 /// Counts in [`TokenBucket::ALL`] order, then writes whose lifetime is unknown.
 /// A missing reading is distinct from a reading of six zeros.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Tokens(pub [u32; 6]);
 
 impl Tokens {

@@ -32,6 +32,16 @@ const GENAI_PRICES_SHA256: &str =
 #[cfg(test)]
 const SUPPLEMENT: &str = include_str!("../prices/supplement.toml");
 
+/// Latest day a provider's list prices were checked for the built-in supplement.
+pub const LAST_PRICE_CHECK: &str = "2026-12-31";
+
+#[test]
+fn the_last_price_check_matches_the_supplement() {
+    let supplement: Supplement = toml::from_str(SUPPLEMENT).unwrap();
+    let latest = supplement.model.iter().map(|m| m.read_on).max().unwrap();
+    assert_eq!(latest.to_string(), LAST_PRICE_CHECK);
+}
+
 /// The catalog built into this binary.
 pub fn price_catalog() -> &'static PriceCatalog {
     static CATALOG: LazyLock<PriceCatalog> = LazyLock::new(|| {
@@ -578,7 +588,10 @@ struct SupplementModel {
     // Read by people auditing the file; the seed doesn't store them.
     #[expect(dead_code, reason = "the citation is for the file's reader")]
     source: String,
-    #[expect(dead_code, reason = "the citation is for the file's reader")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests check the latest citation date")
+    )]
     read_on: NaiveDate,
     effective_from: Option<NaiveDate>,
     #[serde(default)]

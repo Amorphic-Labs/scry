@@ -193,9 +193,9 @@ impl Normalizer for CallNormalizer {
     }
 }
 
-// Copies can outlive a deleted transcript. Like the seed, keep provider/model
-// and version suffixes, but no prose or local model paths.
-fn billing_id(name: &str) -> bool {
+/// Whether a billing label can outlive a transcript. Keep provider/model
+/// and version suffixes, but no prose or local model paths.
+pub fn billing_id(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         && name
             .bytes()

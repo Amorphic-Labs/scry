@@ -44,14 +44,20 @@ impl SessionFile<'_> {
                 {
                     finish(&mut context, next.as_bytes());
                 }
-                records.push(self.record(body, offset, &context));
+                records.push(
+                    self.surface
+                        .record(&self.path, body, offset as u64, &context),
+                );
             }
             offset += line.len();
         }
         records
     }
+}
 
-    fn record(&self, body: &str, offset: usize, context: &FileContext) -> RawRecord {
+impl JsonlTail {
+    /// An offline record for a harness reader. No install is involved, so the tenant is synthetic.
+    pub fn record(&self, path: &Path, body: &str, offset: u64, context: &FileContext) -> RawRecord {
         let version = context
             .harness_version()
             .map(|version| (envelope::HARNESS_VERSION.to_owned(), version.to_string()));
@@ -62,7 +68,7 @@ impl SessionFile<'_> {
             block: 1,
             offset: 0,
             tenant_id: *TENANT,
-            stream: self.surface.stream.clone(),
+            stream: self.stream.clone(),
             resource: version.into_iter().chain(stamped).collect(),
             host: None,
             harness_version: context.harness_version().cloned(),
@@ -71,7 +77,7 @@ impl SessionFile<'_> {
                 event_name: String::new(),
                 body: body.to_owned(),
                 attributes: BTreeMap::from([
-                    (envelope::FILE.to_owned(), self.path.display().to_string()),
+                    (envelope::FILE.to_owned(), path.display().to_string()),
                     (envelope::OFFSET.to_owned(), offset.to_string()),
                 ]),
                 trace_id: None,

@@ -39,7 +39,7 @@ mod price;
 pub use price::{Cost, PriceBook, PriceEntry, PriceKind, PriceRow, PricedCallKey, Rates, Tokens};
 
 pub use catalog::{
-    CatalogModel, CatalogPrice, MODEL_SPELLING, MatchRule, ParsePriceCatalogError,
-    ParseTokenBucketError, PriceCatalog, PriceSpeed, PromptTier, TokenBucket, call_tokens_max,
-    epoch_day, price_catalog,
+    CatalogModel, CatalogPrice, LAST_PRICE_CHECK, MODEL_SPELLING, MatchRule,
+    ParsePriceCatalogError, ParseTokenBucketError, PriceCatalog, PriceSpeed, PromptTier,
+    TokenBucket, call_tokens_max, epoch_day, price_catalog,
 };
