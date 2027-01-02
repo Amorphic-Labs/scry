@@ -1,15 +1,19 @@
 """Check price alerts with synthetic lists and a stand-in for GitHub."""
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import price_alert
 import price_sources
+
+sys.path.insert(0, str(Path(__file__).parent / "actions/price-alert"))
+import price_alert
 
 
 class Sources(unittest.TestCase):
@@ -28,12 +32,22 @@ class Comparison(unittest.TestCase):
     @patch.dict(os.environ, GH_REPO="org/repo")
     @patch("price_alert.subprocess.run")
     @patch("price_alert.subprocess.check_output")
+    def test_a_rerun_reuses_an_issue_closed_today(self, read, write):
+        today = datetime.now(timezone.utc).isoformat()
+        read.return_value = json.dumps([[dict(title="Prices", number=3, state="closed", closed_at=today)]])
+        price_alert.alert("Prices", "another change")
+        self.assertIn("state=all", read.call_args.args[0][2])
+        write.assert_called_once_with(["gh", "issue", "reopen", "3", "--comment", "another change"], check=True)
+
+    @patch.dict(os.environ, GH_REPO="org/repo")
+    @patch("price_alert.subprocess.run")
+    @patch("price_alert.subprocess.check_output")
     def test_a_second_difference_updates_the_open_issue_even_on_another_page(self, read, write):
         first = [{"title": "Prices", "pull_request": {}, "number": 1}, {"title": "Prices today", "number": 2}]
         read.return_value = json.dumps([first])
         price_alert.alert("Prices", "first")
         write.assert_called_once_with(["gh", "issue", "create", "--title", "Prices", "--body", "first"], check=True)
-        read.return_value = json.dumps([first, [{"title": "Prices", "number": 3}]])
+        read.return_value = json.dumps([first, [{"title": "Prices", "number": 3, "state": "open"}]])
         price_alert.alert("Prices", "second")
         write.assert_called_with(["gh", "issue", "comment", "3", "--body", "second"], check=True)
         read.side_effect = subprocess.CalledProcessError(1, "gh")
@@ -83,6 +97,8 @@ cp "$TMPDIR/${2##*/}" "$2"
             (folder / "litellm.json").write_text(json.dumps({"ada": rates}))
             self.assertIn("rate differs: ada", compare().stdout)
             self.assertEqual(output.read_text(), "differences=true\n")
+            models("2026-10-01", "demo##[warning]text")
+            self.assertNotIn("##[", compare().stdout)
             models("2026-10-01", "new\n::warning::")
             self.assertNotEqual(compare().returncode, 0)
             self.assertEqual(output.read_text(), "")

@@ -385,12 +385,12 @@ check-prices:
     lists="$(mktemp -d)"; trap 'rm -rf "$lists"' EXIT
     curl -fsSL --max-time 60 --retry 3 --retry-max-time 180 -o "$lists/models.json" https://models.dev/api.json
     curl -fsSL --max-time 60 --retry 3 --retry-max-time 180 -o "$lists/litellm.json" https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
-    report="$(jq -nr --slurpfile prices web/apps/app/dev-data/catalog/prices.json --arg today "$(date -u +%F)" \
-        --arg settled "$(date -u -d '3 days ago' +%F)" --arg since 2026-09-01 -f .github/check-prices.jq "$lists/models.json" "$lists/litellm.json")"
-    [ -n "$report" ] || exit 0
+    jq -nr --slurpfile prices web/apps/app/dev-data/catalog/prices.json --arg today "$(date -u +%F)" \
+        --arg settled "$(date -u -d '3 days ago' +%F)" --arg since 2026-09-01 -f .github/check-prices.jq "$lists/models.json" "$lists/litellm.json" >"$lists/report"
+    [ -s "$lists/report" ] || exit 0
     # Only a complete comparison can trigger an issue. Keep list contents out of workflow commands.
     if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'differences=true\n' >>"$GITHUB_OUTPUT"; fi
-    printf '%s\n' "$report"
+    sed 's/##\[/#%23[/g' "$lists/report"
     echo "Read each maker's price page, then correct crates/count/prices/supplement.toml."
     exit 1
 
