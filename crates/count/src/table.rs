@@ -84,17 +84,26 @@ impl CellView {
     /// The day this usage belongs to in the selected zone. An unexplained balance or
     /// a rise across local midnight has only an observation time.
     pub fn day_in(&self, zone: &impl TimeZone) -> Option<NaiveDate> {
-        if self.source == UsageSource::Unexplained
-            || self.source == UsageSource::WorkedOut && self.since.is_none()
-        {
-            return None;
+        self.day_by(|quarter| {
+            Some(
+                DateTime::from_timestamp(quarter.checked_mul(900)?, 0)?
+                    .with_timezone(zone)
+                    .date_naive(),
+            )
+        })
+    }
+
+    /// The same rule for a calendar indexed by UTC quarter hours.
+    pub fn day_by<D: PartialEq>(&self, date: impl Fn(i64) -> Option<D>) -> Option<D> {
+        let day = date(self.quarter)?;
+        match self.source {
+            UsageSource::Recorded => Some(day),
+            UsageSource::WorkedOut => {
+                let earlier = date(self.since?.timestamp().div_euclid(900))?;
+                (earlier == day).then_some(day)
+            }
+            UsageSource::Unexplained | UsageSource::Unlisted => None,
         }
-        let day = DateTime::from_timestamp(self.quarter.checked_mul(900)?, 0)?
-            .with_timezone(zone)
-            .date_naive();
-        self.since
-            .is_none_or(|start| start.with_timezone(zone).date_naive() == day)
-            .then_some(day)
     }
 }
 

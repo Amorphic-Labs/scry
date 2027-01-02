@@ -209,13 +209,13 @@ impl UsageTotalParams {
         range: TimeRange,
         dates: &[String],
     ) -> (UsageSum, Vec<UsageDay>) {
-        let first = range.start().timestamp().div_euclid(900);
+        let last = (range.end_ns() - 1).div_euclid(900_000_000_000);
+        let first = last + 1 - i64::try_from(dates.len()).expect("a calendar fits in memory");
         let sums = counted.table.sum_by(range.start()..range.end(), |cell| {
             if !self.matches(counted, cell) {
                 return None;
             }
-            let index = usize::try_from(cell.quarter - first).expect("a quarter in range");
-            Some(dates.get(index))
+            Some(cell.day_by(|q| dates.get(usize::try_from(q - first).ok()?)))
         });
         let mut total = Sum::default();
         let mut days = Vec::new();
@@ -331,8 +331,14 @@ pub(crate) async fn usage_total(
         run_off_workers(move || {
             // Even the calendar can decode nearly 200,000 quarter hours.
             let dates = if let Some(zone) = &params.time_zone {
+                // A rise can start before the requested range but on the same local
+                // day. Include the preceding day even across a clock change.
+                let start = range.start_ns().saturating_sub(2 * 86_400_000_000_000);
+                let calendar =
+                    TimeRange::new(chrono::DateTime::from_timestamp_nanos(start), range.end())
+                        .expect("an extended range");
                 tokio::runtime::Handle::current()
-                    .block_on(stores.clickhouse.quarter_dates(range, zone))
+                    .block_on(stores.clickhouse.quarter_dates(calendar, zone))
                     .map_err(Problem::internal)?
             } else {
                 Vec::new()
@@ -371,6 +377,8 @@ pub(crate) async fn usage_total(
 
 #[cfg(test)]
 mod tests {
+    mod readings;
+
     use super::*;
     use chrono::{DateTime, TimeDelta, Utc};
     use proptest::prelude::*;
