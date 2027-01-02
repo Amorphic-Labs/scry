@@ -18,7 +18,7 @@ use crate::{
     normalize::{
         ForkedFrom,
         conversation::{
-            call_id, otel, owner, session_id,
+            call_id, otel, owner, session_id, session_tokens,
             transcript::{Usage, fork_launcher},
         },
         inventory,
@@ -29,7 +29,7 @@ use crate::{
 pub(super) const STREAMS: &[CallStream] = &[
     CallStream {
         stream: TRANSCRIPT,
-        version: 1,
+        version: 2,
         read: transcript,
     },
     CallStream {
@@ -92,11 +92,14 @@ fn transcript(raw: &RawRecord) -> CallReading {
         return Ok(Vec::new());
     };
     let line: Line = serde_json::from_str(&log.body).map_err(|_| Damaged)?;
-    let Some(at) = line
+    let time = line
         .timestamp
         .filter(|t| t.timestamp_nanos_opt().is_some())
-        .or_else(|| raw.resource.get(PRECEDING_TIME.as_str())?.parse().ok())
-    else {
+        .or_else(|| raw.resource.get(PRECEDING_TIME.as_str())?.parse().ok());
+    if line.kind == "cost-state" {
+        return session_tokens::readings(raw, log, time);
+    }
+    let Some(at) = time else {
         return Ok(Vec::new());
     };
     let agent = capture::line_agent(line.agent_id.as_ref(), line.is_sidechain);

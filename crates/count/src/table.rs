@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use scry_schema::{InferenceGeo, ModelId, ServiceTier, SessionId, Speed, UsageSource};
 use serde::Serialize;
 
 use crate::belongs::{Decisions, owners};
 use crate::list::{Detail, Row};
 use crate::{CallKey, CallList, ClassId, Cost, LineOrigin, PriceBook, PricedCallKey, Tokens};
+
+mod readings;
 
 /// The counts whose ownership or usage depends on incomplete evidence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -62,6 +64,8 @@ pub struct CellView {
     pub session: SessionId,
     /// UTC quarter hours since the Unix epoch.
     pub quarter: i64,
+    /// Earlier observation for usage inferred between readings.
+    pub since: Option<DateTime<Utc>>,
     /// Iteration's model, else the call's.
     pub model: Option<ModelId>,
     /// Billing class from [`CallList::set_facts`], or zero if unknown.
@@ -74,6 +78,22 @@ pub struct CellView {
     pub service_tier: Option<ServiceTier>,
     /// Inference region.
     pub region: Option<InferenceGeo>,
+}
+
+impl CellView {
+    /// The day this usage belongs to in the selected zone. An unexplained balance or
+    /// a rise across local midnight has only an observation time.
+    pub fn day_in(&self, zone: &impl TimeZone) -> Option<NaiveDate> {
+        if self.source == UsageSource::Unexplained {
+            return None;
+        }
+        let day = DateTime::from_timestamp(self.quarter.checked_mul(900)?, 0)?
+            .with_timezone(zone)
+            .date_naive();
+        self.since
+            .is_none_or(|start| start.with_timezone(zone).date_naive() == day)
+            .then_some(day)
+    }
 }
 
 /// A priced usage line. Only the first iteration of a call contributes to
@@ -216,6 +236,7 @@ struct Builder<'a> {
     prices: &'a PriceBook,
     session: SessionId,
     cells: Vec<Cell>,
+    readings: BTreeMap<u64, i64>,
 }
 
 impl Builder<'_> {
@@ -249,9 +270,20 @@ impl Builder<'_> {
         slot: Option<usize>,
     ) {
         let quarter = usage.at.div_euclid(QUARTER);
+        let since = if let (UsageSource::WorkedOut, CallKey::RunningTotal { offset, .. }) =
+            (detail.source, usage.id)
+        {
+            self.readings
+                .range(..offset)
+                .next_back()
+                .map(|(_, &at)| DateTime::from_timestamp_nanos(at))
+        } else {
+            None
+        };
         let matches = |cell: &Cell| {
             let view = &cell.view;
             view.quarter == quarter
+                && view.since == since
                 && view.class == class
                 && view.source == detail.source
                 && view.speed == detail.speed
@@ -263,6 +295,7 @@ impl Builder<'_> {
             let view = CellView {
                 session: self.session,
                 quarter,
+                since,
                 model: model.cloned(),
                 class,
                 source: detail.source,
@@ -291,12 +324,28 @@ impl Builder<'_> {
 }
 
 fn session(list: &Arc<CallList>, decisions: Decisions<'_>, prices: &PriceBook) -> Session {
+    let mut readings = BTreeMap::new();
+    if list
+        .details
+        .iter()
+        .any(|(d, _)| d.source == UsageSource::WorkedOut)
+    {
+        for row in &list.calls {
+            if let Some(offset) = row.total_offset(list.detail(row)) {
+                readings.insert(offset, row.at());
+            }
+        }
+        if let Some(&start) = list.own_times.first() {
+            readings.entry(0).or_insert(start);
+        }
+    }
     let mut builder = Builder {
         prices,
         session: list.session,
         // Most short sessions fit in one quarter. The default first allocation
         // reserves four full sets of prices and counters for each of them.
         cells: Vec::with_capacity(1),
+        readings,
     };
     let mut marks = decisions.marks;
     for (i, row) in list.calls.iter().enumerate() {
@@ -353,7 +402,7 @@ pub fn count(lists: &[Arc<CallList>], prices: &PriceBook) -> CallTable {
             .collect::<BTreeMap<_, _>>()
     };
     if sorted.len() < 2 {
-        return CallTable(sessions(&sorted, decisions));
+        return readings::reconcile(sessions(&sorted, decisions), prices);
     }
     let (first, second) = sorted.split_at(sorted.len() / 2);
     let tail = decisions.split_off(first.len());
@@ -361,7 +410,7 @@ pub fn count(lists: &[Arc<CallList>], prices: &PriceBook) -> CallTable {
         let other = threads.spawn(|| sessions(second, tail));
         let mut counted = sessions(first, decisions);
         counted.append(&mut other.join().expect("counting the other sessions"));
-        CallTable(counted)
+        readings::reconcile(counted, prices)
     })
 }
 

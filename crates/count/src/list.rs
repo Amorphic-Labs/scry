@@ -64,10 +64,21 @@ pub struct CallList {
     pub(crate) copies_end: Option<i64>,
     pub(crate) copied_without_counts: bool,
     pub(crate) covered: Box<[LlmCallId]>,
+    pub(crate) totals: Box<[SessionTotal]>,
     pub(crate) calls: Box<[Row]>,
     pub(crate) details: Box<[(Detail, Attribution)]>,
     pub(crate) tools: Box<[Tool]>,
     pub(crate) copied_tools: Box<[EventId]>,
+}
+
+/// One model's cumulative reading. The series changes when its counter restarts.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SessionTotal {
+    pub offset: u64,
+    pub series: LlmCallId,
+    pub at: i64,
+    pub model: ModelId,
+    pub tokens: Tokens,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -239,6 +250,7 @@ impl CallList {
             copies_end: None,
             copied_without_counts: false,
             covered: Box::default(),
+            totals: Box::default(),
             calls: Box::default(),
             details: Box::default(),
             tools: Box::default(),
@@ -254,6 +266,7 @@ impl CallList {
         let mut own_times = Vec::new();
         let mut copied = Vec::new();
         let mut covered = Vec::new();
+        let mut totals = Vec::new();
         let mut rows = Vec::new();
         let mut attributes = BTreeMap::new();
         for CallLine { session, at, holds } in lines {
@@ -262,6 +275,27 @@ impl CallList {
             }
             let at = at.timestamp_nanos_opt().ok_or(JoinError::Time)?;
             match holds {
+                Held::Model(ModelCallLine {
+                    id:
+                        CallKey::RunningTotal {
+                            call: series,
+                            offset,
+                        },
+                    source: UsageSource::Unlisted,
+                    model,
+                    tokens,
+                    ..
+                }) => {
+                    if let (Some(model), Some(tokens)) = (model, tokens) {
+                        totals.push(SessionTotal {
+                            offset,
+                            series,
+                            at,
+                            model,
+                            tokens,
+                        });
+                    }
+                }
                 Held::Model(call) => {
                     let (mut row, detail) = Row::packed(at, call);
                     let index = attributes.len();
@@ -294,6 +328,7 @@ impl CallList {
             .map(|d| (d, Attribution::default()))
             .collect();
         next.covered = covered.into();
+        next.totals = totals.into();
         next.tools = tools.into();
         next.own_times = own_times.into();
         next.copied_tools = copied.into();
@@ -371,6 +406,7 @@ impl CallList {
             next.details = merged.details;
         }
         next.covered = union(next.covered, std::mem::take(&mut self.covered)).into();
+        next.totals = union(next.totals, std::mem::take(&mut self.totals)).into();
         // All observations are copies only if even the latest unmarked one
         // precedes the directive. An explicit copy never needs its time.
         let mut tools = next.tools.into_vec();

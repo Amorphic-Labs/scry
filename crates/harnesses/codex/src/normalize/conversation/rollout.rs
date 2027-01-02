@@ -542,7 +542,7 @@ impl Normalizer for RolloutNormalizer {
     }
 
     fn version(&self) -> u32 {
-        12
+        13
     }
 
     fn inputs(&self) -> &[RawInput] {
@@ -756,6 +756,13 @@ impl From<UsageRecord> for Response {
     }
 }
 
+/// Stored conversation rows use UTC. Call lists retain the interval for the selected zone.
+#[derive(Clone, Copy)]
+pub(crate) enum Calendar {
+    Utc,
+    AtQuery,
+}
+
 /// Usage that only a `token_count` holds.
 impl TokenInfo {
     pub(crate) fn is_damaged(&self, raw: &RawRecord) -> bool {
@@ -792,6 +799,7 @@ impl TokenInfo {
         self,
         raw: &RawRecord,
         timestamp: DateTime<Utc>,
+        calendar: Calendar,
     ) -> Vec<CountedUsage> {
         let (Some(total), Some(last)) = (self.total_token_usage, self.last_token_usage) else {
             return Vec::new();
@@ -802,7 +810,7 @@ impl TokenInfo {
             return Vec::new();
         }
         if let Some(previous) = stamped(raw, &PREVIOUS_TOTAL) {
-            return Self::usage_since(raw, timestamp, previous, &total, &last);
+            return Self::usage_since(raw, timestamp, previous, &total, &last, calendar);
         }
         let has_records = release_of(raw.harness_version.as_ref())
             .is_none_or(|release| release >= USAGE_RECORDS)
@@ -827,6 +835,7 @@ impl TokenInfo {
         previous: &str,
         total: &TotalUsage,
         last: &TotalUsage,
+        calendar: Calendar,
     ) -> Vec<CountedUsage> {
         let Ok(previous) = previous.parse::<Reading>() else {
             // The first total of a fork that copied none, or of a file before the model's first output
@@ -843,9 +852,12 @@ impl TokenInfo {
             source,
         };
         let model = stamped(raw, &MODEL).unwrap_or_default();
-        let is_one_model_and_day = previous.read.as_ref().is_none_or(|(read, read_of)| {
-            read.date_naive() == timestamp.date_naive() && read_of == model
-        });
+        let is_one_model_and_day = !model.is_empty()
+            && previous.read.as_ref().is_none_or(|(read, read_of)| {
+                read_of == model
+                    && (matches!(calendar, Calendar::AtQuery)
+                        || read.date_naive() == timestamp.date_naive())
+            });
         let counts = total.usage.counts();
         let (rise, source) = match previous.change_to(counts, Some(timestamp), model) {
             Change::Rise(rise) if is_one_model_and_day => (rise, UsageSource::WorkedOut),
@@ -1044,7 +1056,7 @@ impl Line<'_> {
         let damaged = info.as_ref().is_some_and(|i| i.is_damaged(self.raw));
         let usage = info
             .filter(|_| !damaged)
-            .map_or_default(|info| info.counted_usage(self.raw, self.timestamp));
+            .map_or_default(|info| info.counted_usage(self.raw, self.timestamp, Calendar::Utc));
         let is_call = damaged || !usage.is_empty();
         // An estimate counts no response, so a line records one or the other.
         let recorded = match (&thread, estimate) {

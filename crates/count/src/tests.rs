@@ -56,6 +56,12 @@ fn lists_bytes(lists: &[Arc<CallList>]) -> usize {
         bytes += size_of::<CallList>() + 2 * size_of::<usize>();
         bytes += size_of_val(&*list.calls)
             + size_of_val(&*list.covered)
+            + size_of_val(&*list.totals)
+            + list
+                .totals
+                .iter()
+                .map(|r| r.model.as_str().len())
+                .sum::<usize>()
             + size_of_val(&*list.own_times)
             + size_of_val(&*list.details)
             + size_of_val(&*list.tools)

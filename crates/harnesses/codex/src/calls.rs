@@ -5,7 +5,7 @@ use crate::{
     normalize::{
         conversation::{
             Usage, call_id, owner,
-            rollout::{TokenInfo, TotalUsage},
+            rollout::{Calendar, TokenInfo, TotalUsage},
             session_id, speed_of, stamped,
         },
         tools::tool_call,
@@ -25,7 +25,7 @@ use serde_json::Value;
 pub(super) const STREAMS: &[CallStream] = &[
     CallStream {
         stream: ROLLOUT,
-        version: 1,
+        version: 2,
         read: rollout,
     },
     CallStream {
@@ -173,7 +173,7 @@ impl Reading<'_> {
             if stamped(raw, &capture::COPY_BASELINE).is_some_and(|total| info.repeats(total)) {
                 return Ok(Vec::new());
             }
-            info.counted_usage(raw, self.at)
+            info.counted_usage(raw, self.at, Calendar::AtQuery)
         };
         readings
             .into_iter()

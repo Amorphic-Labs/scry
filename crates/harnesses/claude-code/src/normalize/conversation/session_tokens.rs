@@ -8,13 +8,15 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use scry_count::{CallKey, CallLine, Held, LineOrigin, ModelCallLine, Tokens};
 use scry_pipeline::{
-    MapOutcome, MappedRows, RawLog, RowContext, RuleName, SkipRule, SkippedRecord, token_count,
+    CallReading, MapOutcome, MappedRows, RawLog, RawRecord, RowContext, RuleName, SkipRule,
+    SkippedRecord, call_tokens, token_count,
 };
 use scry_schema::{
     CLAUDE_CODE_SESSION_TOKENS_METRIC, CLAUDE_CODE_SOURCE_OFFSET_ATTRIBUTE, CoreRow, CoreTable,
     EventId, MetricPoint, ModelId, NativeId, PointValue, SessionMetricRow, SessionTokenType,
-    Temporality,
+    Temporality, TokenBuckets, UncountedReason, UsageSource,
 };
 use serde::Deserialize;
 
@@ -88,16 +90,69 @@ impl ModelUsage {
     }
 }
 
-/// Maps `log`, a `cost-state` line, to a point for each model and type with tokens, at the time the
-/// line was read, since it has none of its own; malformed when it breaks the line's schema or a
-/// count is none.
+/// Keep cumulative readings until the listed replies and their copies have been resolved.
+pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>) -> CallReading {
+    let total: CostState = serde_json::from_str(&log.body).map_err(|_| UncountedReason::Damaged)?;
+    let offset = raw.file_offset().ok_or(UncountedReason::Damaged)?;
+    let session = session_id(&total.session_id);
+    let mut lines = Vec::new();
+    let start = total.start_time;
+    if start.timestamp_nanos_opt().is_none() {
+        return Err(UncountedReason::Damaged);
+    }
+    let carried = total.is_carried(raw);
+    for (model, usage) in total.model_usage {
+        let series = format!("cost-state:{start}:{model}")
+            .parse()
+            .expect("a nonempty id");
+        let call = EventId::derive(owner(), &[&total.session_id, &series]);
+        let writes = usage.cache_creation_input_tokens.unwrap_or_default();
+        let long = usage
+            .cache_creation_ephemeral_1h_input_tokens
+            .unwrap_or_default();
+        let counts = call_tokens(
+            TokenBuckets {
+                input_uncached: usage.input_tokens,
+                cache_read: usage.cache_read_input_tokens,
+                cache_write_5m: Some(writes.checked_sub(long).ok_or(UncountedReason::Damaged)?),
+                cache_write_1h: Some(long),
+                output: usage.output_tokens,
+            },
+            None,
+        )?;
+        let reading = |at, offset, model, tokens| CallLine {
+            session,
+            at,
+            holds: Held::Model(ModelCallLine {
+                id: CallKey::RunningTotal { call, offset },
+                model: Some(model),
+                tokens,
+                reasoning: 0,
+                parts: Box::default(),
+                is_finished: true,
+                origin: LineOrigin::Own,
+                source: UsageSource::Unlisted,
+                speed: None,
+                service_tier: None,
+                region: None,
+            }),
+        };
+        // Only a fresh series has a known zero. Repeated snapshots share this initial reading.
+        if !carried && at.is_some() && offset > 0 {
+            lines.push(reading(start, 0, model.clone(), Some(Tokens::default())));
+        }
+        // With no preceding time a restored total is a baseline only.
+        lines.push(reading(at.unwrap_or(start), offset, model, counts));
+    }
+    Ok(lines)
+}
+
+/// Maps a `cost-state` line to one point for each model and type with tokens.
 pub(super) fn map(record: RowContext<'_>, log: &RawLog) -> MapOutcome {
     let Ok(total) = serde_json::from_str::<CostState>(&log.body) else {
         return MapOutcome::Malformed;
     };
-    let copied_answer_at = record.raw().resource.get(COPIED_ANSWER_AT.as_str());
-    let copied_answer_at = copied_answer_at.and_then(|at| at.parse::<DateTime<Utc>>().ok());
-    if copied_answer_at.is_some_and(|at| total.start_time <= at) {
+    if total.is_carried(record.raw()) {
         return MapOutcome::Skipped(CARRIED_TOTAL);
     }
     let counts: Vec<_> = total
@@ -117,6 +172,13 @@ pub(super) fn map(record: RowContext<'_>, log: &RawLog) -> MapOutcome {
 }
 
 impl CostState {
+    fn is_carried(&self, raw: &RawRecord) -> bool {
+        raw.resource
+            .get(COPIED_ANSWER_AT.as_str())
+            .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+            .is_some_and(|at| self.start_time <= at)
+    }
+
     fn point(
         &self,
         record: RowContext<'_>,
