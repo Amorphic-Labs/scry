@@ -40,6 +40,29 @@ class History(unittest.TestCase):
 
 
 class Policy(unittest.TestCase):
+    def test_new_timers_cannot_use_a_comment_or_copy_an_existing_wait(self):
+        for path, source in [("tests/a.rs", "// test-wait: poll until ready\nsleep(period);"),
+                             ("page.browser.ts", "// test-wait: hold a response\nawait delay(10);")]:
+            self.assertEqual(len(list(test_policy.check_timing(Path(path), source))), 1)
+        path = Path("crates/cli/tests/support/process.rs")
+        source = path.read_text()
+        self.assertFalse(list(test_policy.check_timing(path, source)))
+        self.assertTrue(list(test_policy.check_timing(path, source + source)))
+
+    def test_no_runner_retries_tests(self):
+        for source in ['test.describe.configure({ retries: 2 })', 'it("example", { retry: 1 }, visit)']:
+            self.assertTrue(list(test_policy.violations(Path("a.test.ts"), source)))
+        profiles = tomllib.loads(Path(".config/nextest.toml").read_text())["profile"]
+        for profile in profiles.values():
+            for options in [profile, *profile.get("overrides", [])]:
+                self.assertEqual(options.get("retries", 0), 0)
+        for path, option in [("web/apps/app/playwright.config.ts", "retries"), ("web/vite.config.ts", "retry")]:
+            source = Path(path).read_text()
+            self.assertIn(f"{option}: 0,", source)
+            self.assertNotRegex(source, rf"\b{option}:\s*(?!\s*0,)\S")
+        for path in [".github/workflows/ci.yml", ".github/workflows/steady.yml", "justfile", "tools/steady.py"]:
+            self.assertNotRegex(Path(path).read_text(), r"NEXTEST_RETRIES|--retries|(?:playwright|vp) test .*--retry")
+
     def test_rust_scope_and_clock(self):
         source = """
 fn serve() { sleep(period); }
