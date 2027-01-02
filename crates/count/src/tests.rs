@@ -1285,7 +1285,7 @@ fn after_deletion_a_shorter_copied_file_cannot_claim_an_older_forks_total() {
         line(3, 2, Held::Own),
     ]);
     assert_eq!(result.calls(session(2)).len(), 1);
-    assert!(result.calls(session(3)).is_empty());
+    assert_eq!(result.calls(session(3)), []);
 }
 
 #[test]
@@ -1301,7 +1301,7 @@ fn a_fork_can_be_the_only_holder_of_a_response_another_fork_copied_as_a_total() 
     });
     let result = table(&[response, line(2, 2, Held::CoveredTotal(total)), inherited]);
     assert_eq!(result.calls(session(2)).len(), 1);
-    assert!(result.calls(session(3)).is_empty());
+    assert_eq!(result.calls(session(3)), []);
 }
 
 #[test]
@@ -1380,5 +1380,5 @@ fn a_retimed_response_copied_under_a_different_turn_uses_the_originals_model() {
     let expected = table(std::slice::from_ref(&own));
     let result = table(&[own, copied]);
     assert_eq!(result.calls(session(1)), expected.calls(session(1)));
-    assert!(result.calls(session(2)).is_empty());
+    assert_eq!(result.calls(session(2)), []);
 }
