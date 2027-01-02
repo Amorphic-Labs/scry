@@ -85,10 +85,10 @@ fn balances<'a>(
     // session is evidence against starting this holder at zero.
     let owned: BTreeSet<_> = listed.iter().map(|call| call.id.event()).collect();
     let inherited = list.parent.is_some()
-        || list
-            .calls
-            .iter()
-            .any(|row| list.detail(row).origin == LineOrigin::Own && !owned.contains(&row.event));
+        || list.calls.iter().any(|row| {
+            list.is_copied(row)
+                || list.detail(row).origin == LineOrigin::Own && !owned.contains(&row.event)
+        });
     let mut previous = BTreeMap::new();
     let mut rises = Vec::new();
     let mut first_series = None;
@@ -170,6 +170,12 @@ fn balances<'a>(
                 *amount -= taken;
                 *n -= u32::try_from(taken).expect("bounded by a bucket");
             }
+            // Older totals combine both cache lifetimes. Charge the listed
+            // one-hour writes against that balance before pricing the rest.
+            let combined = &mut rise.tokens.0[2];
+            let taken = left[3].min(u64::from(*combined));
+            left[3] -= taken;
+            *combined -= u32::try_from(taken).expect("bounded by the combined writes");
             if left == [0; 6] {
                 break;
             }

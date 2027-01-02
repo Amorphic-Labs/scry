@@ -220,6 +220,12 @@ pub(super) fn check_recording(
         total.tokens += call.tokens;
         total.reasoning += call.reasoning;
     }
+    for balance in &counted.unlisted {
+        expected
+            .entry(session_id(harness, &balance.session))
+            .or_default()
+            .tokens += balance.tokens;
+    }
     let actual = table(records);
     let unmarked = ["2.1.302", "2.1.310", "2.1.316", "2.1.319", "2.1.325"]
         .iter()
