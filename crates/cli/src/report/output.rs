@@ -284,7 +284,7 @@ impl Report {
         }
         if let Some(usage) = &self.undated {
             costs.push(usage.cost_usd);
-            lines.push(Line::new("unknown", numbers(Some(usage), Some(0))));
+            lines.push(Line::new("Undated", numbers(Some(usage), Some(0))));
         }
         let adjustment = rounding(&costs, self.total.cost_usd);
         if adjustment != 0 {
@@ -377,6 +377,9 @@ impl Report {
     }
 
     fn notes(&self, text: &mut String, width: usize) {
+        if self.undated.is_some() {
+            text.push_str("The total includes usage with no known date.\n");
+        }
         if self.has_deletions {
             text.push_str("The report excludes deleted and expired sessions.\n");
         }

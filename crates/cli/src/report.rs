@@ -36,7 +36,8 @@ pub(crate) struct ReportArgs {
     all: bool,
     /// Group by day (default), model, project, session,
     /// agent or subagent. Days run in date order.
-    /// Usage whose day isn't known is under unknown.
+    /// Undated usage counts toward the total when
+    /// the agent reports it within the period.
     /// Other rows show the highest costs first.
     /// Started counts sessions beginning that day.
     /// Sessions show the start date, project and the
