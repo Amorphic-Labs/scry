@@ -15,6 +15,7 @@ use scry_pipeline::{Harness, JsonlTail, NativeIds, Roots, SurfaceSpec, is_compre
 use scry_schema::{NativeId, Owner, SessionId};
 
 use crate::site::Site;
+use crate::terminal::Failure;
 use crate::up;
 
 /// Shows `session`'s files with every text, path and name replaced, and saves them in the new
@@ -22,8 +23,10 @@ use crate::up;
 pub(crate) fn fixture(site: &Site, session: &str, folder: &Path) -> anyhow::Result<()> {
     ensure!(
         !folder.exists(),
-        "{} is there already: name another folder with `--folder`",
-        folder.display()
+        Failure::new(
+            format!("{} is there already", folder.display()),
+            "name another folder with `--folder <folder>`",
+        )
     );
     let harnesses = up::harnesses_on(site);
     let copies = show(
@@ -35,7 +38,10 @@ pub(crate) fn fixture(site: &Site, session: &str, folder: &Path) -> anyhow::Resu
     let stdin = io::stdin();
     ensure!(
         stdin.is_terminal(),
-        "nothing saved: run it in a terminal, which asks before it saves"
+        Failure::new(
+            "nothing saved: only a person at a terminal can say so",
+            "run it in a terminal, which asks before it saves",
+        )
     );
     save_when_told(&copies, folder, stdin.lock(), io::stderr())
 }
@@ -59,7 +65,10 @@ fn show<'a>(
     output: &mut impl Write,
 ) -> anyhow::Result<Vec<SessionFile<'a>>> {
     let Some((harness, files)) = find(harnesses, roots, session)? else {
-        bail!("no harness has a session {session} in its folder");
+        bail!(Failure::new(
+            format!("no harness has a session {session} in its folder"),
+            "copy the session's id from the address of its page in the web app",
+        ));
     };
     let priced = price_catalog().models().iter();
     let mut replacements =
@@ -90,7 +99,10 @@ fn save_when_told(
     input.read_line(&mut answer)?;
     ensure!(
         answer.trim() == "yes",
-        "nothing saved: the answer wasn't `yes`"
+        Failure::new(
+            "nothing saved: the answer wasn't `yes`",
+            "to save the files, run `scry fixture` again and type `yes`",
+        )
     );
     save(copies, folder)
 }

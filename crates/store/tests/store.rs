@@ -7616,9 +7616,9 @@ async fn postgres_migrates_twice_and_seeds_each_new_tenants_built_in_monitors() 
     // trigger, what it does on no data, whether it alerts per group, critical and warning levels,
     // minimum count, category, scope, setting, whether it starts on, and that it is built in (a
     // match monitor has no metric or comparison, which `concat_ws` skips): the spend, latency and
-    // cache-miss templates start off, the setup monitors only warn, both disks and ClickHouse's
-    // patch parts warn before they are critical, and the first tenant holds the install-scope
-    // monitors.
+    // cache-miss templates start off, the setup monitors only warn, malformed records, both disks
+    // and ClickHouse's patch parts warn before they are critical, and the first tenant holds the
+    // install-scope monitors.
     let lines: Vec<&str> = monitors.iter().map(|seeded| seeded.line.as_str()).collect();
     assert_eq!(
         lines,
@@ -7639,7 +7639,7 @@ async fn postgres_migrates_twice_and_seeds_each_new_tenants_built_in_monitors() 
             "Data disk low | threshold | pipeline.data_disk_free_bytes | - | [] | [] | 300 | 60 | 60 | 1 | 1 | keep | true | at_most | 6442450944 | 10737418240 | 0 | resource | install | - | true | true",
             "Hook failing | threshold | tools.hook_runs | failure_count | [] | [\"harness\", \"command\"] | 3600 | 300 | 60 | 1 | 1 | resolve | true | at_least | 3 | - | 0 | behaviour | tenant | - | true | true",
             "MCP server failing | threshold | tools.calls | failure_rate | [{\"value\": \"mcp\", \"dimension\": \"kind\"}] | [\"harness\", \"mcp_server\"] | 3600 | 300 | 60 | 1 | 1 | resolve | true | at_least | 0.25 | - | 20 | behaviour | tenant | - | true | true",
-            "Malformed records | threshold | pipeline.malformed | - | [] | [\"harness\"] | 3600 | 60 | 60 | 1 | 1 | resolve | true | at_least | 1 | - | 0 | data_loss | tenant | - | true | true",
+            "Malformed records | threshold | pipeline.malformed | - | [] | [\"harness\"] | 3600 | 60 | 60 | 1 | 1 | resolve | true | at_least | 10 | 1 | 0 | data_loss | tenant | - | true | true",
             "Pipeline loop failing | threshold | pipeline.loop_failures | - | [] | [\"loop\"] | 120 | 60 | 60 | 5 | 5 | resolve | true | at_least | 1 | - | 0 | data_loss | install | - | true | true",
             "Quota runs out before it resets | threshold | quota.runway_margin_seconds | - | [] | [\"harness\", \"account\", \"window\"] | 900 | 300 | 60 | 1 | 1 | keep | true | at_most | 0 | - | 0 | behaviour | tenant | - | true | true",
             "Quota window nearly used | threshold | quota.used_percent | - | [] | [\"harness\", \"account\", \"window\"] | 900 | 300 | 60 | 1 | 1 | keep | true | at_least | 90 | - | 0 | behaviour | tenant | - | true | true",

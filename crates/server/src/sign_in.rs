@@ -7,7 +7,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN, SET_COOKIE, WWW_AUTHENTICATE};
+use axum::http::header::{
+    AUTHORIZATION, COOKIE, HOST, ORIGIN, REFERRER_POLICY, SET_COOKIE, WWW_AUTHENTICATE,
+    X_CONTENT_TYPE_OPTIONS,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -147,6 +150,17 @@ pub(crate) fn api_behind_sign_in(api: Router, key: &SignInKey) -> Router {
         .layer(middleware::from_fn(host::local_host))
         .with_state(key.clone())
         .merge(behind_sign_in(api, key))
+        .layer(middleware::map_response(with_browser_guards))
+}
+
+/// `response` with the headers that keep a browser from taking a body for another type than it
+/// states, as a tool's output served as text could be a script, and from telling another site the
+/// address of the page a link was on, which names a session.
+async fn with_browser_guards(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    response
 }
 
 /// `routes`, each answering only a signed-in caller, except [`HEALTH_PATH`]. The fallback, which
@@ -408,6 +422,22 @@ mod tests {
         ] {
             let shown = format!("{request:?}");
             assert_eq!(answer(request).await.status(), status, "{shown}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_answer_keeps_its_type_and_its_address_from_other_sites() {
+        for request in [
+            Request::get("/"),
+            Request::get(HEALTH_PATH),
+            Request::get("/api/v0/sessions"),
+            Request::post("/api/v0/sign-in"),
+        ] {
+            let shown = format!("{request:?}");
+            let response = answer(request).await;
+            let headers = response.headers();
+            assert_eq!(headers[X_CONTENT_TYPE_OPTIONS], "nosniff", "{shown}");
+            assert_eq!(headers[REFERRER_POLICY], "same-origin", "{shown}");
         }
     }
 

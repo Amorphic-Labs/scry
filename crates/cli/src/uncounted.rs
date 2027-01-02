@@ -14,7 +14,8 @@ use scry_server::{
 
 use crate::harnesses::Format;
 use crate::loopback::fetch;
-use crate::{Printable, print};
+use crate::print;
+use crate::terminal::{Printable, PrintableJson};
 
 /// Every record scry keeps, the newest first, at most as many as one page of the API holds.
 const PATH: &str = "/api/v0/uncounted?from=1970-01-01T00:00:00Z&to=2262-01-01T00:00:00Z&limit=1000";
@@ -27,10 +28,12 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) async fn uncounted(port: u16, key: &SignInKey, format: Format) -> anyhow::Result<()> {
     let list = read_all(port, key).await?;
     match format {
-        Format::Json => print(format_args!("{}\n", serde_json::to_string(&list)?)),
+        Format::Json => {
+            let json = serde_json::to_string(&list)?;
+            print(format_args!("{}\n", PrintableJson(&json)))
+        }
         Format::Text => print(listing(&list)),
     }
-    Ok(())
 }
 
 async fn read_all(port: u16, key: &SignInKey) -> anyhow::Result<UncountedList> {
@@ -44,7 +47,9 @@ async fn read_all(port: u16, key: &SignInKey) -> anyhow::Result<UncountedList> {
 }
 
 async fn page(port: u16, key: &SignInKey, path: &str) -> anyhow::Result<UncountedList> {
-    let body = fetch(port, path, key, TIMEOUT, "list of what isn't counted").await?;
+    let work = "list of what isn't counted";
+    let next = "`scry uncounted --help` shows how to run it";
+    let body = fetch(port, path, key, TIMEOUT, work, next).await?;
     serde_json::from_str(&body).context("the server's list doesn't parse")
 }
 

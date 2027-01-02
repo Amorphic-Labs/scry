@@ -4,7 +4,7 @@
 //! copy, so a token refresh lands in the `auth.json` every other Codex process reads, and with its
 //! `[otel]` exporters off, so the poll sends no telemetry of its own into scry.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -71,18 +71,20 @@ impl QuotaSource {
         }
     }
 
-    /// One poll's answer, the app-server's response line unchanged.
-    async fn poll(&self) -> Result<Box<[u8]>, PollError> {
-        timeout(POLL_TIMEOUT, self.read_rate_limits())
+    /// One poll's answer, the app-server's response line unchanged. The app-server runs in
+    /// `empty_folder`, since it reads the `.codex/config.toml` of the project it starts in.
+    async fn poll(&self, empty_folder: &Path) -> Result<Box<[u8]>, PollError> {
+        timeout(POLL_TIMEOUT, self.read_rate_limits(empty_folder))
             .await
             .map_err(|_| PollError::Timeout)?
     }
 
-    async fn read_rate_limits(&self) -> Result<Box<[u8]>, PollError> {
+    async fn read_rate_limits(&self, empty_folder: &Path) -> Result<Box<[u8]>, PollError> {
         let mut child = Command::new(&self.binary)
             .args(OTEL_OFF.iter().flat_map(|setting| ["-c", setting]))
             .arg("app-server")
             .env("CODEX_HOME", &self.home)
+            .current_dir(empty_folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -181,7 +183,7 @@ impl Source for QuotaSource {
             };
             let polled = tokio::select! {
                 () = ctx.cancellation().cancelled() => return Ok(()),
-                polled = self.poll() => polled,
+                polled = self.poll(ctx.empty_folder()) => polled,
             };
 
             // Warnings despite crates/STYLE.md Tracing 5: until source health carries failed
@@ -324,7 +326,6 @@ fn reason(message: &str) -> String {
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
 
     use scry_pipeline::Roots;
     use tokio::sync::mpsc;
@@ -407,6 +408,21 @@ mod tests {
         cancel.cancel();
         running.await.expect("joins").expect("stops cleanly");
         record
+    }
+
+    #[tokio::test]
+    async fn a_poll_runs_the_app_server_in_the_agents_empty_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty = tempfile::tempdir().expect("tempdir");
+        let empty_folder = empty.path().canonicalize().expect("a real path");
+        let prelude = format!("pwd -P > '{}/folder'", dir.path().display());
+        let binary = fake_codex_after(dir.path(), &prelude);
+        let source = QuotaSource::new(binary, dir.path().to_owned());
+
+        source.poll(&empty_folder).await.expect("answers");
+
+        let folder = fs::read_to_string(dir.path().join("folder")).expect("recorded");
+        assert_eq!(Path::new(folder.trim_end()), empty_folder);
     }
 
     #[tokio::test]
@@ -630,7 +646,7 @@ mod tests {
         );
         let home = dir.path().to_owned();
         assert!(matches!(
-            QuotaSource::new(refused, home.clone()).poll().await,
+            QuotaSource::new(refused, home.clone()).poll(Path::new("/")).await,
             Err(PollError::Refused { id: READ_ID, reason })
                 if reason == "chatgpt authentication required to read rate limits"
         ));
@@ -641,18 +657,18 @@ mod tests {
             r#"{"id":2,"error":{"code":-32603,"message":"failed to fetch codex rate limits: GET https://backend.example/wham/usage failed: 502 Bad Gateway; content-type=text/html; body=<html><body>Bad gateway</body></html>"}}"#,
         );
         assert!(matches!(
-            QuotaSource::new(failed_fetch, home.clone()).poll().await,
+            QuotaSource::new(failed_fetch, home.clone()).poll(Path::new("/")).await,
             Err(PollError::Refused { id: READ_ID, reason })
                 if reason == "failed to fetch codex rate limits: GET https://backend.example/wham/usage failed: 502 Bad Gateway; content-type=text/html"
         ));
         let unexplained = fake_codex(dir.path(), r#"{"id":2,"error":{"code":-32603}}"#);
         assert!(matches!(
-            QuotaSource::new(unexplained, home.clone()).poll().await,
+            QuotaSource::new(unexplained, home.clone()).poll(Path::new("/")).await,
             Err(PollError::Refused { id: READ_ID, reason }) if reason.is_empty()
         ));
         assert!(matches!(
             QuotaSource::new(dir.path().join("missing"), home)
-                .poll()
+                .poll(Path::new("/"))
                 .await,
             Err(PollError::Start { .. })
         ));

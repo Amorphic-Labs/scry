@@ -155,7 +155,7 @@ impl Source for UsageCacheSource {
                 let mut is_answered = false;
                 tokio::select! {
                     () = ctx.cancellation().cancelled() => return Ok(()),
-                    sent = usage.send() => match sent {
+                    sent = usage.send(ctx.empty_folder()) => match sent {
                         Ok(()) => is_answered = true,
                         // Warnings despite crates/STYLE.md Tracing 5: until source health carries
                         // failed requests, the agent's log is where they are counted and read.
@@ -349,8 +349,10 @@ impl UsageRequest {
     }
 
     /// Starts `claude`, sends the usage control request and waits for its answer, failing
-    /// with the reason of an error answer; `claude` exits once its input closes, or is killed.
-    async fn send(&self) -> Result<(), UsageRequestError> {
+    /// with the reason of an error answer; `claude` exits once its input closes, or is killed. It
+    /// runs in `empty_folder`, since `QUIET_SETTINGS` don't outrank a project's `apiKeyHelper`,
+    /// which is a command.
+    async fn send(&self, empty_folder: &Path) -> Result<(), UsageRequestError> {
         let mut command = Command::new(&self.binary);
         // Without `--strict-mcp-config`, `claude` would start every MCP server the user configured
         // to answer one question about quota. Claude Code refuses the flag on a machine whose
@@ -369,6 +371,7 @@ impl UsageRequest {
                 "--settings",
                 QUIET_SETTINGS,
             ])
+            .current_dir(empty_folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
