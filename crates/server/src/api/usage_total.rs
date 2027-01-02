@@ -452,6 +452,7 @@ mod tests {
                     session,
                     at: start + TimeDelta::seconds(i64::from(n) * 977),
                     holds: Held::Model(ModelCallLine {
+                        position: None,
                         id,
                         model: Some(model.parse().expect("model")),
                         tokens: Some(Tokens([1_000_001, 2, 3, 4, 5, 0])),
