@@ -39,10 +39,7 @@ async fn guard(request: Request, next: Next, answered: Answered) -> Response {
         (None, Answered::Local) => true,
         (None, Answered::Loopback) | (Some(Err(_)), _) => false,
         (Some(Ok(host)), Answered::Loopback) => is_loopback(&name(host)),
-        (Some(Ok(host)), Answered::Local) => {
-            let name = name(host);
-            is_loopback(&name) || is_local_proxy(&name) || is_on_tailnet(&name)
-        }
+        (Some(Ok(host)), Answered::Local) => is_answered_by_api(host),
     };
     if is_answered {
         return next.run(request).await;
@@ -52,6 +49,12 @@ async fn guard(request: Request, next: Next, answered: Answered) -> Response {
         Answered::Local => "the API answers only a `Host` of this machine or its tailnet",
     };
     Problem::detailed(ProblemKind::InvalidRequest, detail.to_owned()).into_response()
+}
+
+/// Whether the API answers a request whose `Host` is `host`.
+pub(crate) fn is_answered_by_api(host: &str) -> bool {
+    let name = name(host);
+    is_loopback(&name) || is_local_proxy(&name) || is_on_tailnet(&name)
 }
 
 /// The name `host`, a `Host` header's value, gives, without its port, in lower case.
@@ -79,7 +82,7 @@ fn is_local_proxy(name: &str) -> bool {
 
 /// Whether `name` is a machine or service in a tailnet: a name under the domain Tailscale
 /// gives every tailnet, whose last two labels are `ts` and `net`.
-fn is_on_tailnet(name: &str) -> bool {
+pub(crate) fn is_on_tailnet(name: &str) -> bool {
     let mut labels = name.rsplit('.');
     labels.next() == Some("net")
         && labels.next() == Some("ts")

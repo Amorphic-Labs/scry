@@ -1756,6 +1756,7 @@ pub(crate) fn app_with(stores: Arc<Stores>, tenant: TenantId, registry: Registry
     Arc::new(App {
         counters: crate::counter::Counters::new(vec![tenant]),
         usage_reads: Arc::new(Semaphore::new(2)),
+        shutdown: tokio_util::sync::CancellationToken::new(),
         stores,
         tenants: Arc::new(SingleTenant::new(tenant)),
         registry,

@@ -4,6 +4,7 @@
 mod api;
 mod caller;
 mod counter;
+mod curl;
 mod deletions;
 #[cfg(test)]
 mod dev_catalog;
@@ -21,6 +22,7 @@ mod mcp;
 mod metrics;
 mod monitors;
 mod normalize;
+mod notifications;
 mod pipeline;
 mod problem;
 mod purge;
@@ -174,6 +176,11 @@ use crate::sign_in::SignInScheme;
         api::attention::mute,
         api::attention::unmute,
         api::attention::list_mutes,
+        notifications::get_notifications,
+        notifications::add_destination,
+        notifications::put_notifications,
+        notifications::delete_notifications,
+        notifications::test_notifications,
         api::pipeline_health::harnesses,
         api::pipeline_health::uncounted,
         purge::purge_session,
@@ -737,11 +744,7 @@ pub async fn run(
         config.pass_blocks_max,
         &counters,
     );
-    let settle_loops = loop_set
-        .consumers
-        .iter()
-        .map(|consumer| consumer.settle_loop())
-        .collect();
+    let settle_loops = loop_set.settle_loops();
     let normalizer_inputs = loop_set.normalizer_inputs();
     let deletions = Arc::new(Deletions::new(Arc::clone(deleted)));
     let runner = Runner::new(&harnesses, &connectors, &config)
@@ -775,6 +778,7 @@ pub async fn run(
     let app = Arc::new(App {
         counters,
         usage_reads: Arc::new(Semaphore::new(2)),
+        shutdown: cancel.clone(),
         states,
         stores,
         tenants,
@@ -1143,6 +1147,13 @@ struct LoopSet {
 }
 
 impl LoopSet {
+    fn settle_loops(&self) -> Box<[SettleLoop]> {
+        self.consumers
+            .iter()
+            .map(|consumer| consumer.settle_loop())
+            .collect()
+    }
+
     /// The loops of `harnesses` and `connectors`, whose scans send their progress on `live`, and
     /// whose scan passes each pass over at most `blocks_max` blocks.
     fn new(
@@ -1306,6 +1317,7 @@ async fn serve(
 pub(crate) struct App {
     pub(crate) counters: counter::Counters,
     usage_reads: Arc<Semaphore>,
+    shutdown: CancellationToken,
     /// The local agent's tenant and latest in-memory snapshot.
     states: states::LocalStates,
     pub(crate) stores: Arc<Stores>,
@@ -1516,6 +1528,19 @@ fn attention_routes() -> Router<Arc<App>> {
             get(api::attention::list_mutes)
                 .post(api::attention::mute)
                 .delete(api::attention::unmute),
+        )
+        .route(
+            "/api/v0/notifications",
+            get(notifications::get_notifications).post(notifications::add_destination),
+        )
+        .route(
+            "/api/v0/notifications/{destination_id}",
+            axum::routing::put(notifications::put_notifications)
+                .delete(notifications::delete_notifications),
+        )
+        .route(
+            "/api/v0/notifications/test",
+            post(notifications::test_notifications),
         )
 }
 

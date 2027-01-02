@@ -1,4 +1,4 @@
-import { SqlSchema } from "@scry/api/model";
+import { NewNotificationSettings, SqlSchema } from "@scry/api/model";
 import type {
   CostByBillingKind,
   CursorLag,
@@ -12,6 +12,8 @@ import type {
   ModelAlias,
   Monitor,
   MonitorRun,
+  NotificationDelivery,
+  NotificationSettings,
   Person,
   Price,
   Problem,
@@ -69,6 +71,8 @@ export interface Edits {
   readonly people: Person[];
   readonly acknowledged: Map<string, number>;
   readonly mutes: InboxMute[];
+  /** The setting while an address is saved, else empty. */
+  readonly notifications: NotificationSettings[];
   readonly sharedAccounts: string[];
   readonly modelAliases: ModelAlias[];
   readonly userPrices: Price[];
@@ -83,6 +87,7 @@ export function initialEdits(world: World): Edits {
     people: [...world.people],
     acknowledged: new Map(),
     mutes: [],
+    notifications: [],
     sharedAccounts: world.profile.isRough ? [world.accounts[0]?.account ?? rng.uuid()] : [],
     modelAliases:
       world.dataset === "typical"
@@ -352,6 +357,11 @@ const ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp, handle: H
   ["GET", /^\/api\/v0\/attention\/mutes$/, ({ edits }) => ({ body: { mutes: edits.mutes } })],
   ["POST", /^\/api\/v0\/attention\/mutes$/, addMute],
   ["DELETE", /^\/api\/v0\/attention\/mutes$/, removeMute],
+  ["GET", /^\/api\/v0\/notifications$/, notifications],
+  ["POST", /^\/api\/v0\/notifications$/, saveNotifications],
+  ["PUT", /^\/api\/v0\/notifications\/([^/]+)$/, saveNotifications],
+  ["DELETE", /^\/api\/v0\/notifications\/([^/]+)$/, removeNotifications],
+  ["POST", /^\/api\/v0\/notifications\/test$/, testNotifications],
   ["POST", /^\/api\/v0\/attention\/acknowledgements$/, acknowledge],
   ["DELETE", /^\/api\/v0\/attention\/acknowledgements$/, unacknowledge],
   ["GET", /^\/api\/v0\/monitors$/, ({ edits }) => ({ body: { monitors: edits.monitors } })],
@@ -2037,6 +2047,91 @@ function removeMute({ edits, url }: RouteInput): { status: number; body: null } 
     edits.mutes.filter((mute) => subjectKey(mute.subject) !== key),
   );
   return { status: 204, body: null };
+}
+
+function notifications({ edits }: RouteInput): HandlerResult {
+  return { body: { destinations: edits.notifications } };
+}
+
+/** The refusal of a body whose `address` isn't an HTTP one, or that keeps one while none is saved. */
+const NO_ADDRESS: HandlerResult = {
+  status: 422,
+  body: {
+    ...INVALID.body,
+    errors: [
+      { field: "/address", message: "enter an address that starts with https:// or http://" },
+    ],
+  },
+};
+
+/** The host of the address `body` gives, or of the saved one when it gives none. */
+function addressHost(
+  body: Record<string, unknown>,
+  saved: NotificationSettings | undefined,
+): string | undefined {
+  const { address } = body;
+  if (typeof address !== "string") return saved?.host;
+  return /^https?:/u.test(address) && URL.canParse(address) ? new URL(address).hostname : undefined;
+}
+
+function saveNotifications(input: RouteInput): HandlerResult {
+  const { edits } = input;
+  const body = bodyRecord(input.body);
+  const saved = edits.notifications.find((row) => row.destination_id === input.params[0]);
+  const host = addressHost(body, saved);
+  const parsed = NewNotificationSettings.safeParse(body);
+  if (!parsed.success) return INVALID;
+  if (host === undefined) return NO_ADDRESS;
+  const { format, alerts, sends_waits, name, address } = parsed.data;
+  const row: NotificationSettings = {
+    host,
+    name,
+    alerts,
+    format,
+    sends_waits,
+    wait_seconds: parsed.data.wait_seconds ?? 3,
+    include_question: parsed.data.include_question ?? false,
+    destination_id: saved?.destination_id ?? crypto.randomUUID(),
+    last_delivery: address === null ? (saved?.last_delivery ?? null) : null,
+  };
+  if (saved === undefined) edits.notifications.push(row);
+  else
+    replaceItems(
+      edits.notifications,
+      edits.notifications.map((item) => (item === saved ? row : item)),
+    );
+  return notifications(input);
+}
+
+function removeNotifications({ edits, params }: RouteInput): { status: number; body: null } {
+  replaceItems(
+    edits.notifications,
+    edits.notifications.filter((item) => item.destination_id !== params[0]),
+  );
+  return { status: 204, body: null };
+}
+
+/** Sends nothing: a test arrives, but at a `.invalid` host, which no service has. */
+function testNotifications({ world, edits, body: sent }: RouteInput): HandlerResult {
+  const body = bodyRecord(sent);
+  const saved = edits.notifications.find((row) => row.destination_id === body["destination_id"]);
+  const host = addressHost(body, saved);
+  if (host === undefined) return NO_ADDRESS;
+  const delivery: NotificationDelivery = {
+    attempted_at: iso(world.nowMs),
+    error: host.endsWith(".invalid")
+      ? "scry couldn't connect to it. Check the address, that the service runs, and that this machine trusts its certificate."
+      : null,
+  };
+  if (body["address"] === null) {
+    replaceItems(
+      edits.notifications,
+      edits.notifications.map((settings) =>
+        settings === saved ? { ...settings, last_delivery: delivery } : settings,
+      ),
+    );
+  }
+  return { body: delivery };
 }
 
 function acknowledge({ world, edits, body }: RouteInput): HandlerResult {

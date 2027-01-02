@@ -3,6 +3,7 @@ export * from './changes/changes.ts';
 export * from './health/health.ts';
 export * from './metrics/metrics.ts';
 export * from './monitors/monitors.ts';
+export * from './notifications/notifications.ts';
 export * from './pipeline/pipeline.ts';
 export * from './pipeline-health/pipeline-health.ts';
 export * from './purge/purge.ts';

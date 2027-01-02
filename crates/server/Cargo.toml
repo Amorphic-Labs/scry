@@ -36,12 +36,13 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-stream.workspace = true
 tokio-util.workspace = true
 tonic.workspace = true
 tower-http = { workspace = true, features = ["compression-br", "compression-gzip", "compression-zstd"] }
 tracing.workspace = true
+url.workspace = true
 utoipa.workspace = true
 uuid = { workspace = true, features = ["v4", "v7"] }
 
@@ -60,7 +61,6 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util"] }
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
-url.workspace = true
 
 [lints]
 workspace = true

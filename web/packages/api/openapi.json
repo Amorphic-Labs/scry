@@ -2238,6 +2238,252 @@
         }
       }
     },
+    "/api/v0/notifications": {
+      "get": {
+        "tags": ["notifications"],
+        "summary": "Where scry sends messages, which it sends, and how the last one went.",
+        "operationId": "get_notifications",
+        "responses": {
+          "200": {
+            "description": "The setting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notifications"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The query failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["notifications"],
+        "summary": "Adds a destination. Nothing from before this save goes to it.",
+        "operationId": "add_destination",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewNotificationSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Destinations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notifications"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/notifications/test": {
+      "post": {
+        "tags": ["notifications"],
+        "summary": "Sends a test message once, to the address saved or to one that isn't yet, and answers whether\nit arrived.",
+        "operationId": "test_notifications",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationTest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How the attempt went",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDelivery"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body isn't JSON of its shape, or the `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The address isn't an HTTP one, or none is saved",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A query failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/notifications/{destination_id}": {
+      "put": {
+        "tags": ["notifications"],
+        "summary": "Changes a destination, keeping its address unless replaced.",
+        "operationId": "put_notifications",
+        "parameters": [
+          {
+            "name": "destination_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewNotificationSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Destinations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notifications"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["notifications"],
+        "summary": "Removes a destination and all its queued messages.",
+        "operationId": "delete_notifications",
+        "parameters": [
+          {
+            "name": "destination_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "400": {
+            "description": "The `Host` isn't this machine's or its tailnet's",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Write failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/people": {
       "get": {
         "tags": ["usage-cost"],
@@ -9106,6 +9352,39 @@
         },
         "additionalProperties": false
       },
+      "NewNotificationSettings": {
+        "type": "object",
+        "description": "Where to send messages, and which.",
+        "required": ["address", "format", "name", "alerts", "sends_waits"],
+        "properties": {
+          "address": {
+            "type": ["string", "null"],
+            "description": "The address to post to, `https` or `http`; null keeps the one saved."
+          },
+          "alerts": {
+            "$ref": "#/components/schemas/NotificationAlerts"
+          },
+          "format": {
+            "$ref": "#/components/schemas/NotificationFormat",
+            "description": "How a message is sent."
+          },
+          "include_question": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sends_waits": {
+            "type": "boolean"
+          },
+          "wait_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "NewPerson": {
         "type": "object",
         "description": "A person's name and identities, to add or replace. An identity another person holds moves\nto this one, which is how two people merge.",
@@ -9331,6 +9610,128 @@
         "type": "string",
         "description": "Why a model call's request isn't recorded.",
         "enum": ["no_record", "not_written"]
+      },
+      "NotificationAlerts": {
+        "type": "string",
+        "enum": ["none", "critical", "all"]
+      },
+      "NotificationDelivery": {
+        "type": "object",
+        "description": "One attempt to send a message.",
+        "required": ["attempted_at", "error"],
+        "properties": {
+          "attempted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was sent."
+          },
+          "error": {
+            "type": ["string", "null"],
+            "description": "What failed and what to do about it, for a person; null when it arrived."
+          }
+        }
+      },
+      "NotificationFormat": {
+        "type": "string",
+        "description": "How a message is sent.",
+        "enum": ["ntfy", "slack", "discord", "json"]
+      },
+      "NotificationSettings": {
+        "type": "object",
+        "description": "Where messages go and which are sent. The address itself is never sent back.",
+        "required": [
+          "destination_id",
+          "host",
+          "format",
+          "name",
+          "alerts",
+          "sends_waits",
+          "wait_seconds",
+          "include_question",
+          "last_delivery"
+        ],
+        "properties": {
+          "alerts": {
+            "$ref": "#/components/schemas/NotificationAlerts"
+          },
+          "destination_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "format": {
+            "$ref": "#/components/schemas/NotificationFormat",
+            "description": "How a message is sent."
+          },
+          "host": {
+            "type": "string",
+            "description": "The address's host."
+          },
+          "include_question": {
+            "type": "boolean"
+          },
+          "last_delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NotificationDelivery",
+                "description": "The last attempt to send a message there, a test's included; null before the first."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "sends_waits": {
+            "type": "boolean"
+          },
+          "wait_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "NotificationTest": {
+        "type": "object",
+        "description": "Where to send a test message.",
+        "required": ["destination_id", "address", "format"],
+        "properties": {
+          "address": {
+            "type": ["string", "null"],
+            "description": "The address to post to, `https` or `http`; null for the one saved."
+          },
+          "destination_id": {
+            "type": ["string", "null"],
+            "format": "uuid"
+          },
+          "format": {
+            "$ref": "#/components/schemas/NotificationFormat",
+            "description": "How the message is sent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Notifications": {
+        "type": "object",
+        "description": "Where scry sends messages.",
+        "required": ["destinations"],
+        "properties": {
+          "app_url": {
+            "type": ["string", "null"],
+            "description": "Where another device can open scry. Absent on a loopback-only server."
+          },
+          "delivery_error": {
+            "type": ["string", "null"]
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotificationSettings"
+            }
+          }
+        }
       },
       "OnNoData": {
         "type": "string",

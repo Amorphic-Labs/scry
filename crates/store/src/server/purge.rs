@@ -1974,7 +1974,8 @@ impl Postgres {
     }
 
     /// Ends `replay`'s purge once its partitions are rewritten, so no old byte of what it removed
-    /// is left, in one transaction: deletes the kept match rows of every session it recorded,
+    /// is left, in one transaction: deletes the messages about the session it purged; deletes the
+    /// kept match rows of every session it recorded,
     /// holding its tenant's monitor-matches lock alone, so a run's write in flight lands first and
     /// loses its rows too; takes the next fence generation, so a run that took an earlier one keeps
     /// no rows; and clears its run's stall. A retry runs the same transaction again, and ending a
@@ -2016,6 +2017,15 @@ impl Postgres {
             )
             .bind(replay.0)
             .bind(tenant)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| self.error(e))?;
+            sqlx::query(
+                "DELETE FROM notifications n USING purges p \
+                 WHERE p.replay_id = $1 AND n.tenant_id = p.tenant_id \
+                     AND n.session_id = p.session_id",
+            )
+            .bind(replay.0)
             .execute(&mut *tx)
             .await
             .map_err(|e| self.error(e))?;

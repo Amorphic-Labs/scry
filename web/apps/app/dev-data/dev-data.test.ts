@@ -25,6 +25,7 @@ import {
   MonitorList,
   MonitorMatchHistory,
   MonitorRunList,
+  Notifications,
   PeopleList,
   Person,
   PipelineLag,
@@ -162,6 +163,7 @@ function reads(world: World): Array<readonly [path: string, schema: ZodType]> {
     ["/api/v0/alerts", AlertList],
     [`/api/v0/attention/inbox?${week}`, Inbox],
     ["/api/v0/attention/mutes", InboxMuteList],
+    ["/api/v0/notifications", Notifications],
     ["/api/v0/monitors", MonitorList],
     ["/api/v0/monitors/activity", MonitorActivityList],
     ...(monitor === undefined
