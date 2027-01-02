@@ -17,7 +17,10 @@ def window():
     newer = None
     page = 1
     while len(counted) < 50:
-        runs = fetch(f"workflows/ci.yml/runs?branch=main&event=push&per_page=100&page={page}")["workflow_runs"]
+        history = fetch(f"workflows/ci.yml/runs?branch=main&event=push&per_page=100&page={page}")
+        runs = history["workflow_runs"]
+        if len(runs) != min(100, history["total_count"] - (page - 1) * 100):
+            raise ValueError(f"incomplete CI history on page {page}")
         if not runs:
             break
         for run in runs:
@@ -27,6 +30,11 @@ def window():
             seen.add(run["id"])
             attempt = f"runs/{run['id']}/attempts/1"
             first = run if run["run_attempt"] == 1 else fetch(attempt)
+            # A rerun cannot begin until its first attempt has finished.
+            if (first["id"] != run["id"] or first["run_attempt"] != 1
+                    or (run["run_attempt"] > 1 and first["status"] != "completed")
+                    or (first["status"] == "completed" and not first["conclusion"])):
+                raise ValueError(f"cannot verify first attempt for run {run['id']}")
             # Main queues one pending run. A newer push displaces it before any job starts.
             if (first["conclusion"] == "cancelled" and newer
                     and newer["head_sha"] != run["head_sha"]

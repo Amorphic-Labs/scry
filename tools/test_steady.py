@@ -27,11 +27,37 @@ class History(unittest.TestCase):
                         created_at=number, updated_at=number + 1, head_sha=str(number))
 
         fetch.side_effect = [
-            {"workflow_runs": [run(6, "success"), run(5), run(4), run(2), run(1, "skipped")]},
+            {"total_count": 5, "workflow_runs": [run(6, "success"), run(5), run(4), run(2), run(1, "skipped")]},
             {"total_count": 0}, {"total_count": 1},
         ]
         self.assertEqual(first_attempts.window(), (
             [(6, "success"), (4, "cancelled"), (2, "cancelled"), (1, "skipped")], [5]))
+
+    @patch("first_attempts.fetch")
+    def test_incomplete_history_cannot_be_filled_with_older_successes(self, fetch):
+        success = dict(status="completed", conclusion="success", run_attempt=1)
+        older = [dict(success, id=i) for i in range(50)]
+        pending = [dict(success, id=i, status="queued", conclusion=None) for i in range(100, 200)]
+        fetch.side_effect = [dict(total_count=250, workflow_runs=pending),
+                             dict(total_count=250, workflow_runs=older)]
+        with self.assertRaisesRegex(ValueError, "page 2"):
+            first_attempts.window()
+        rerun = dict(success, id=50, run_attempt=2)
+        for attempt in [rerun, dict(success, id=49), dict(success, id=50, conclusion=None),
+                        dict(success, id=50, status="queued", conclusion=None)]:
+            fetch.side_effect = [dict(total_count=51, workflow_runs=[rerun, *older]), attempt]
+            with self.assertRaisesRegex(ValueError, "attempt"):
+                first_attempts.window()
+
+    @patch("first_attempts.fetch")
+    def test_a_manual_cancellation_and_a_cancelled_job_both_cost_a_pass(self, fetch):
+        def run(i, conclusion):
+            return dict(id=i, status="completed", conclusion=conclusion, run_attempt=1,
+                        created_at=i, updated_at=i + 1, head_sha=str(i))
+
+        runs = [run(52, "cancelled"), run(51, "cancelled"), *[run(i, "success") for i in range(50)]]
+        fetch.side_effect = [dict(total_count=len(runs), workflow_runs=runs), dict(total_count=1)]
+        self.assertTrue(first_attempts.main())
 
     @patch("first_attempts.window")
     def test_a_short_window_cannot_pass(self, window):

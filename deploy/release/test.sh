@@ -38,7 +38,9 @@ case "$1 $2" in
     "release edit") sed -i 's/true/false/' "$STATE/release" ;;
     "api "*/issues\?*) cat "$STATE/issues.json" | json "$@" ;;
     "api "*/actions/workflows/ci.yml/runs\?branch=main\&event=push\&per_page=100\&page=1) cat "$STATE/runs.json" ;;
-    "api "*/actions/runs/*/attempts/1) echo '{"status":"completed","conclusion":"failure"}' ;;
+    "api "*/actions/runs/*/attempts/1)
+        run="${2%/attempts/1}"
+        jq -n --argjson id "${run##*/}" '{$id, run_attempt: 1, status: "completed", conclusion: "failure"}' ;;
     "api "*/deployment-branch-policies) cat "$STATE/branches.json" ;;
     "api "*/environments/*) cat "$STATE/${2##*/}.json" ;;
     "api "*/contents/.github\?ref=*) jq -n --arg sha "$(cat "$STATE/workflows-${2##*=}")" '[{name: "workflows", $sha}]' | json "$@" ;;
@@ -51,7 +53,7 @@ branches() { jq -n '{branch_policies: [$ARGS.positional[] | {name: ., type: "bra
 fresh() {
     rm -rf "$STATE"; mkdir -p "$STATE/files" "$STATE/signed"
     echo '[]' >"$STATE/issues.json"
-    jq -n '{workflow_runs: [range(50) | {id: ., run_attempt: 1, status: "completed", conclusion: "success"}]}' >"$STATE/runs.json"
+    jq -n '{total_count: 50, workflow_runs: [range(50) | {id: ., run_attempt: 1, status: "completed", conclusion: "success"}]}' >"$STATE/runs.json"
     touch "$STATE/broken"; echo success >"$STATE/ci"
     echo same | tee "$STATE/workflows-main" >"$STATE/workflows-$GITHUB_SHA"
     branches main
