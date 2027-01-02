@@ -257,6 +257,10 @@ async function run(browser, scenario) {
       if (session.id !== dropped) console.log(session.harness, session.case, session.id,
         "release", JSON.stringify(previous[session.id]), "expected", JSON.stringify(session.counts));
     }
+    // Alpha.2 stored no codex.previous_total on modern rollouts without usage records.
+    // Recovering these calls needs the preceding records to distinguish a duplicate
+    // from a new reply. Keep reporting the gap until replay can rebuild that context.
+    if (alpha) delete expected[find("codex", "missing usage")];
     await verify(previous);
     replaysBeforeStop = await replays();
     await stop();
