@@ -521,14 +521,24 @@ fn stored_lists_survive_changes_damage_and_concurrent_reports() {
     );
     let saved = fs::read(&cache).unwrap();
     assert!(!String::from_utf8_lossy(&saved).contains(PRIVATE_TEXT));
-    let mut future: Value = serde_json::from_slice(&saved[32..]).unwrap();
-    future["version"] = json!(999);
-    future["evidence"]["lines"] = json!({});
-    let body = serde_json::to_vec(&future).unwrap();
-    let mut bytes = Sha256::digest(&body).to_vec();
-    bytes.extend(body);
-    fs::write(&cache, bytes).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved[32..]).unwrap()["version"],
+        4
+    );
+    fs::write(&cache, &saved[..saved.len() - 1]).unwrap();
     assert_eq!(first, all());
+    assert_eq!(fs::read(&cache).unwrap(), saved);
+    let mut future: Value = serde_json::from_slice(&saved[32..]).unwrap();
+    future["evidence"]["lines"] = json!({});
+    for version in [3, 999] {
+        future["version"] = json!(version);
+        let body = serde_json::to_vec(&future).unwrap();
+        let mut bytes = Sha256::digest(&body).to_vec();
+        bytes.extend(body);
+        fs::write(&cache, bytes).unwrap();
+        assert_eq!(first, all());
+        assert_eq!(fs::read(&cache).unwrap(), saved);
+    }
     fs::write(&cache, b"damaged").unwrap();
     assert_eq!(first, all());
     let second = reply("b", "2026-01-03T00:00:00Z", "claude-haiku-5-5");

@@ -508,15 +508,22 @@ mod tests {
                 }
             }
         }
-        let lists: Vec<_> = lines
-            .into_iter()
-            .map(|(session, lines)| {
-                let mut list = CallList::new(session);
-                list.join(lines).unwrap();
-                Arc::new(list)
-            })
-            .collect();
-        count(&lists, PriceBook::built_in())
+        let mut whole = Vec::new();
+        let mut batches = Vec::new();
+        for (session, lines) in lines {
+            // A replay can deliver the end of a file before its beginning.
+            let mut replay = CallList::new(session);
+            for batch in lines.rchunks(3) {
+                replay.join(batch.iter().cloned()).unwrap();
+            }
+            batches.push(Arc::new(replay));
+            let mut list = CallList::new(session);
+            list.join(lines).unwrap();
+            whole.push(Arc::new(list));
+        }
+        let server = count(&whole, PriceBook::built_in());
+        assert_alike(&count(&batches, PriceBook::built_in()), &server, "replay");
+        server
     }
 
     /// Everything a count shows. The ids it keeps of the files differ, because the server's also
@@ -557,6 +564,9 @@ mod tests {
         assert_eq!(fs::read_dir(lists).unwrap().count(), files.len(), "{name}");
         let saved = History::read(&roots, &site, &[]).await.unwrap();
         assert_alike(&saved.table, &on_the_server(home.path()), name);
+        let cold = crate::Site::new(None, crate::Config::default(), home.path().join("fresh"));
+        let fresh = History::read(&roots, &cold, &[]).await.unwrap();
+        assert_eq!(fresh.table, saved.table, "{name}");
         saved
     }
 
@@ -596,15 +606,27 @@ mod tests {
             counted(&files, &scenario.to_string_lossy()).await;
         }
         for (agent, root) in [(Agent::ClaudeCode, ".claude"), (Agent::Codex, ".codex")] {
-            for trouble in Trouble::of(agent) {
-                let files: Vec<_> = Invented::invent(agent, &[*trouble], 1)
+            let single = Trouble::of(agent).iter().map(|trouble| {
+                (
+                    format!("{trouble:?}"),
+                    Invented::invent(agent, &[*trouble], 1),
+                )
+            });
+            let mixed = (0..8).map(|seed| {
+                (
+                    format!("{agent:?} seed {seed}"),
+                    Invented::mixed(agent, seed),
+                )
+            });
+            for (name, history) in single.chain(mixed) {
+                let files: Vec<_> = history
                     .files
                     .into_iter()
                     // The recorded-file reader takes only text.
                     .map(|file| (file.path, String::from_utf8_lossy(&file.bytes).into_owned()))
                     .map(|(path, text)| (Path::new(root).join(path), text.into_bytes()))
                     .collect();
-                counted(&files, &format!("{trouble:?}")).await;
+                counted(&files, &name).await;
             }
         }
     }
