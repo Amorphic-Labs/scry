@@ -14,6 +14,7 @@ mod expiry;
 mod failure;
 mod fields;
 pub mod fixture;
+mod format;
 mod harness;
 mod inventory;
 mod link;
@@ -34,6 +35,7 @@ pub use deleted::{DeletedSession, DeletedSessions, DeletedSessionsError, Deletio
 pub use expiry::{InvalidSessionExpiryError, SessionExpiry};
 pub use failure::message_template;
 pub use fields::{ExtraField, Field, FieldFate};
+pub use format::NewerFormatError;
 pub use harness::{
     Connector, Detection, DuplicateRangeStartError, Harness, HarnessDef, HookSurface, HostContext,
     Install, JsonlTail, NativeIds, OtlpSurface, RootSpec, Roots, SettingCheck, SurfaceSpec,
