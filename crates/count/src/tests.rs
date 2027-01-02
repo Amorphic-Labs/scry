@@ -7,6 +7,7 @@ use scry_schema::{EventId, LlmCallId, SessionId, UsageSource};
 use super::*;
 
 mod order;
+mod readings;
 
 fn session(n: u32) -> SessionId {
     SessionId::from_bytes(u128::from(n).to_be_bytes())

@@ -95,6 +95,7 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
     let total: CostState = serde_json::from_str(&log.body).map_err(|_| UncountedReason::Damaged)?;
     let offset = raw.file_offset().ok_or(UncountedReason::Damaged)?;
     let session = session_id(&total.session_id);
+    let position = raw.file_position(session);
     let mut lines = Vec::new();
     let start = total.start_time;
     if start.timestamp_nanos_opt().is_none() {
@@ -124,7 +125,7 @@ pub(crate) fn readings(raw: &RawRecord, log: &RawLog, at: Option<DateTime<Utc>>)
             session,
             at: time,
             holds: Held::Model(ModelCallLine {
-                position: None,
+                position: position.map(|(file, _)| (file, offset)),
                 id: CallKey::RunningTotal { call, offset },
                 model: Some(model),
                 tokens,

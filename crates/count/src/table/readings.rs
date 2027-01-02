@@ -23,8 +23,21 @@ pub(super) fn reconcile(
     if sessions.values().all(|s| s.list.totals.is_empty()) {
         return CallTable(sessions);
     }
-    let mut trees = BTreeMap::<_, Vec<_>>::new();
+    let mut trees = BTreeMap::<_, BTreeSet<_>>::new();
     for (&id, session) in &sessions {
+        // When only a fork retained the reply, it can still explain the
+        // original's total. Charge the winning copy to that balance once.
+        for (detail, _) in &session.list.details {
+            if let LineOrigin::Copied {
+                from: Some(source), ..
+            } = detail.origin
+                && sessions
+                    .get(&source)
+                    .is_some_and(|s| !s.list.totals.is_empty())
+            {
+                trees.entry(source).or_default().insert((id, true));
+            }
+        }
         let mut root = session;
         // A fork runs its own counter. An ordinary subagent contributes to the root's total.
         // Bound the walk even when damaged parent links form a cycle.
@@ -47,24 +60,31 @@ pub(super) fn reconcile(
             root = parent;
         }
         if !root.list.totals.is_empty() {
-            trees.entry(root.list.session).or_default().push(id);
+            trees
+                .entry(root.list.session)
+                .or_default()
+                .insert((id, false));
         }
     }
     for (id, members) in trees {
-        let listed = members.iter().flat_map(|member| {
-            let session = &sessions[member];
+        let listed = members.iter().flat_map(|&(member, copies)| {
+            let session = &sessions[&member];
             let inherited: BTreeSet<_> = session
                 .list
                 .calls
                 .iter()
-                .filter(|row| session.list.is_copied(row))
-                .map(|row| row.event)
+                .filter(|row| if copies {
+                    matches!(session.list.detail(row).origin, LineOrigin::Copied { from: Some(source), .. } if source == id)
+                } else {
+                    session.list.is_copied(row)
+                })
+                .map(|row| row.id(session.list.detail(row)))
                 .collect();
             session
                 .cells
                 .iter()
                 .flat_map(|c| c.lines(&session.list))
-                .filter(move |call| !inherited.contains(&call.id.event()))
+                .filter(move |call| inherited.contains(&call.id) == copies)
         });
         let extra = balances(&sessions[&id].list, listed, prices);
         let session = Arc::get_mut(sessions.get_mut(&id).expect("root in the count"))
@@ -115,13 +135,15 @@ fn balances<'a>(
             .iter()
             .zip(prior.tokens.0)
             .any(|(&a, b)| a < b);
-        // A smaller snapshot behind the listed calls cannot establish a second
-        // charge. A new series has its own start and is compared independently.
+        // Byte offsets in another file cannot prove a reset. Nor can a lower
+        // reading behind the listed calls. Keep the higher baseline for retries.
         if reset
-            && listed
-                .iter()
-                .any(|call| call.at >= DateTime::from_timestamp_nanos(prior.at))
+            && (reading.file != prior.file
+                || listed
+                    .iter()
+                    .any(|call| call.at >= DateTime::from_timestamp_nanos(prior.at)))
         {
+            previous.insert(reading.series, prior);
             continue;
         }
         if !reset {

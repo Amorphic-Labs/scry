@@ -76,6 +76,7 @@ pub struct CallList {
 pub(crate) struct SessionTotal {
     pub offset: u64,
     pub series: LlmCallId,
+    pub file: Option<EventId>,
     pub at: i64,
     pub observed: bool,
     pub model: ModelId,
@@ -300,6 +301,7 @@ impl CallList {
                             offset,
                         },
                     source: UsageSource::Unlisted,
+                    position,
                     is_finished,
                     model,
                     tokens,
@@ -309,6 +311,7 @@ impl CallList {
                         totals.push(SessionTotal {
                             offset,
                             series,
+                            file: position.map(|(file, _)| file),
                             at,
                             observed: is_finished,
                             model,
