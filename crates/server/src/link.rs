@@ -764,15 +764,18 @@ impl LinkConsumer {
         let (Self::CallLines(consumer) | Self::SessionFacts(consumer)) = self else {
             return Ok(());
         };
-        if let Some(counter) = consumer.counters.get(tenant) {
+        let counter = consumer.counters.get(tenant);
+        if let Some(counter) = &counter {
             if matches!(self, Self::CallLines(_)) {
                 counter.facts_changed(sessions);
             } else {
                 counter.repositories_changed();
             }
-            counter.advance(postgres, tenant).await?;
         }
-        Ok(())
+        consumer
+            .counters
+            .advance(postgres, tenant, counter.as_deref())
+            .await
     }
 
     /// The consumer's settle loop, as [`Failures`](crate::failures::Failures) and the lag name it.

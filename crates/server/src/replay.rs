@@ -756,16 +756,21 @@ impl Runner {
         sessions: &[SessionId],
         kind: SwapKind,
     ) -> Result<(), ReplayError> {
-        if let Some(counter) = self.counters.get(tenant) {
-            match kind {
-                SwapKind::Replay => {
+        let counter = self.counters.get(tenant);
+        match kind {
+            SwapKind::Replay => {
+                if let Some(counter) = &counter {
                     counter.reload(sessions);
-                    counter
-                        .advance(&stores.postgres, tenant)
-                        .await
-                        .map_err(ReplayError::Usage)?;
                 }
-                SwapKind::SecretPurge => counter.invalidate().await,
+                self.counters
+                    .advance(&stores.postgres, tenant, counter.as_deref())
+                    .await
+                    .map_err(ReplayError::Usage)?;
+            }
+            SwapKind::SecretPurge => {
+                if let Some(counter) = counter {
+                    counter.invalidate().await;
+                }
             }
         }
         Ok(())

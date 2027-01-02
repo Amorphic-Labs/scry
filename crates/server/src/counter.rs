@@ -38,7 +38,10 @@ fn monotonic_now() -> Instant {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Counters(Arc<RwLock<BTreeMap<TenantId, Arc<Counter>>>>);
+pub(crate) struct Counters {
+    tenants: Arc<RwLock<BTreeMap<TenantId, Arc<Counter>>>>,
+    enabled: bool,
+}
 
 /// A count and the dimensions in force when it was made.
 #[derive(Debug)]
@@ -102,16 +105,19 @@ impl Counters {
     }
 
     pub(crate) fn new(tenants: Vec<TenantId>) -> Self {
-        Self(Arc::new(RwLock::new(
-            tenants
-                .into_iter()
-                .map(|tenant| (tenant, Arc::default()))
-                .collect(),
-        )))
+        Self {
+            tenants: Arc::new(RwLock::new(
+                tenants
+                    .into_iter()
+                    .map(|tenant| (tenant, Arc::default()))
+                    .collect(),
+            )),
+            enabled: true,
+        }
     }
 
     pub(crate) fn get(&self, tenant: TenantId) -> Option<Arc<Counter>> {
-        self.0
+        self.tenants
             .read()
             .expect("tenant update panicked")
             .get(&tenant)
@@ -119,7 +125,7 @@ impl Counters {
     }
 
     fn reconcile(&self, tenants: Vec<TenantId>) -> Vec<(TenantId, Arc<Counter>)> {
-        let mut counters = self.0.write().expect("tenant update panicked");
+        let mut counters = self.tenants.write().expect("tenant update panicked");
         let mut added = Vec::new();
         let active: BTreeSet<_> = tenants.into_iter().collect();
         counters.retain(|tenant, counter| {
@@ -153,7 +159,7 @@ impl Counters {
         let cancel = cancel.clone();
         tracker.spawn(async move {
             let mut added: Vec<_> = counters
-                .0
+                .tenants
                 .read()
                 .expect("tenant update panicked")
                 .iter()
@@ -190,7 +196,7 @@ impl Counters {
 
     /// Set aside only the copies on the scan's mapping worker, before the insert takes the rows.
     pub(crate) fn copies(&self, tables: &[TableRows]) -> Vec<CallCopyRow> {
-        if self.0.read().expect("tenant update panicked").is_empty() {
+        if !self.enabled {
             return Vec::new();
         }
         tables
@@ -230,6 +236,7 @@ impl Counters {
                 let tenant = first.header.tenant_id;
                 let Some(counter) = counters.get(tenant) else {
                     while rows.next_if(|row| row.header.tenant_id == tenant).is_some() {}
+                    changed.push((tenant, None));
                     continue;
                 };
                 let mut joined = Vec::new();
@@ -250,38 +257,40 @@ impl Counters {
                 if !joined.is_empty() {
                     counter.facts_changed(joined.into_iter());
                     drop(batch);
-                    changed.push((tenant, counter));
+                    changed.push((tenant, Some(counter)));
                 }
             }
             Ok::<_, CopyError>(changed)
         })
         .await?;
         for (tenant, counter) in changed {
-            counter.advance(postgres, tenant).await?;
+            self.advance(postgres, tenant, counter.as_deref()).await?;
+        }
+        Ok(())
+    }
+
+    /// A peer may already serve a new tenant before this server discovers it. Always
+    /// record the write, but only credit a local counter that received the batch.
+    pub(crate) async fn advance(
+        &self,
+        postgres: &Postgres,
+        tenant: TenantId,
+        joined: Option<&Counter>,
+    ) -> Result<(), PostgresError> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if let (Some(revision), Some(counter)) = (postgres.advance_usage(tenant).await?, joined) {
+            let mut tables = counter.tables.lock().expect("counter panicked");
+            if revision == tables.joined + 1 {
+                tables.joined = revision;
+            }
         }
         Ok(())
     }
 }
 
 impl Counter {
-    /// Call after a local change is queued, before acknowledging the write. A gap
-    /// means a peer wrote at least one batch that this counter must load.
-    pub(crate) async fn advance(
-        &self,
-        postgres: &Postgres,
-        tenant: TenantId,
-    ) -> Result<(), PostgresError> {
-        let Some(revision) = postgres.advance_usage(tenant).await? else {
-            return Ok(());
-        };
-        let mut tables = self.tables.lock().expect("counter panicked");
-        if revision == tables.joined + 1 {
-            tables.joined = revision;
-        }
-        drop(tables);
-        Ok(())
-    }
-
     /// Keep old readings out of the next table, even if they had more tokens.
     pub(crate) fn reload(&self, sessions: &[SessionId]) {
         self.tables
@@ -481,11 +490,15 @@ impl Counter {
             )
         };
         drop(expired);
+        // A replay replaces copies and clears derived facts in separate writes.
+        // Share the monitor readers' lock only while taking those inputs.
+        let reading = stores.postgres.lock_monitor_run().await?;
         if reload || previous.is_none() || inputs.prices.is_none() {
             *inputs = Inputs::load(stores, tenant).await?;
         } else {
             inputs.update(stores, tenant, batch, changes).await?;
         }
+        reading.release().await?;
         let mut table = scry_count::count(
             &inputs.lists.values().cloned().collect::<Vec<_>>(),
             inputs.prices.as_ref().expect("prices loaded"),

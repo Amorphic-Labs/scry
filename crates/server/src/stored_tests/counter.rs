@@ -190,6 +190,53 @@ async fn unread_follows_the_tenants_cursor_and_a_new_call_batch_replaces_unknown
 
 #[tokio::test]
 #[ignore = "needs the services"]
+async fn a_load_waits_for_a_swap_and_follows_a_scan_before_tenant_discovery() {
+    let tenant = site_tenant();
+    let mut r = Replaying::new("usage-discovery").await;
+    scry_store::test_util::add_tenant(&r.stores.postgres, tenant).await;
+    r.tenant = *tenant.as_uuid();
+    let app = app_on(Arc::clone(&r.stores), tenant);
+    let mut inputs = Inputs::default();
+    let old = {
+        let swapping = r
+            .stores
+            .postgres
+            .exclude_monitor_runs()
+            .await
+            .expect("swap");
+        let first = inputs.tick(&app, tenant);
+        tokio::pin!(first);
+        tokio::select! {
+            _ = &mut first => panic!("read while a swap could split the copies from their facts"),
+            () = scry_store::test_util::wait_for_blocked_advisory_lock(&r.stores.postgres) => (),
+        }
+        swapping.release().await.expect("swap finished");
+        first.await
+    };
+    let harness: Arc<dyn Harness> = Arc::new(scry_harness_claude_code::ClaudeCode::default());
+    let stream = "claude-code.transcript".parse().expect("a stream");
+    r.insert_on(&stream, &[(r.tenant, &copies::reply("original", None))])
+        .await;
+    let scan = Scan::for_harness(&harness, &r.live, blocks(8))
+        .into_iter()
+        .find(|scan| scan.key() == &logs_scan(&harness))
+        .expect("a log scan")
+        .with_counters(&crate::counter::Counters::new(Vec::new()));
+    assert_eq!(
+        scan.pass(&r.stores, &r.heads).await.expect("pass"),
+        Progress::Advanced
+    );
+    assert_eq!(
+        send(&app, "GET", RANGE, None).await.2["unread"]["pending"],
+        true
+    );
+    let fresh = inputs.tick(&app, tenant).await;
+    assert!(fresh.number > old.number);
+    assert_eq!(send(&app, "GET", RANGE, None).await.2["total"]["calls"], 1);
+}
+
+#[tokio::test]
+#[ignore = "needs the services"]
 async fn daily_usage_obeys_calendar_limits_and_local_clock_changes() {
     let tenant = site_tenant();
     let r = Replaying::new("usage-days").await;
