@@ -140,6 +140,11 @@ impl Normalizer for CallNormalizer {
             );
             let mut row = observation(ctx, source_id, &line);
             if let Held::Model(call) = line.holds {
+                if let Some((file, _)) = call.position {
+                    row.header
+                        .attributes
+                        .insert("scry.call_file".into(), file.to_string());
+                }
                 row.call_id = Some(call.id.event());
                 match call.id {
                     CallKey::Request { message, .. } => row.message_key = message,

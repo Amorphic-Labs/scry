@@ -9,8 +9,8 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 use scry_sanitizer::{RecordSecrets, TaggedText};
 use scry_schema::{
-    CoreRow, HarnessVersion, HostId, MetricPoint, PointValue, RawRef, RawTable, SpanId, StreamName,
-    TenantId, TraceId,
+    CoreRow, EventId, HarnessVersion, HostId, MetricPoint, PointValue, RawRef, RawTable,
+    RecordDigest, SessionId, SpanId, StreamName, TenantId, TraceId,
 };
 
 use crate::{StreamInventory, envelope, repaired_line};
@@ -55,6 +55,21 @@ impl RawRecord {
             return None;
         };
         log.attributes.get(envelope::OFFSET)?.parse().ok()
+    }
+
+    /// File identity scoped to the capturing host. Older sources have only the path.
+    /// A hash lets retained counts keep the order without retaining the path.
+    pub fn file_position(&self, holder: SessionId) -> Option<(EventId, u64)> {
+        let RawSignal::Log(log) = &self.signal else {
+            return None;
+        };
+        let (kind, file) = [envelope::FILE_ID, envelope::FILE]
+            .into_iter()
+            .find_map(|key| Some((key, log.attributes.get(key)?.as_str())))?;
+        let host = self.host.map_or_default(|id| id.to_string());
+        let digest = RecordDigest::new([host.as_str(), kind, file]);
+        let id = EventId::for_call_copy(&self.stream, holder, None, &digest, 0, 0);
+        Some((id, self.file_offset()?))
     }
 
     /// When it happened, as its raw table keeps it: a log's `Timestamp`, which for a wrapped record is

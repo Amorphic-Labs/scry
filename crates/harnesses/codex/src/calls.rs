@@ -25,7 +25,7 @@ use serde_json::Value;
 pub(super) const STREAMS: &[CallStream] = &[
     CallStream {
         stream: ROLLOUT,
-        version: 2,
+        version: 3,
         read: rollout,
     },
     CallStream {
@@ -109,6 +109,7 @@ enum Event {
 
 #[derive(Clone, Copy)]
 struct Reading<'a> {
+    position: Option<(EventId, u64)>,
     session: SessionId,
     at: DateTime<Utc>,
     model: Option<&'a str>,
@@ -143,7 +144,7 @@ impl Reading<'_> {
             tier => tier.and_then(speed_of),
         };
         Ok(self.line(Held::Model(ModelCallLine {
-            position: None,
+            position: self.position,
             id,
             model,
             tokens: call_tokens(usage.buckets(), None)?,
@@ -224,6 +225,11 @@ fn rollout(raw: &RawRecord) -> CallReading {
         _ => from.is_some() || inherited_copy,
     };
     let reading = Reading {
+        position: if matches!(&item, Payload::TokenUsageRecord { .. }) {
+            raw.file_position(session)
+        } else {
+            None
+        },
         session,
         at,
         model,
@@ -375,6 +381,7 @@ fn telemetry(raw: &RawRecord) -> CallReading {
         .and_then(|s| s.parse::<NativeId>().ok())
         .ok_or(Damaged)?;
     let reading = Reading {
+        position: None,
         session: session_id(&thread),
         at: time
             .as_str()

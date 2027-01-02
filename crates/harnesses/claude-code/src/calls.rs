@@ -29,7 +29,7 @@ use crate::{
 pub(super) const STREAMS: &[CallStream] = &[
     CallStream {
         stream: TRANSCRIPT,
-        version: 2,
+        version: 3,
         read: transcript,
     },
     CallStream {
@@ -175,7 +175,9 @@ fn transcript(raw: &RawRecord) -> CallReading {
         LineOrigin::Own
     };
     let id = line.key(raw, reply.id.as_ref()).ok_or(Damaged)?;
-    push(Held::Model(model_call(id, model.clone(), origin, reply)?));
+    let mut call = model_call(id, model.clone(), origin, reply)?;
+    call.position = raw.file_position(session);
+    push(Held::Model(call));
     Ok(lines)
 }
 
