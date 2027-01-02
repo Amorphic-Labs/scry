@@ -26,7 +26,7 @@ def justified_skip(reason):
     return any(open_issue(number) for number in re.findall(r"#([1-9]\d*)\b", reason))
 
 
-def violations(path, source):
+def violations(path, source, approved=None):
     rust = path.suffix == ".rs"
     timers = r"sleep" if rust else r"sleep|delay|setTimeout|waitForTimeout"
     if not re.search(timers + (r"|ignore" if rust else r"|skip|fixme|retr(?:y|ies)"), source):
@@ -40,9 +40,10 @@ def violations(path, source):
                     or bool(re.search(r"\.(test|spec|browser)\.[jt]sx?$", path.name)))
     if not rust and file_is_test:
         # Query clients have their own retry setting. Match the runner's options only.
-        for match in re.finditer(r"""\b(?:test|it|describe)(?:\.\w+)*\(\s*(?:["'`][^"'\n`]*["'`]\s*,\s*)?"""
-                                 r"\{[^{}]*?\bretr(?:y|ies)\s*:\s*(?!0\b)\S", source):
-            yield source.count("\n", 0, match.start()) + 1, "run each test once"
+        code = re.sub(r"""//.*|(["'`])(?:\\.|(?!\1)[^\\\n])*\1""", '""', source)
+        for match in re.finditer(r'\b(?:test|it|describe)(?:\.\w+)*\(\s*(?:""\s*,\s*)?'
+                                 r"\{[^{}]*?\bretr(?:y|ies)\s*:\s*(?!0\b)\S", code):
+            yield code.count("\n", 0, match.start()) + 1, "run each test once"
     # A paused clock skips Tokio's sleep, also under the name a `use` gives it.
     paused_sleep = r"\btokio::time::sleep\s*\("
     if re.search(r"\buse tokio::time::(?:\{[^}]*\b)?sleep\b(?! as)", source):
@@ -85,35 +86,31 @@ def violations(path, source):
             wait = calls.search(statement) and not re.search(r"""\bdelay\(["']infinite["']\)""", code)
         if skip and not justified_skip(code + " " + previous):
             yield number, "name an open issue (#123) or the services this test needs"
-        if (file_is_test or scope is not None) and wait and not re.fullmatch(r"// test-wait: \S.*", previous):
-            yield number, "wait for the event instead of sleeping"
+        if (file_is_test or scope is not None) and wait:
+            if not re.fullmatch(r"// test-wait: \S.*", previous):
+                yield number, "wait for the event instead of sleeping"
+            elif approved is not None:
+                entry = f"{path} | {previous.removeprefix('// test-wait: ')} | {code}"
+                approved[entry] -= 1
+                if approved[entry] < 0:
+                    yield number, ("wait for the event or use a paused clock. For bounded polling or a "
+                                   "test of elapsed time, document the call in tools/timed-tests.txt")
         if scope == indent and code.endswith("}") and "fn " in code:
             scope = paused = None
         previous = ""
 
 
 def check_timing(path, source):
-    # A comment documents why time matters. It cannot authorize another timer.
-    if "// test-wait:" not in source:
-        return
-    approved = Counter(Path(__file__).with_name("timed-tests.txt").read_text().splitlines())
-    lines = source.splitlines()
-    for index, line in enumerate(lines):
-        if not line.strip().startswith("// test-wait:"):
-            continue
-        reason = line.strip().removeprefix("// test-wait: ")
-        statement = next((s.strip() for s in lines[index + 1:] if not s.strip().startswith("//")), "")
-        entry = f"{path} | {reason} | {statement}"
-        approved[entry] -= 1
-        if approved[entry] < 0:
-            yield index + 1, "a test-wait comment cannot excuse a new sleep"
+    approved = None
+    if "// test-wait:" in source:
+        approved = Counter(Path(__file__).with_name("timed-tests.txt").read_text().splitlines())
+    return violations(path, source, approved)
 
 
 def main():
     failed = False
     for path in map(Path, sys.argv[1:]):
-        source = path.read_text()
-        for line, message in [*violations(path, source), *check_timing(path, source)]:
+        for line, message in check_timing(path, path.read_text()):
             print(f"{path}:{line}: {message}", file=sys.stderr)
             failed = True
     return failed

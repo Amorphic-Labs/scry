@@ -66,6 +66,29 @@ class History(unittest.TestCase):
 
 
 class Policy(unittest.TestCase):
+    def test_only_real_waits_need_an_entry(self):
+        source = """#[tokio::test(start_paused = true)]
+async fn advance() {
+    // test-wait: advance virtual time.
+    tokio::time::sleep(period).await;
+    // test-wait: wait for the signal.
+    signal.notified().await;
+}
+"""
+        path = Path("tests/a.rs")
+        self.assertFalse(list(test_policy.check_timing(path, source)))
+        [(line, message)] = test_policy.check_timing(path, source.replace("tokio::time", "std::thread"))
+        self.assertEqual(line, 4)
+        self.assertIn("tools/timed-tests.txt", message)
+
+    def test_retry_options_ignore_comments_and_handle_quoted_titles(self):
+        path = Path("example.test.ts")
+        source = """// test.describe.configure({ retries: 2 })
+const fixture = 'test.describe.configure({ retries: 2 })';
+it("doesn't retry", { retry: 2 }, visit);
+"""
+        self.assertEqual([n for n, _ in test_policy.violations(path, source)], [3])
+
     def test_new_timers_cannot_use_a_comment_or_copy_an_existing_wait(self):
         for path, source in [("tests/a.rs", "// test-wait: poll until ready\nsleep(period);"),
                              ("page.browser.ts", "// test-wait: hold a response\nawait delay(10);")]:
