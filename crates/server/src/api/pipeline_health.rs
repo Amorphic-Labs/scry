@@ -249,18 +249,32 @@ impl From<pipeline_health::UncountedRecord> for UncountedRecord {
             harness: harness.as_str().to_owned(),
             session_id: session_id.map(|id| id.to_string()),
             record_kind,
-            reason: match reason {
-                scry_schema::UncountedReason::Damaged => UncountedReason::Damaged,
-                scry_schema::UncountedReason::ImplausibleTokens => {
-                    UncountedReason::ImplausibleTokens
-                }
-                scry_schema::UncountedReason::UnknownKind => UncountedReason::UnknownKind,
-                scry_schema::UncountedReason::TooLarge => UncountedReason::TooLarge,
-            },
+            reason: reason.into(),
             may_be_reply,
             file,
             line,
             offset: source_offset,
+        }
+    }
+}
+
+impl From<scry_schema::UncountedReason> for UncountedReason {
+    fn from(reason: scry_schema::UncountedReason) -> Self {
+        match reason {
+            scry_schema::UncountedReason::Damaged => Self::Damaged,
+            scry_schema::UncountedReason::ImplausibleTokens => Self::ImplausibleTokens,
+            scry_schema::UncountedReason::UnknownKind => Self::UnknownKind,
+            scry_schema::UncountedReason::TooLarge => Self::TooLarge,
+        }
+    }
+}
+
+impl From<scry_pipeline::UnreadPathReason> for UnreadPathReason {
+    fn from(reason: scry_pipeline::UnreadPathReason) -> Self {
+        match reason {
+            scry_pipeline::UnreadPathReason::Unreadable => Self::Unreadable,
+            scry_pipeline::UnreadPathReason::LinkOutside => Self::LinkOutside,
+            scry_pipeline::UnreadPathReason::NameNotUtf8 => Self::NameNotUtf8,
         }
     }
 }
@@ -279,11 +293,7 @@ impl UnreadPath {
         Self {
             path: path.display().to_string(),
             harness: harness.map_or_else(String::new, |kind| kind.as_str().to_owned()),
-            reason: match unread.reason {
-                scry_pipeline::UnreadPathReason::Unreadable => UnreadPathReason::Unreadable,
-                scry_pipeline::UnreadPathReason::LinkOutside => UnreadPathReason::LinkOutside,
-                scry_pipeline::UnreadPathReason::NameNotUtf8 => UnreadPathReason::NameNotUtf8,
-            },
+            reason: unread.reason.into(),
         }
     }
 }

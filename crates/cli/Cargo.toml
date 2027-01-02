@@ -13,7 +13,7 @@ backon.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 clap.workspace = true
 listenfd.workspace = true
-rustix = { workspace = true, features = ["system"] }
+rustix = { workspace = true, features = ["system", "termios"] }
 scry-agent.workspace = true
 scry-connector-scry.workspace = true
 scry-connector-t3code.workspace = true
@@ -50,6 +50,7 @@ rusqlite.workspace = true
 scry-harness-claude-code = { workspace = true, features = ["test-util"] }
 scry-feature-pipeline-health.workspace = true
 scry-known-totals.workspace = true
+scry-pipeline = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tonic.workspace = true
